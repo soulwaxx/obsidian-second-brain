@@ -200,12 +200,17 @@ assert config['plugins'][5] == ['@semantic-release/github', {
 }]
 tools = json.loads((root / '.github/release-tools/package.json').read_text())
 lock = json.loads((root / '.github/release-tools/package-lock.json').read_text())
+REGENERATE_LOCK = ('.github/release-tools/package-lock.json is out of sync with package.json '
+                   '(check the update PR for a Renovate "Artifact update problem" comment); regenerate it with '
+                   '`npm install --package-lock-only --ignore-scripts --prefix .github/release-tools`')
 assert tools['private'] is True
-assert lock['packages']['']['dependencies'] == tools['dependencies']
+assert lock['packages']['']['dependencies'] == tools['dependencies'], (
+    f"{REGENERATE_LOCK}: package.json {tools['dependencies']} != lock {lock['packages']['']['dependencies']}")
 assert set(tools['dependencies']) == {'semantic-release', 'conventional-changelog-conventionalcommits'}
 for name, version in tools['dependencies'].items():
-    assert re.fullmatch(r'\d+\.\d+\.\d+', version)
-    assert lock['packages']['node_modules/' + name]['version'] == version
+    assert re.fullmatch(r'\d+\.\d+\.\d+', version), f'{name} must be an exact version, got {version}'
+    locked = lock['packages'].get('node_modules/' + name, {}).get('version')
+    assert locked == version, f'{REGENERATE_LOCK}: {name} {version} is locked as {locked}'
 for entry in lock['packages'].values():
     if 'resolved' in entry:
         assert entry['resolved'].startswith('https://registry.npmjs.org/')
@@ -238,6 +243,9 @@ assert minimum_python['matchManagers'] == ['github-actions']
 assert minimum_python['matchCurrentValue'] == python_versions[0]
 assert minimum_python['enabled'] is False
 assert not config.get('schedule'), 'The workflow owns scheduling so delayed/manual runs can create branches'
+# npm 12 refuses registry tarballs of bundleDependencies packages while resolving (npm/cli#9800),
+# so Renovate must regenerate the release-tools lockfile with npm 11 until that is fixed.
+assert config['constraints'] == {'npm': '<12'}, 'Renovate lockfile updates need npm 11 (npm/cli#9800)'
 pattern = re.compile(config['customManagers'][0]['matchStrings'][0].replace('(?<', '(?P<'))
 dependencies = {}
 for file in (root / '.github/workflows').glob('*.yml'):

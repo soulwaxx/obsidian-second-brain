@@ -62,7 +62,7 @@ jobs:
       - name: Install npm CLI
         env:
           # renovate: datasource=npm depName=npm
-          NPM_VERSION: '12.2.2'
+          NPM_VERSION: '12.2.3'
         run: npm install --global "npm@$NPM_VERSION" --ignore-scripts --no-fund
       - name: Validate workflows
         if: runner.os == 'Linux'
@@ -85,14 +85,15 @@ jobs:
         run: |
           bash -n hooks/obsidian-session.sh tests/install-smoke.sh
           shellcheck tests/install-smoke.sh
+      # Static manifest/lockfile guards run first so drift fails with a readable message.
+      - name: Release configuration checks
+        run: npm run release:check && npm run test:release
       - name: Verify locked publishing tools
         if: runner.os == 'Linux'
         run: |
           npm ci --prefix .github/release-tools --ignore-scripts --no-fund
           node .github/release-tools/check.mjs
           npm audit --prefix .github/release-tools --audit-level=critical
-      - name: Release configuration checks
-        run: npm run release:check && npm run test:release
       - name: Source tests
         run: npm test
       - name: Packed runtime tests
@@ -100,9 +101,9 @@ jobs:
       - name: Install agent CLIs
         env:
           # renovate: datasource=npm depName=@earendil-works/pi-coding-agent
-          PI_VERSION: '1.5.2'
+          PI_VERSION: '1.7.0'
           # renovate: datasource=npm depName=@anthropic-ai/claude-code
-          CLAUDE_VERSION: '2.1.325'
+          CLAUDE_VERSION: '2.1.332'
         run: |
           npm install --global --strict-allow-scripts \
             --allow-scripts=@anthropic-ai/claude-code,@google/genai,protobufjs \

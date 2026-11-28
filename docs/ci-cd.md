@@ -147,9 +147,10 @@ selection and release notes, and exercises npm preparation against disposable
 manifests without publishing. Dependency lifecycle scripts are disabled during
 installation; the owned package's version hook still runs during preparation.
 
-CI and release use the same pinned npm 12.2.1 CLI. The latest compatible
-`@semantic-release/npm` plugin still requires npm 11.x and keeps its own locked
-11.21.1 copy; do not force an incompatible major override to hide audit findings.
+CI and release use the same pinned npm 12 CLI (`NPM_VERSION` in both workflows). The latest compatible
+`@semantic-release/npm` plugin (14.0.0-beta.2, pulled in by semantic-release 26)
+requires npm 12 and keeps its own locked 12.2.3 copy; do not force an incompatible
+major override to hide audit findings.
 Release metadata and dist-tag reads normalize npm 11's object output and npm 12's
 single-result arrays, rejecting empty or ambiguous arrays before publication or
 latest-tag decisions. Exact version/source checks and explicit-404-only missing
@@ -229,6 +230,16 @@ Do not suppress findings, adopt unreviewed forks, patch installed files ad hoc,
 or declare the remaining issues harmless. Renovate maintains direct tool pins
 and the lockfile through reviewed PRs. The preset remains below v10 until the
 changelog writer is compatible.
+
+Renovate regenerates the release-tool lockfile with npm 11 (`constraints.npm`
+is `<12` in `.github/renovate.json`). npm 12 refuses the registry tarball of
+any package that declares `bundleDependencies`, such as `npm` itself, while
+resolving a new tree ([npm/cli#9800](https://github.com/npm/cli/issues/9800)),
+so Renovate opened PR #84 with an updated `package.json` and a stale lockfile.
+Installing a committed lockfile with `npm ci` under npm 12 is unaffected.
+CI reports such drift: `npm run test:release` runs before `npm ci` and names
+the regeneration command. Remove the constraint once npm 12 resolves those
+tarballs again.
 
 ## Renovate credentials
 

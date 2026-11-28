@@ -15,6 +15,9 @@
     "labels": ["security"]
   },
   "osvVulnerabilityAlerts": true,
+  "constraints": {
+    "npm": "<12"
+  },
   "customManagers": [
     {
       "customType": "regex",
