@@ -194,16 +194,15 @@ compatible `undici` copies now use 6.29.1 under `@actions/http-client` and 7.30.
 under `@semantic-release/github`, addressing the current TLS-validation,
 redirect-disclosure, and denial-of-service advisories without major upgrades.
 
-The reviewed installed release-tool tree reports **one high and 36 moderate
-affected package entries**, including dependent packages. The advisory-bearing
-copies below are bundled inside npm 11.21.1:
+With semantic-release 26 (locked npm 12.2.3), the installed release-tool tree
+reports **18 moderate and no high affected package entries**, including
+dependent packages (PR CI audit, 2026-11-28). npm 12.2.3 bundles the patched
+`undici` 6.29.1 and `ip-address` 10.7.5, which cleared the earlier high
+[TLS certificate-validation bypass](https://github.com/advisories/GHSA-2m5v-pch6-74hx)
+and moderate [IPv6 zone parsing](https://github.com/advisories/GHSA-rxp7-6hxx-x8q5)
+findings of npm 11.21.1. The remaining advisory-bearing copies are bundled
+inside npm 12.2.3:
 
-- `undici` 6.29.0: high, including
-  [TLS certificate-validation bypass](https://github.com/advisories/GHSA-2m5v-pch6-74hx).
-  The patched 6.x release is 6.29.1.
-- `ip-address` 10.7.2: moderate,
-  [quadratic-time IPv6 zone parsing](https://github.com/advisories/GHSA-rxp7-6hxx-x8q5).
-  The patched release is 10.7.4 or newer.
 - `glob` 13.0.6: moderate,
   [cancellation bypass permitting post-timeout filesystem traversal](https://github.com/advisories/GHSA-3g3m-2fjr-6pw4).
 - `minimatch` 10.2.5: moderate,
@@ -211,8 +210,8 @@ copies below are bundled inside npm 11.21.1:
   The patched release is 11.0.1 or newer.
 
 These bundled copies cannot be replaced by an ordinary transitive update or
-root npm override. A trial of npm 12.2.1 retained vulnerable bundled copies;
-adopting the newer CLI is therefore not a security remediation for these findings.
+root npm override; adopting a newer CLI is not a remediation unless its bundle
+ships patched copies.
 An `npm audit` suggestion that a fix is available is not proof that `npm ci`
 installs a repaired bundle. Updating the global CLI alone
 also does not update the locked release tool's npm.
