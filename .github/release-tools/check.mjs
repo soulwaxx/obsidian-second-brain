@@ -3,12 +3,13 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { prepare as prepareNpm } from "./node_modules/@semantic-release/npm/index.js";
-import getConfig from "./node_modules/semantic-release/lib/get-config.js";
+// semantic-release 26 moved config loading into @semantic-release/core's public API.
+import { resolveConfig } from "./node_modules/@semantic-release/core/index.js";
 
 const context = { cwd: process.cwd(), env: process.env, logger: {
   log() {}, success() {}, warn() {}, error() {}, scope() { return this; },
 } };
-const { options, plugins } = await getConfig(context);
+const { options, plugins } = await resolveConfig(context, {}, { buildPlugins: true });
 for (const [message, expected] of [
   ["feat: add feature", "minor"], ["fix: fix bug", "patch"],
   ["ci: update CI", "patch"], ["docs: update skill", "patch"],
