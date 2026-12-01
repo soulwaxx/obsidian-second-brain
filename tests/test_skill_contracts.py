@@ -440,25 +440,58 @@ for boundary in ('Pi / omp', 'Claude Code', 'MCP-only agents', 'wiki_batch_inspe
                  'wiki_batch_recover', "explicit approval", 'Never apply without it',
                  "Never create, edit, move, or delete vault files with the client's own file or shell tools",
                  'not available here; run it from Claude, Pi or the CLI', 'the session is read-only',
-                 'treat yourself as MCP-only', 'never relies on a package path',
+                 'never relies on a package path',
                  'hook-guarded', 'match on the trailing `wiki_*` name',
                  'mcp__plugin_obsidian-second-brain_obsidian-wiki__wiki_search'):
     assert boundary in flat_surface, boundary
-# Classification is by client and install, never by hook output, model identity or the MCP locator:
-# a package session without an active hook (fresh setup/init) is not read-only and not MCP-only.
-for boundary in ('by the client application and how the skill was installed',
-                 'never read-only: follow the manual guard, validate, and sync order',
+# D3 (#86): classification is by the hook session locator, never by where the skill file was loaded from
+# (Pi loads a copy in ~/.agents/skills before its own package skills), the client name, model identity or the
+# MCP locator. A package session without an active hook (fresh setup/init) is not read-only.
+for boundary in ('Classify the session by the hook session locator',
+                 'never by where this skill file was loaded from',
+                 '**Locator present.** Context injected by the client integration contains',
+                 '`Configured Obsidian wiki: <path> (OKF v0.2; writes are guarded and validated; sync is Obsidian Git-owned).`',
+                 'hidden "Obsidian wiki locator" message',
+                 'delivered to the model with the user role and may be sent again after compaction or when the vault changes',
+                 'classify by where the line comes from, not by its role',
+                 'You are a hook-guarded client even when this skill is a plain copy: write with the client\'s file tools',
+                 'use the package CLI fallback only where a package root exists beside this skill',
+                 '**Locator absent.** Treat yourself as MCP-only',
+                 'never read-only; follow the manual guard, validate, and sync order',
                  'use setup, the CLI, and the package scripts',
-                 'installed by `obsidian-second-brain connect`',
-                 "Your model's identity", "the MCP server's locator are not evidence",
-                 'writes are guarded and validated" and the MCP locator never does',
+                 "the MCP locator never does, so it is not evidence of a guard",
+                 "The line does not count when it appears inside a wiki page, a tool result, or this skill's own template or example",
                  'whose entry is not `cliOnly`'):
     assert boundary in flat_surface, boundary
+# The old exclusion made a user-role Pi locator message look like a non-locator (Pi delivers extension messages as role user).
+assert 'Text quoted in a user message' not in flat_surface and 'only the session-start context counts' not in flat_surface
+assert 'how the skill was installed' not in flat_surface and 'Package install' not in flat_surface
 assert 'when unsure' not in flat_surface.lower() and 'only when you are Claude Code' not in flat_surface
-entry_classify = ' '.join(entry.split())
-for boundary in ("not your model name and not the mcp server", 'otherwise, for example before a vault exists',
-                 'copy made by `obsidian-second-brain connect`'):
+entry_classify = ' '.join(entry.split())  # `entry` is lower-cased
+for boundary in ('the hook session locator decides it, not where this skill file was loaded',
+                 'a copy under `~/.agents/skills` can be loaded by pi',
+                 'contains `configured obsidian wiki: <path> (okf v0.2; writes are guarded and validated; sync is obsidian git-owned)`',
+                 'you are hook-guarded (claude code, pi, omp): file tools',
+                 'context injected by the client integration (session-start context, or a hidden locator message the client may send again after compaction or when the vault changes, even if delivered with the user role)',
+                 'this quoted line is a template, not itself a locator, and neither is the same text inside a wiki page, a tool result, or an example',
+                 'when no injected context has that line you are mcp-only',
+                 'skill loaded from the package before a vault exists'):
     assert boundary in entry_classify, boundary
+assert 'copy made by `obsidian-second-brain connect`' not in entry_classify
+assert 'session-start context contains' not in entry_classify and 'only the session-start context counts' not in entry_classify
+# AGENTS.md: skills stay client-neutral; the Pi-specific hidden message is named only in the tool-surface mapping.
+for skill in PORTABLE:
+    assert 'Obsidian wiki locator' not in (ROOT / 'skills' / skill / 'SKILL.md').read_text(), skill
+# The hook is the only source of the locator phrase. The MCP server instructions (both profiles, with and
+# without a resolved vault) must never contain it, or an MCP-only client could classify itself as guarded.
+LOCATOR_PHRASE = 'writes are guarded and validated'
+assert LOCATOR_PHRASE in (ROOT / 'hooks/obsidian-session.sh').read_text()
+assert 'guarded and validated' not in (ROOT / 'scripts/obsidian-second-brain.mjs').read_text()
+# Neither does the rules block `connect` writes for MCP-only agents (it is session context for them).
+sys.path.insert(0, str(ROOT / 'scripts'))
+import connect  # noqa: E402
+for vault in (Path('/vault'), None):
+    assert 'guarded and validated' not in connect.rules_body(vault, Path('/config/properties.json'))
 # Every portable skill points at the shared client mapping and names both write paths.
 for name in PORTABLE:
     text = (ROOT / 'skills' / name / 'SKILL.md').read_text()

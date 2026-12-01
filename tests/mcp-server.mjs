@@ -123,7 +123,7 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
   assert.match(init.result.instructions, /wiki_doctor/);
   assert.ok(init.result.instructions.includes(`Configured Obsidian wiki: ${JSON.stringify(`${fs.realpathSync(vault)}/wiki`)} (OKF v0.2; selected integration config: ${JSON.stringify(config)})`), "instructions carry the resolved wiki locator");
   assert.match(init.result.instructions, /WIKI\.md/);
-  assert.doesNotMatch(init.result.instructions, /writes are guarded/, "the MCP locator never claims the hook's write guard");
+  assert.doesNotMatch(init.result.instructions, /guarded and validated/, "the MCP locator never contains the hook locator phrase the skills classify by (#86)");
   const overridden = open({ env: { OBSIDIAN_VAULT_PATH: path.join(vault, "wiki") } });
   assert.ok((await overridden.initialize()).result.instructions.includes(`Configured Obsidian wiki: ${JSON.stringify(`${fs.realpathSync(path.join(vault, "wiki"))}/wiki`)}`), "OBSIDIAN_VAULT_PATH overrides the config vaultPath");
   await overridden.close();
@@ -387,6 +387,7 @@ print(json.dumps({"algorithm": module.ALGORITHM, "inputScheme": module.INPUT_SCH
     assert.ok(reply?.result, `${label}: the initialize reply is delivered after EOF`);
     assert.equal(early.messages.length, 1, `${label}: only the initialize reply is written`);
     assert.equal(reply.result.instructions.includes("Configured Obsidian wiki"), expectLocator, `${label}: locator or fallback text`);
+    assert.doesNotMatch(reply.result.instructions, /guarded and validated/, `${label}: never the hook locator phrase (#86)`);
     if (!expectLocator) assert.match(reply.result.instructions, /call wiki_doctor to see which vault and readiness state apply/);
   }
 

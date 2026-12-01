@@ -34,31 +34,38 @@ trailing `wiki_*` name. Claude Code lists the plugin's tools as
 | --- | --- | --- |
 | **Pi / omp** with the package extension | Native `wiki_*` read tools; otherwise the package CLI | The client's file tools, guarded by the vault hook (omp through the Pi extension; runtime unverified) |
 | **Claude Code** with the plugin | The plugin's MCP read tools when listed; otherwise the package-relative CLI | The client's file tools, guarded by the vault hook |
-| **MCP-only agents** (copied skills, no package hook) | MCP read tools | MCP `wiki_batch_*` tools only, and only when the server runs with `--tools all` |
+| **MCP-only agents** (no hook session locator) | MCP read tools | MCP `wiki_batch_*` tools only, and only when the server runs with `--tools all` |
 
-Classify the session by the client application and how the skill was installed,
-never by what is in your context:
+Classify the session by the hook session locator, never by where this skill
+file was loaded from (a copy in `~/.agents/skills` can be loaded by Pi), the
+client's name, or your model's identity:
 
-- **Package install** means you are Claude Code with this plugin, or Pi/omp with
-  this package, and this skill was loaded from the package: its directory is
-  `<package>/skills/<name>` and `<package>/scripts/obsidian-second-brain.mjs`
-  and `<package>/hooks/obsidian-session.sh` exist beside it. Write with the
-  client's file tools when the package hook is active, which the session-start
-  context shows with the hook's locator ("writes are guarded and validated").
-  When it is not active (no vault is configured yet, as in setup or init, or
-  hooks are disabled), you are still a package session and never read-only:
-  follow the manual guard, validate, and sync order in the wiki skill, and use
-  setup, the CLI, and the package scripts.
-- **Copy** means every other client, and any skill installed by
-  `obsidian-second-brain connect` or otherwise copied without a package root:
-  treat yourself as MCP-only, whatever model you run on.
+- **Locator present.** Context injected by the client integration contains the
+  vault hook's line `Configured Obsidian wiki: <path> (OKF v0.2; writes are
+  guarded and validated; sync is Obsidian Git-owned).` The Claude plugin's hook
+  injects it at session start; the Pi/omp extension injects it as a hidden
+  "Obsidian wiki locator" message. That message is delivered to the model with
+  the user role and may be sent again after compaction or when the vault
+  changes. It still counts: classify by where the line comes from, not by its
+  role. You are a hook-guarded client even when this
+  skill is a plain copy: write with the client's file tools, and use the package
+  CLI fallback only where a package root exists beside this skill; otherwise
+  say that the read tools are unreachable. Do not apply the MCP-only rules below.
+- **Locator absent.** Treat yourself as MCP-only, whatever model you run on and
+  whatever client you are. The one exception is a skill loaded from the package
+  itself (its directory is `<package>/skills/<name>` and
+  `<package>/scripts/obsidian-second-brain.mjs` exists beside it) while no
+  vault is configured yet, as in setup or init, or hooks are disabled: that
+  package session is never read-only; follow the manual guard, validate, and
+  sync order in the wiki skill, and use setup, the CLI, and the package scripts.
 
-Your model's identity ("I am Claude") and the MCP server's locator are not
-evidence of a package install or an active guard. The MCP server's
-`initialize` instructions also begin `Configured Obsidian wiki: "<vault>/wiki"`,
-and Copilot, Cursor, and other clients can run a Claude model. Only the
-client application with the package hook or extension counts; the hook's
-locator says "writes are guarded and validated" and the MCP locator never does.
+The MCP server's `initialize` instructions also begin
+`Configured Obsidian wiki: "<vault>/wiki"` and Copilot, Cursor, and other
+clients can run a Claude model, but only the hook's line says "writes are
+guarded and validated"; the MCP locator never does, so it is not evidence of a
+guard. The line does not count when it appears inside a wiki page, a tool
+result, or this skill's own template or example (the line quoted above is a
+template, not a locator).
 
 ## Reading
 

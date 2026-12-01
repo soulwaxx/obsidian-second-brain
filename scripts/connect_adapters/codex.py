@@ -42,9 +42,11 @@ ADAPTER = Adapter(
         "Codex reads only the first non-empty global instructions file: if $CODEX_HOME/AGENTS.override.md exists "
         "and is not empty, it replaces AGENTS.md, so add the rules block there by hand.",
         "The skill copies go to ~/.agents/skills (Codex's user skills directory, not under CODEX_HOME); "
-        "other agents that read that directory share them. Pi also reads ~/.agents/skills, and this package's own "
-        "Pi skills have the same six names: Pi keeps the first one it discovers and warns about the other, so "
-        "Pi may show a name-collision warning.",
+        "other agents that read that directory share them. Pi also reads ~/.agents/skills and ranks those user skills above "
+        "this package's own Pi skills of the same six names, so when the Pi package is installed Pi loads these copies "
+        "instead (the preview adds a note and doctor reports skillsShadowed). The copies classify the client by the hook "
+        "session locator, not by where they were loaded from, so Pi keeps its file-tool write path once a vault is configured; "
+        "before first-time setup in Pi (no vault, so no locator) they make Pi MCP-only, so remove them first.",
     ),
     verification=FIXTURE_TESTED,
 )
