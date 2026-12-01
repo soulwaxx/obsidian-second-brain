@@ -145,7 +145,7 @@ async function readConfig(): Promise<ConfigResult> {
 }
 
 async function refreshConfig(): Promise<void> {
-	const invocationOverride = process.env.OBSIDIAN_VAULT_PATH?.trim() || null;
+	const invocationOverride = resolveHome(process.env.OBSIDIAN_VAULT_PATH?.trim());
 	try {
 		const result = await readConfig();
 		autoRecallEnabled = !result.error && result.autoRecall?.enabled === true;

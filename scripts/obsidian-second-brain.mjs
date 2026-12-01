@@ -277,7 +277,7 @@ function serveMcp() {
     locatorChild.on("close", (code) => {
       try {
         const { config, error } = JSON.parse(output);
-        const selected = process.env.OBSIDIAN_VAULT_PATH?.trim() || home(config?.vaultPath);
+        const selected = home(process.env.OBSIDIAN_VAULT_PATH?.trim()) || home(config?.vaultPath);
         if (code !== 0 || error || typeof selected !== "string" || !selected) return done(null);
         const vault = realpathSync(selected);
         if (!statSync(vault).isDirectory()) return done(null);

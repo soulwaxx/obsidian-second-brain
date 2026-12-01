@@ -158,6 +158,18 @@ def repair_target(config_path: str | Path, target_path: str, cwd: str) -> bool:
         return False
 
 
+def with_expanded_vault(config: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Copy of the config whose string ``vaultPath`` has a leading ``~`` expanded.
+
+    Shell variables and ``cd`` never expand ``~``, so the hook, the Pi extension
+    and the MCP locator read the expanded value from this module's output.
+    """
+    vault = config.get("vaultPath") if config else None
+    if isinstance(vault, str) and vault.startswith("~"):
+        return {**config, "vaultPath": os.path.expanduser(vault)}
+    return config
+
+
 def main() -> int:
     import argparse
     parser = argparse.ArgumentParser()
@@ -167,7 +179,7 @@ def main() -> int:
     args = parser.parse_args()
     value, error = load_config(args.config)
     usable = None if error else value
-    result = {"config": value, "error": error, "autoRecall": auto_recall_settings(usable), "pi": pi_tool_settings(usable)}
+    result = {"config": with_expanded_vault(value), "error": error, "autoRecall": auto_recall_settings(usable), "pi": pi_tool_settings(usable)}
     if args.repair_target is not None:
         result["repairTarget"] = repair_target(args.config, args.repair_target, args.cwd)
     print(json.dumps(result))
