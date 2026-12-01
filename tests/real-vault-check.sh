@@ -484,7 +484,23 @@ class Check:
         ok = copy.returncode == 0 and (Path(self.clone) / "wiki").is_dir()
         self.add("write.clone", "pass" if ok else "fail", time.monotonic() - start,
                  exit_code=copy.returncode, error_code=None if ok else "clone-failed", data={"cloneMode": mode})
-        return ok, mode
+        return ok and self.rebind_clone_state(), mode
+
+    def rebind_clone_state(self):
+        # Lifecycle state records the absolute vault root and refuses any other path, so the
+        # copied state would reject every clone write. Rebind it to the clone only when no
+        # capture is pending: pending entries describe work that belongs to the real vault.
+        state_path = Path(self.clone) / ".vault-meta" / "lifecycle" / "state.json"
+        if not state_path.is_file():
+            return True
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        if state.get("pending"):
+            self.add("write.clone-state", "fail", 0.0, error_code="real-vault-has-pending-lifecycle-work")
+            return False
+        state["vault"] = os.path.realpath(self.clone)
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        self.add("write.clone-state", "pass", 0.0, data={"rebound": True})
+        return True
 
     def write_suite(self, pages):
         env = self.env(self.make_config("clone-config", self.clone))
