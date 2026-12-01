@@ -213,6 +213,8 @@ def plan_for(vault: Path, config: Path, configure: bool = False) -> dict:
                 ("/.vault-meta/retrieval/", ".vault-meta/retrieval/",
                  (".vault-meta/retrieval/bm25.json",
                   ".vault-meta/retrieval/bm25.json.tmp",
+                  ".vault-meta/retrieval/bm25.json.123-0123456789abcdef.tmp",
+                  ".vault-meta/retrieval/chunks.json.123-0123456789abcdef.tmp",
                   ".vault-meta/retrieval/index.json")),
                 ("/.vault-meta/lifecycle/", ".vault-meta/lifecycle/",
                  (".vault-meta/lifecycle/finalize.lock",
