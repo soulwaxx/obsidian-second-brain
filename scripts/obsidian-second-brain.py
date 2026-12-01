@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import shlex
+import stat
 import subprocess
 import sys
 import shutil
@@ -792,7 +794,7 @@ def main() -> int:
         # and must be the first argument; the shared parser below does not accept them.
         return load_source("obsidian_cli_connect", str(Path(__file__).with_name("connect.py"))).main(sys.argv[2:])
     parser = CliParser(description=__doc__)
-    parser.add_argument("command", choices=("connect", "setup", "doctor", "search", "read", "outline", "build", "evidence-report", "batch-inspect", "batch-apply", "batch-recover", "batch-rollback", "capture-inspect", "capture-apply", "observe-inspect", "observe-apply", "baseline-inspect", "baseline-apply", "source-history", "source-check"))
+    parser.add_argument("command", choices=("connect", "setup", "doctor", "search", "read", "outline", "build", "evidence-report", "batch-inspect", "batch-apply", "batch-recover", "batch-rollback", "capture-inspect", "capture-apply", "observe-inspect", "observe-apply", "baseline-inspect", "baseline-apply", "source-history", "source-check", "source-record"))
     parser.add_argument("query", nargs="?", help="search terms (required for search)")
     parser.add_argument("--vault", help="explicit vault root; overrides OBSIDIAN_VAULT_PATH and config")
     parser.add_argument("--config", help="config JSON path (default: OBSIDIAN_AGENT_CONFIG or standard user config)")
@@ -820,6 +822,8 @@ def main() -> int:
     parser.add_argument("--page", action="append", default=[], help="existing wiki page to link; repeat as wiki-relative path")
     parser.add_argument("--selection", help="strict version-1 source observation or reconciliation selection JSON")
     parser.add_argument("--source-root", help="invocation-only absolute mapping for selected local source root")
+    parser.add_argument("--locator", help="source-record: exact portable locator to store (for example local:<root-id>/<percent-encoded path> or an https URL)")
+    parser.add_argument("--content-hash", help="source-record: sha256:<hex> of the source bytes, instead of --source")
     parser.add_argument("--root-id", help="portable root identifier for source-check")
     parser.add_argument("--observation-id", help="selected observation ID for source-history")
     parser.add_argument("--allow-move", action="store_true", help="explicitly approve review of a selected asset locator move")
@@ -903,6 +907,34 @@ def main() -> int:
             payload = {"error": str(exc), "code": "source-changed" if type(exc).__name__ == "SourceChanged" else "invalid-read"}
             print(json.dumps(payload, ensure_ascii=False, sort_keys=True) if args.json else f"obsidian-second-brain: {exc}", file=sys.stderr if not args.json else sys.stdout)
             return 1
+    if args.command == "source-record":
+        # Read-only: prints a canonical source record; touches no vault, config or lifecycle state.
+        try:
+            allowed = {"command", "locator", "source", "content_hash", "json"}
+            unsupported = sorted(dest for dest, value in vars(args).items()
+                                 if dest not in allowed and value != parser.get_default(dest))
+            if unsupported:
+                raise ValueError("unsupported option for source-record: " + ", ".join("--" + dest.replace("_", "-") for dest in unsupported))
+            if args.locator is None:
+                raise ValueError("source-record requires --locator")
+            if len(args.source) + (args.content_hash is not None) != 1:
+                raise ValueError("source-record requires exactly one of --source <file> or --content-hash sha256:<hex>")
+            ledger = load_source("obsidian_cli_evidence_ledger", str(Path(__file__).with_name("evidence_ledger.py")))
+            content_hash = args.content_hash
+            if content_hash is None:
+                descriptor = os.open(args.source[0], os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+                if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                    os.close(descriptor)
+                    raise ValueError("--source must be a regular file")
+                with os.fdopen(descriptor, "rb") as stream:
+                    digest = hashlib.sha256()
+                    while block := stream.read(1024 * 1024):
+                        digest.update(block)
+                content_hash = "sha256:" + digest.hexdigest()
+            print(json.dumps(ledger.make_source_digest(args.locator, content_hash), ensure_ascii=False, sort_keys=True, indent=2))
+            return 0
+        except (OSError, ValueError) as exc:
+            return fail(str(exc), "invalid-arguments")
     if args.command == "source-check":
         drift = None
         try:

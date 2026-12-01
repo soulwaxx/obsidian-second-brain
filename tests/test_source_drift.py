@@ -315,6 +315,33 @@ class SourceDriftTests(unittest.TestCase):
         self.assertTrue(result["complete"])
         self.assertNotIn("not-approved.txt", json.dumps(result))
 
+    def test_source_record_generated_by_the_cli_validates_and_source_check_reports_it_valid(self):
+        self.setup_asset()
+        env = {**os.environ, "HOME": str(self.base / "empty-home"), "OBSIDIAN_AGENT_CONFIG": str(self.config)}
+        env.pop("OBSIDIAN_VAULT_PATH", None)
+        evidence = self.base / "evidence.txt"
+        evidence.write_bytes(b"SYNTHETIC_EXTERNAL_EVIDENCE")
+        generated = subprocess.run([sys.executable, str(CLI), "source-record", "--locator", "https://example.test/evidence",
+                                    "--source", str(evidence)], cwd=self.base, env=env, text=True, capture_output=True)
+        self.assertEqual(generated.returncode, 0, generated.stderr)
+        record = json.loads(generated.stdout)
+        LEDGER.validate_record(record, expected_id=record["id"])
+        self.assertEqual(record["contentHash"], digest(b"SYNTHETIC_EXTERNAL_EVIDENCE"))
+        self.save(record)
+        self.save(LEDGER.make_claim("claim-generated", "SYNTHETIC_CLAIM_STATEMENT", support=[record["id"]]))
+        (self.vault / "wiki/generated-source.md").write_text(
+            "---\ntype: Note\nclaims: [claim-generated]\nsources:\n  - id: " + record["id"] + "\n---\nSynthetic page\n", encoding="utf-8")
+        result = subprocess.run([sys.executable, str(CLI), "source-check", "--root-id", "root-notes",
+                                 "--source-root", str(self.source), "--json"], cwd=self.base,
+                                env=env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        self.assertTrue(report["complete"])
+        self.assertNotIn("invalid-source-identity", result.stdout)
+        self.assertNotIn("invalid-ledger-record", result.stdout)
+        row = next(item for item in report["claims"] if item["id"] == "claim-generated")
+        self.assertEqual(row["evidence"][0]["sourceId"], record["id"])
+
     def test_invalid_source_identity_propagates_to_explicit_page_and_claim_edges(self):
         self.setup_asset()
         source = LEDGER.make_source("local:root-notes/not-inspected.txt", b"SYNTHETIC_SOURCE_CONTENT")

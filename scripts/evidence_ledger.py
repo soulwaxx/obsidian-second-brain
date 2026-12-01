@@ -112,8 +112,15 @@ def _validate_page_path(value: Any) -> bool:
             and not any(part.startswith(".") for part in path.parts[1:]))
 
 
-def validate_record(record: Any, expected_id: str | None = None) -> dict[str, Any]:
-    """Validate known fields while allowing unknown fields to round-trip."""
+def validate_record(record: Any, expected_id: str | None = None, *, check_source_identity: bool = True) -> dict[str, Any]:
+    """Validate known fields while allowing unknown fields to round-trip.
+
+    A source id must equal source_identity() of its locator and contentHash, the one identity
+    source-check recomputes. Readers of records already stored in the vault pass
+    check_source_identity=False so a legacy mismatching record neither blocks unrelated writes
+    nor is dropped: source-check reports it per dependent asset, page and claim
+    (invalid-source-identity). Every write path keeps the default.
+    """
     if not isinstance(record, dict) or record.get("schema") != SCHEMA:
         raise LedgerError(f"record must be an object with schema {SCHEMA}")
     kind, identity = record.get("kind"), record.get("id")
@@ -131,6 +138,11 @@ def validate_record(record: Any, expected_id: str | None = None) -> dict[str, An
             raise LedgerError("source contentHash must be a sha256:<hex> digest")
         if not isinstance(record.get("freshness"), str) or record["freshness"] not in {"unknown", "current", "stale"}:
             raise LedgerError("source freshness must be unknown, current, or stale")
+        if check_source_identity:
+            expected = source_identity(record["locator"], record["contentHash"])
+            if identity != expected:
+                raise LedgerError(f"source id {identity} does not match its locator and contentHash; expected {expected}"
+                                  " (generate the record with `obsidian-second-brain source-record`)")
     elif kind == "claim":
         if not identity.startswith("claim-"):
             raise LedgerError("claim id must begin with claim-")
@@ -199,12 +211,18 @@ def validate_record(record: Any, expected_id: str | None = None) -> dict[str, An
     return record
 
 
-def make_source_digest(locator: str, content_hash: str, *, freshness: str = "unknown") -> dict[str, Any]:
-    """Build the legacy source snapshot identity from a portable locator and byte digest."""
+def source_identity(locator: str, content_hash: str) -> str:
+    """The only source id scheme: "source-" + first 24 hex of SHA-256 over the compact JSON
+    array [locator, <contentHash without "sha256:">] (UTF-8, ensure_ascii=False)."""
     if not isinstance(locator, str) or not locator.strip() or not isinstance(content_hash, str) or not _HASH.fullmatch(content_hash):
         raise LedgerError("source requires a nonempty locator and sha256 content hash")
     identity_material = json.dumps([locator, content_hash.removeprefix("sha256:")], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    identity = "source-" + hashlib.sha256(identity_material).hexdigest()[:24]
+    return "source-" + hashlib.sha256(identity_material).hexdigest()[:24]
+
+
+def make_source_digest(locator: str, content_hash: str, *, freshness: str = "unknown") -> dict[str, Any]:
+    """Build a source record from a portable locator and byte digest."""
+    identity = source_identity(locator, content_hash)
     record = {"schema": SCHEMA, "kind": "source", "id": identity,
               "locator": locator, "contentHash": content_hash,
               "freshness": freshness, "review": {"status": "unreviewed"}}
@@ -303,7 +321,8 @@ def merge_record(existing: dict[str, Any], changes: dict[str, Any]) -> dict[str,
 
 
 def record_path(record: dict[str, Any]) -> str:
-    validate_record(record)
+    # Path only: readers and tests locate stored records with it; operation() and the batch validate identity.
+    validate_record(record, check_source_identity=False)
     return f"wiki/meta/evidence/{record['id']}.json"
 
 

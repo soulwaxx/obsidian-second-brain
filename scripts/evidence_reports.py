@@ -89,7 +89,7 @@ def _load_ledger(vault: Path) -> tuple[dict[str, dict], dict[str, Any]]:
                 with os.fdopen(fd, "r", encoding="utf-8") as stream:
                     fd = None
                     record = json.load(stream)
-                _LEDGER.validate_record(record, expected_id=Path(name).stem)
+                _LEDGER.validate_record(record, expected_id=Path(name).stem, check_source_identity=False)
             except (OSError, UnicodeError, ValueError, TypeError, json.JSONDecodeError) as exc:
                 invalid.append({"path": name, "issues": ["unsafe-or-invalid-ledger-record"], "detail": str(exc)})
                 continue
