@@ -304,13 +304,13 @@ network call at agent start), upserts a marked rules block, and copies the six
 portable skills, recording everything in a manifest next to the selected config.
 It writes user-level files only, never into the vault or a project repository, and
 `doctor` reports connected, stale (after an upgrade or move), absent and
-manual-only agents, and advises when a newer package is installed elsewhere, without repairing them. See [the agent guide](docs/agents.md).
+manual-only agents, advises when a newer package is installed elsewhere, and reports `skillsShadowed` when a copy in `~/.agents/skills` (for example from `connect codex`) is the one Pi loads instead of the package's skills, without repairing anything. The skills decide the client class from the hook session locator, so such a copy keeps Pi writable once a vault is configured; before first-time setup in Pi, remove the copies. See [the agent guide](docs/agents.md).
 
 | Agent | Mechanism | Status |
 | --- | --- | --- |
 | Claude Code | Plugin: hooks, skills, read-only MCP server | live-validated |
 | Pi | Package: extension, hooks, skills | live-validated |
-| Codex CLI | `connect` adapter `codex`: MCP entry in `~/.codex/config.toml`, rules in `~/.codex/AGENTS.md`, skills in `~/.agents/skills` ([details](docs/agents.md#codex-cli)) | fixture-tested (live-unverified) |
+| Codex CLI | `connect` adapter `codex`: MCP entry in `~/.codex/config.toml`, rules in `~/.codex/AGENTS.md`, skills in `~/.agents/skills`, which Pi also reads and ranks above its package skills (preview note and doctor `skillsShadowed` when the Pi package is installed) ([details](docs/agents.md#codex-cli)) | fixture-tested (live-unverified) |
 | GitHub Copilot CLI and VS Code's Copilot harness | `connect` adapter `copilot-cli`: MCP entry in `~/.copilot/mcp-config.json`, rules in `~/.copilot/copilot-instructions.md`, skills; one connection covers both ([details](docs/agents.md#github-copilot)) | fixture-tested (live-unverified) |
 | VS Code's deprecated Local harness | `connect` adapter `copilot-vscode`, only for the Local harness when Copilot CLI discovery is off (do not connect it together with `copilot-cli`): MCP entry in the VS Code profile `mcp.json`, same rules file and skills | fixture-tested (live-unverified) |
 | Cursor | `connect` adapter `cursor`: MCP entry in `~/.cursor/mcp.json`, skill copies in `~/.cursor/skills`; no user rules file (Cursor keeps them in its settings), project rule printed as a snippet | fixture-tested (live-unverified) |
