@@ -240,6 +240,57 @@ CI reports such drift: `npm run test:release` runs before `npm ci` and names
 the regeneration command. Remove the constraint once npm 12 resolves those
 tarballs again.
 
+## Local real-vault check
+
+`tests/real-vault-check.sh` validates a package revision against the owner's
+real vault. It is local-only: CI, the npm scripts and the published package
+(`files` in `package.json`) do not include or run it. Run it on `main` and on
+each PR branch, then compare the two summaries:
+
+```sh
+bash tests/real-vault-check.sh --vault "$VAULT" --summary-out "$TMPDIR/main.json"   # on main
+bash tests/real-vault-check.sh --vault "$VAULT" --summary-out "$TMPDIR/pr.json" \
+  --compare "$TMPDIR/main.json"                                                      # on the branch
+```
+
+The vault path comes only from `--vault` or `REAL_VAULT_PATH`. `--queries-file`
+(one query per line, kept outside the repository) fixes the search queries;
+otherwise they derive from the first sorted pages' titles. `PYTHON` selects the
+interpreter (PyYAML and markdown-it-py required; the hook checks need `jq`).
+The default summary goes under `${TMPDIR:-/tmp}`, never into the repository or
+the vault. Use the same queries file for both runs; `--compare` warns when the
+query sets differ.
+
+Guarantees:
+
+- **The vault is only read.** A content snapshot (relative path, kind, SHA-256,
+  mode; `.vault-meta/` included) is taken before the run, after the read-only
+  phase and at the end. Any difference fails the run and lists the changed
+  relative paths on stderr only. The root `.git/` internals and
+  `.obsidian/workspace*.json` (rewritten by the Obsidian app) are excluded, so
+  close Obsidian or pause Obsidian Git during the run.
+- **Your settings are not used.** A temporary `OBSIDIAN_AGENT_CONFIG` names the
+  vault; `~/.config/obsidian-second-brain/properties.json` is never read or
+  written.
+- **Read-only phase:** CLI `doctor`, `search` per query, `outline` and `read` of
+  the first sorted pages, the link lint, and the auto-recall hook with a
+  synthetic prompt. It never builds the index, syncs or writes. `source-check`
+  is skipped because it needs owner-specific `--root-id` and `--source-root`.
+- **Write phase on a clone only:** an APFS clone (`cp -c`, plain copy with a
+  warning elsewhere) of the whole vault including `.git` and `.vault-meta`
+  in a temporary directory that a trap removes. It exercises the hook-guarded
+  write path (prewrite, postwrite, finalize, denied `wiki/index.md`), a batch
+  inspect, apply and recover of one new page, an index rebuild, then doctor and
+  lint. The script runs no Git write command.
+- **The summary holds no content.** The JSON has counts, pass/fail/skip per
+  check, error codes, timings, and SHA-256 digests (queries, result path lists,
+  read text), never page text, titles or paths, so it can go into a PR
+  description. Terminal output can include vault paths; do not paste it.
+
+The exit status is non-zero when a check fails or the vault changed.
+`--compare` prints per-check status, error-code and result-hash changes and
+timing ratios of 1.5x or more against the baseline.
+
 ## Renovate credentials
 
 The scheduled self-hosted workflow needs `RENOVATE_TOKEN` with access to this
