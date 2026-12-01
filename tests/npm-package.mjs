@@ -364,8 +364,10 @@ try {
   };
   const evidenceText = (record) => `${JSON.stringify(record, null, 2)}\n`;
   const evidenceHash = (bytes) => createHash("sha256").update(bytes).digest("hex");
-  const supportId = `source-${"a".repeat(24)}`;
-  const contradictionId = `source-${"b".repeat(24)}`;
+  // A source id is derived from locator and content hash (docs/source-baselines.md).
+  const sourceId = (locator, hex) => `source-${createHash("sha256").update(JSON.stringify([locator, hex])).digest("hex").slice(0, 24)}`;
+  const supportId = sourceId("https://example.test/support", "1".repeat(64));
+  const contradictionId = sourceId("https://example.test/contradiction", "2".repeat(64));
   const supportRecord = {
     schema: "okf-evidence-v1", kind: "source", id: supportId,
     locator: "https://example.test/support", contentHash: `sha256:${"1".repeat(64)}`,
@@ -457,7 +459,7 @@ try {
   const nestedCli = (command, bundlePath, extra = []) => spawnSync(cli, [command, "--vault", nestedVault,
     "--bundle", bundlePath, "--authority", "wiki-ledger", "--config", nestedConfig, "--json", ...extra],
   { cwd: work, env, encoding: "utf8", timeout: 3_000 });
-  const nestedSource = { ...supportRecord, id: `source-${"c".repeat(24)}` };
+  const nestedSource = { ...supportRecord, locator: "https://example.test/nested", id: sourceId("https://example.test/nested", "1".repeat(64)) };
   const nestedClaim = { ...claimRecord, id: "claim-nested", support: [supportId] };
   const nestedRecords = [nestedSource, nestedClaim];
   for (const record of nestedRecords) {

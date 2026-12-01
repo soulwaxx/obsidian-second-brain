@@ -112,7 +112,7 @@ def _load(vault: Path) -> tuple[dict[str, dict[str, Any]], dict[str, bytes], lis
     for name, raw in sorted(raw_records.items()):
         try:
             record = json.loads(raw)
-            LEDGER.validate_record(record, expected_id=Path(name).stem)
+            LEDGER.validate_record(record, expected_id=Path(name).stem, check_source_identity=False)
             if LEDGER.record_path(record).rsplit("/", 1)[-1] != name:
                 raise ValueError("record path mismatch")
             records[record["id"]] = record
