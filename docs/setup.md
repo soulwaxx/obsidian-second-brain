@@ -118,8 +118,9 @@ A repeated completed configuration preview should propose no changes.
 
 The default config is `~/.config/obsidian-second-brain/properties.json`.
 `OBSIDIAN_AGENT_CONFIG` selects another path; `OBSIDIAN_VAULT_PATH` is an
-invocation override. Runtime paths may be absolute; internal authored links
-remain portable.
+invocation override. Runtime paths may be absolute, and a leading `~` or `~/`
+in `vaultPath` or `OBSIDIAN_VAULT_PATH` expands to the home directory; internal
+authored links remain portable.
 
 Null/missing vault selection requires an explicit choice. A config targeting
 another vault is preserved, not silently retargeted. For malformed JSON or

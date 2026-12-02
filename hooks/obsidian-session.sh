@@ -47,6 +47,8 @@ feature_enabled() {
   [ "$(printf '%s' "$config_data" | jq -r --arg name "$1" 'if .features[$name] == null then true else .features[$name] end')" = true ]
 }
 
+# The config value arrives expanded from config_contract.py; the invocation override does not.
+case ${OBSIDIAN_VAULT_PATH:-} in '~' | '~/'*) OBSIDIAN_VAULT_PATH=$HOME${OBSIDIAN_VAULT_PATH#'~'} ;; esac
 vault=$(canonical_dir "${OBSIDIAN_VAULT_PATH:-}") || exit 0
 invocation_cwd=$(pwd -P)
 

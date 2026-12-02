@@ -141,6 +141,16 @@ try {
     await (await import(pathToFileURL(tildeCopy))).default(register(tildeHandlers));
     assert.match((await tildeHandlers.get("before_agent_start")({}, ctx)).message.content, /Configured Obsidian wiki:/);
     assert.match(execFileSync("bash", [hook, "start"], { cwd: tmp, encoding: "utf8", env: process.env }), /Configured Obsidian wiki:/);
+    // A literal `~/` in the invocation override (quoted export, env file) must select and guard the vault.
+    fs.writeFileSync(path.join(tmp, "properties.json"), JSON.stringify({ vaultPath: null }));
+    process.env.OBSIDIAN_VAULT_PATH = `~/${path.relative(process.env.HOME, vault)}`;
+    const overrideCopy = path.join(tmp, "extensions/obsidian-tilde-override.ts");
+    fs.writeFileSync(overrideCopy, fixtureSource);
+    const overrideHandlers = new Map();
+    await (await import(pathToFileURL(overrideCopy))).default(register(overrideHandlers));
+    assert.match((await overrideHandlers.get("before_agent_start")({}, ctx)).message.content, /Configured Obsidian wiki:/);
+    assert.equal((await overrideHandlers.get("tool_call")({ toolName: "write", input: { path: path.join(vault, "wiki/index.md"), content: "x" } }, ctx))?.block, true,
+      "a ~/ override must keep the reserved-file guard active");
   } finally {
     if (savedHome === undefined) delete process.env.HOME;
     else process.env.HOME = savedHome;
