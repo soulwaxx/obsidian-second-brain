@@ -57,6 +57,7 @@ TOML_END = "# obsidian-second-brain:end"
 SKILL_NAMES = ("wiki", "wiki-query", "wiki-save", "wiki-ingest", "wiki-research", "wiki-health")
 MIN_PYTHON = (3, 14)
 GENERIC_PROFILES = ("read", "all")
+PI_PACKAGE = "obsidian-second-brain"  # substring of the Pi package source (`npm:@soulwaxx/obsidian-second-brain`, a git URL or a checkout path)
 
 
 class ConnectError(Exception):
@@ -1095,6 +1096,27 @@ def plan_rules(adapter: Adapter, ctx: Context, planner: Planner, old: dict[str, 
     return {"path": str(path), "blockSha256": sha256(block), "createdFile": created, "header": header}
 
 
+def pi_package_installed(home: Path) -> bool:
+    """Whether Pi has this package: its npm install directory exists or `settings.json` lists a matching package source. Reads only."""
+    agent_dir = (Path(os.environ["PI_CODING_AGENT_DIR"]).expanduser() if os.environ.get("PI_CODING_AGENT_DIR") else home / ".pi/agent")
+    if (agent_dir / "npm/node_modules/@soulwaxx" / PI_PACKAGE).is_dir():
+        return True
+    try:
+        packages = json.loads((agent_dir / "settings.json").read_text(encoding="utf-8")).get("packages", [])
+    except (OSError, ValueError, AttributeError):
+        return False
+    return isinstance(packages, list) and any(
+        PI_PACKAGE in str(item.get("source") if isinstance(item, dict) else item) for item in packages)
+
+
+def skills_shadowed(home: Path) -> list[dict[str, str]]:
+    """The portable skills with a copy in `~/.agents/skills` that Pi loads instead of this package's own (user skills outrank package skills)."""
+    if not pi_package_installed(home):
+        return []
+    directory = home / ".agents/skills"
+    return [{"name": name, "path": str(directory / name / "SKILL.md")} for name in SKILL_NAMES if (directory / name / "SKILL.md").is_file()]
+
+
 def skill_present(planner: Planner, path: Path) -> bool:
     """A SKILL.md at `path`, on disk or pending in this plan; a symlinked one counts (the agent follows it)."""
     try:
@@ -1109,6 +1131,13 @@ def plan_skills(adapter: Adapter, ctx: Context, planner: Planner, old: dict[str,
     root = Path(old["root"]) if (ctx.remove and old) else (ctx.place(adapter.skills.path, directory=True) if adapter.skills else None)
     if root is None:
         return None
+    if not ctx.remove and root == resolve_path(ctx.home / ".agents/skills", True) and pi_package_installed(ctx.home):
+        ctx.notes.append(f"{adapter.name}: Pi has this package installed and also reads {root}, and it ranks user skills above package skills, "
+                         "so Pi will load these copies instead of the package's own skills. They tell a session with the hook locator "
+                         "(\"writes are guarded and validated\") to write with file tools, so Pi stays writable once a vault is configured; "
+                         "before that Pi has no locator and cannot run setup or init through them, so remove them (connect --remove) before "
+                         "first-time setup in Pi. They also have no package scripts beside them and are not updated with the package: "
+                         "rerun connect after upgrades, or remove them to let Pi use the package skills. doctor reports this as skillsShadowed")
     known: dict[str, set[str]] = {}
     for record in ctx.manifest["agents"].values():
         item = record.get("skills")
@@ -1700,7 +1729,7 @@ def status(config_file: Path, home: Path | None = None) -> dict[str, Any]:
             agents[name] = _agent_status(None, record, home, probes)
     return {"manifest": {"path": str(manifest_path), "exists": manifest_path.is_file(), "error": error,
                          "code": "manifest-invalid" if error else None},
-            "agents": agents, "adapterErrors": adapter_errors}
+            "agents": agents, "adapterErrors": adapter_errors, "skillsShadowed": skills_shadowed(home)}
 
 
 def generic_snippets(interpreter: str, config_file: Path) -> dict[str, Any]:

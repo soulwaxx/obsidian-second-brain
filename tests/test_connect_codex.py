@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tomllib
 import unittest
@@ -153,6 +154,7 @@ class DetectionAndPreviewTests(CodexCase):
         self.assertIn("~/.agents/skills", notes)
         self.assertIn("Restart Codex", notes)
         self.assertIn("Pi also reads ~/.agents/skills", notes)
+        self.assertNotIn("name-collision", notes)  # it is a shadowing, not a warning (#86)
 
 
 class ApplyTests(CodexCase):
@@ -566,6 +568,99 @@ class DoctorTests(CodexCase):
         stale = self.codex_status()
         self.assertEqual(stale["state"], "stale")
         self.assertTrue({"package-root-missing", "node-missing"} <= {reason["code"] for reason in stale["reasons"]})
+
+
+class PiShadowTests(CodexCase):
+    """#86 (H3, D3): Pi ranks `~/.agents/skills` above its package skills, so the Codex copies shadow the package's own."""
+
+    def setUp(self):
+        super().setUp()
+        self.pi = self.home / ".pi/agent"
+
+    def pi_notes(self, *argv):
+        return [note for note in self.preview("codex", extra=argv)["notes"] if "Pi has this package installed" in note]
+
+    def doctor_connect(self):
+        env = {key: value for key, value in os.environ.items() if key not in ("OBSIDIAN_VAULT_PATH", "OBSIDIAN_AGENT_CONFIG")}
+        env.update({"HOME": str(self.home), "OBSIDIAN_AGENT_CONFIG": str(self.config), "OSB_NODE": str(self.node), "PYTHONDONTWRITEBYTECODE": "1"})
+        result = subprocess.run([sys.executable, str(ROOT / "scripts/obsidian-second-brain.py"), "doctor", "--json"],
+                                cwd=self.root, env=env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        human = subprocess.run([sys.executable, str(ROOT / "scripts/obsidian-second-brain.py"), "doctor"],
+                               cwd=self.root, env=env, text=True, capture_output=True).stdout
+        return json.loads(result.stdout)["connect"], human
+
+    def test_the_preview_notes_the_shadowing_only_when_the_pi_package_is_installed(self):
+        self.assertEqual(self.pi_notes(), [])  # no Pi at all
+        self.write(self.pi / "settings.json", json.dumps({"packages": ["npm:some-other-package", {"source": "git:github.com/x/y"}]}))
+        self.assertEqual(self.pi_notes(), [])  # Pi without this package
+        self.write(self.pi / "settings.json", "{not json")
+        self.assertEqual(self.pi_notes(), [])  # an unreadable settings file never fails the preview
+        self.write(self.pi / "settings.json", json.dumps({"packages": ["npm:@soulwaxx/obsidian-second-brain"]}))
+        notes = self.pi_notes()
+        self.assertEqual(len(notes), 1)
+        self.assertIn("ranks user skills above package skills", notes[0])
+        self.assertIn("hook locator", notes[0])
+        self.assertIn("skillsShadowed", notes[0])
+        # Object entries (a package with a resource filter) and a checkout path count too.
+        self.write(self.pi / "settings.json", json.dumps({"packages": [{"source": "/work/obsidian-second-brain", "skills": []}]}))
+        self.assertEqual(len(self.pi_notes()), 1)
+        # The npm install directory alone is enough, and PI_CODING_AGENT_DIR moves the agent directory.
+        self.write(self.pi / "settings.json", "{}")
+        self.assertEqual(self.pi_notes(), [])
+        (self.pi / "npm/node_modules/@soulwaxx/obsidian-second-brain").mkdir(parents=True)
+        self.assertEqual(len(self.pi_notes()), 1)
+        moved = self.root / "elsewhere"
+        with mock.patch.dict(os.environ, {"PI_CODING_AGENT_DIR": str(moved)}):
+            self.assertEqual(self.pi_notes(), [])
+            (moved / "npm/node_modules/@soulwaxx/obsidian-second-brain").mkdir(parents=True)
+            self.assertEqual(len(self.pi_notes()), 1)
+        # Pi expands a leading `~` in PI_CODING_AGENT_DIR (dist/config.js expandTildePath), so does the detection.
+        tilde = self.home / "pi-tilde"
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "PI_CODING_AGENT_DIR": "~/pi-tilde"}):
+            self.assertEqual(self.pi_notes(), [])
+            (tilde / "npm/node_modules/@soulwaxx/obsidian-second-brain").mkdir(parents=True)
+            self.assertEqual(len(self.pi_notes()), 1)
+
+    def test_the_note_and_docs_say_a_copy_blocks_first_time_setup_in_pi(self):
+        (self.pi / "npm/node_modules/@soulwaxx/obsidian-second-brain").mkdir(parents=True)
+        note = self.pi_notes()[0]
+        self.assertIn("stays writable once a vault is configured", note)
+        self.assertIn("cannot run setup or init", note)
+        agents_doc = " ".join((ROOT / "docs/agents.md").read_text().split())
+        self.assertIn("only once a vault is configured", agents_doc)
+        self.assertIn("Pi cannot run setup or init", agents_doc)
+        self.assertIn("before first-time setup in Pi", agents_doc)
+        self.assertIn("once a vault is configured", " ".join((ROOT / "scripts/connect_adapters/codex.py").read_text().split()))
+        self.assertIn("before first-time setup in Pi", (ROOT / "scripts/obsidian-second-brain.py").read_text())
+
+    def test_the_note_is_advice_only_and_a_removal_preview_has_none(self):
+        (self.pi / "npm/node_modules/@soulwaxx/obsidian-second-brain").mkdir(parents=True)
+        before = snapshot(self.home, self.config.parent, self.vault)
+        self.assertEqual(len(self.pi_notes()), 1)
+        self.assertEqual(before, snapshot(self.home, self.config.parent, self.vault))
+        self.apply("codex")
+        self.assertEqual(self.pi_notes("--remove"), [])
+
+    def test_doctor_reports_skills_shadowed_additively_and_never_repairs(self):
+        report, human = self.doctor_connect()
+        self.assertEqual(report["skillsShadowed"], [])  # Pi is not installed
+        self.apply("codex")
+        report, _ = self.doctor_connect()
+        self.assertEqual(report["skillsShadowed"], [])  # copies exist, but Pi is not here to load them
+        (self.pi / "npm/node_modules/@soulwaxx/obsidian-second-brain").mkdir(parents=True)
+        before = snapshot(self.home, self.config.parent, self.vault)
+        report, human = self.doctor_connect()
+        self.assertEqual(report["skillsShadowed"],
+                         [{"name": name, "path": str(self.skills / name / "SKILL.md")} for name in connect_module.SKILL_NAMES])
+        self.assertEqual(report["agents"]["codex"]["state"], "connected")  # additive: the connection itself is unchanged
+        self.assertIn("skillsShadowed", human)
+        self.assertEqual(before, snapshot(self.home, self.config.parent, self.vault))
+        # A hand-made copy of one skill is reported too, with or without connect.
+        self.run_cli("codex", "--remove", "--apply", "--confirm", self.preview("codex", extra=("--remove",))["planHash"])
+        self.assertEqual(self.doctor_connect()[0]["skillsShadowed"], [])
+        self.write(self.skills / "wiki-query/SKILL.md", "copied by hand\n")
+        self.assertEqual(self.doctor_connect()[0]["skillsShadowed"], [{"name": "wiki-query", "path": str(self.skills / "wiki-query/SKILL.md")}])
 
 
 class ShippedAdapterTests(unittest.TestCase):

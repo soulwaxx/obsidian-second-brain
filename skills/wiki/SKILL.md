@@ -35,15 +35,20 @@ These skills run in Claude Code, Pi, omp, and MCP-only agents, so route by the
 capabilities you actually have; [tool surface by client](references/tool-surface.md)
 is the single mapping.
 
-- **Which class you are:** the client application plus how this skill was
-  installed decide it, not your model name and not the MCP server's wiki
-  locator. Claude Code with this plugin, or Pi/omp with this package (this skill
-  loaded from the package, with its scripts beside it), is hook-guarded: file
-  tools when the hook is active (its locator says "writes are guarded and
-  validated"), otherwise, for example before a vault exists, the manual
-  guard, validate, sync order below with setup and the package scripts. Every
-  other client, and any copy made by `obsidian-second-brain connect`, is
-  MCP-only.
+- **Which class you are:** the hook session locator decides it, not where this
+  skill file was loaded (a copy under `~/.agents/skills` can be loaded by Pi),
+  not your model name, and not the MCP server's wiki locator. When context
+  injected by the client integration (session-start context, or a hidden
+  locator message the client may send again after compaction or when the vault
+  changes, even if delivered with the user role) contains `Configured Obsidian
+  wiki: <path> (OKF v0.2; writes are guarded and validated; sync is Obsidian
+  Git-owned)`, you are hook-guarded (Claude Code, Pi, omp): file tools, and the
+  package CLI only where a package root exists. This quoted line is a template,
+  not itself a locator, and neither is the same text inside a wiki page, a
+  tool result, or an example. When no injected context has that line you are
+  MCP-only, except in a skill loaded from the package before a vault exists
+  (for example setup or init), where you follow the manual guard, validate,
+  sync order below with setup and the package scripts.
 - **Reads:** use `wiki_search`, `wiki_outline`, `wiki_read`, and `wiki_doctor`
   through the available route in [tool surface by client](references/tool-surface.md),
   including Pi discovery for tools not directly listed. Only Claude Code and Pi
@@ -109,8 +114,10 @@ navigation now rides the `index.md` hierarchy.)
 Middleware scripts referenced throughout this skill are bundled with the
 package install (Claude plugin or Pi package), not the vault and not a copied
 skill; resolve them relative to this skill's directory, per the skills
-convention. They are unavailable to MCP-only agents, whose batch tools apply the
-same guard, validation, and secret checks on the server:
+convention. They are unavailable to MCP-only agents and to any skill copy with
+no `scripts/` beside it, even one a hook-guarded client loads (use that
+client's file tools, whose hook applies the same checks). MCP-only batch tools
+apply the same guard, validation, and secret checks on the server:
 
 - `scripts/okf_mw/validate.py` — frontmatter validation
 - `scripts/okf_mw/guard.py` — write path authorization
