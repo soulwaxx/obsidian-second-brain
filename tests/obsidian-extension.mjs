@@ -817,8 +817,9 @@ try {
   const refreshVault = path.join(tmp, "refresh-vault");
   fs.mkdirSync(path.join(refreshVault, "wiki"), { recursive: true });
   fs.mkdirSync(path.join(refreshVault, ".vault-meta/retrieval"), { recursive: true });
-  const occupiedTemp = path.join(refreshVault, ".vault-meta/retrieval/bm25.json.tmp");
-  fs.writeFileSync(occupiedTemp, "another build owns this file");
+  // A symlinked index makes the build refuse; a leftover temp file no longer can.
+  const occupiedTemp = path.join(refreshVault, ".vault-meta/retrieval/bm25.json");
+  fs.symlinkSync(path.join(refreshVault, "elsewhere.json"), occupiedTemp);
   process.env.OBSIDIAN_VAULT_PATH = refreshVault;
   fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, JSON.stringify({ vaultPath: refreshVault }));
   const refreshHandlers = new Map();

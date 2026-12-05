@@ -6,6 +6,9 @@ import json
 import math
 import os
 import re
+import secrets
+import stat
+import time
 from pathlib import Path
 
 import retrieval_projection as projection
@@ -176,11 +179,69 @@ def document_postings(documents):
     return lengths, postings
 
 
+def unique_temp_name(output_name):
+    """Per-build temporary name; the embedded pid lets later builds spot dead owners."""
+    return f"{output_name}.{os.getpid()}-{secrets.token_hex(8)}.tmp"
+
+
+def _pid_alive(pid):
+    # Liveness is judged on this host only. The cache is local (.vault-meta is never
+    # synced), so a build on another machine or container sharing the folder is not
+    # supported: its temp file could be removed, and its final replace would then fail
+    # and be retried without corrupting the published index.
+    if pid <= 0:
+        return True  # never treat a nonsensical pid as dead
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (PermissionError, OverflowError):
+        return True  # exists under another user, or cannot be judged: keep the file
+    return True
+
+
+LEGACY_TEMP_MIN_AGE = 600  # seconds; a live pre-fix build holds its temp file for seconds
+
+
+def remove_stale_temps(parent_fd, output_name):
+    """Delete temporary files left by killed builds of this output, best effort.
+
+    Only direct children of the pinned directory are considered, and only when
+    the name is exactly the unique-name pattern for this output (removed when
+    its embedded pid is not a live process) or the fixed pre-fix name, which
+    carries no pid (removed when older than LEGACY_TEMP_MIN_AGE). A candidate
+    must be a regular file, never a symlink. Everything else is left alone; a
+    leftover that is kept never blocks a build because names are unique.
+    """
+    pattern = re.compile(re.escape(output_name) + r"(?:\.([0-9]{1,10})-[0-9a-f]{16})?\.tmp")
+    try:
+        with os.scandir(parent_fd) as entries:
+            names = [entry.name for entry in entries]
+    except OSError:
+        return
+    for name in names:
+        match = pattern.fullmatch(name)
+        if not match:
+            continue
+        try:
+            info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if match.group(1) is not None:
+                if _pid_alive(int(match.group(1))):
+                    continue
+            elif time.time() - info.st_mtime < LEGACY_TEMP_MIN_AGE:
+                continue
+            os.unlink(name, dir_fd=parent_fd)
+        except OSError:
+            pass
+
+
 def publish_index(root, output, data, source_hashes, initial_identity):
-    temp_name = output.name + ".tmp"
     output_name = output.name
-    if output.is_symlink() or output.with_name(temp_name).is_symlink():
-        raise ValueError("refusing symlinked index or temporary output")
+    temp_name = unique_temp_name(output_name)
+    if output.is_symlink():
+        raise ValueError("refusing symlinked index output")
     payload = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
     parent_fd, parent_path = open_output_parent(root, output)
     temp_created = False
@@ -191,6 +252,7 @@ def publish_index(root, output, data, source_hashes, initial_identity):
         opened = os.fstat(parent_fd)
         if (actual.st_dev, actual.st_ino) != (opened.st_dev, opened.st_ino):
             raise ValueError(f"index parent changed during build: {parent_path}")
+        remove_stale_temps(parent_fd, output_name)
         fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o666, dir_fd=parent_fd)
         temp_created = True
         temp_stat = os.fstat(fd)

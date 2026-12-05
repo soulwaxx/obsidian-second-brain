@@ -354,6 +354,7 @@ with tempfile.TemporaryDirectory() as temp:
     invoke(ignore_vault, ignore_config, "--configure", "--apply", "--confirm", ignore_plan["planHash"])
     for probe in (".vault-meta/retrieval/", ".vault-meta/retrieval/bm25.json",
                   ".vault-meta/retrieval/bm25.json.tmp", ".vault-meta/retrieval/index.json",
+                  ".vault-meta/retrieval/bm25.json.123-0123456789abcdef.tmp", ".vault-meta/retrieval/chunks.json.123-0123456789abcdef.tmp",
                   ".vault-meta/lifecycle/", ".vault-meta/lifecycle/finalize.lock",
                   ".vault-meta/lifecycle/finalize.lock.tmp", ".vault-meta/lifecycle/.state-123-abcd",
                   ".vault-meta/lifecycle/state.json"):
@@ -389,7 +390,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert "/.vault-meta/lifecycle/" in linked_plan["ignoreDiffs"]
     invoke(linked_vault, linked_config, "--configure", "--apply", "--confirm", linked_plan["planHash"])
     for probe in (".vault-meta/retrieval/", ".vault-meta/retrieval/bm25.json",
-                  ".vault-meta/retrieval/bm25.json.tmp", ".vault-meta/lifecycle/",
+                  ".vault-meta/retrieval/bm25.json.tmp", ".vault-meta/retrieval/bm25.json.123-0123456789abcdef.tmp", ".vault-meta/retrieval/chunks.json.123-0123456789abcdef.tmp", ".vault-meta/lifecycle/",
                   ".vault-meta/lifecycle/finalize.lock", ".vault-meta/lifecycle/.state-123-abcd",
                   ".vault-meta/lifecycle/state.json"):
         assert subprocess.run(["git", "-C", str(linked_vault), "check-ignore", "--no-index", "-q", "--", probe]).returncode == 0, probe

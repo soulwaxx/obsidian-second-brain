@@ -223,7 +223,7 @@ class RefreshTests(unittest.TestCase):
         L.record(args)
         cache = self.vault / ".vault-meta/retrieval"
         cache.mkdir()
-        (cache / "bm25.json.tmp").write_text("occupied")
+        (cache / "bm25.json").symlink_to(cache / "elsewhere.json")  # build refuses a symlinked index
         config = self.vault / "config.json"
         config.write_text(json.dumps({"vaultPath": str(self.vault)}))
         env = {**os.environ, "OBSIDIAN_AGENT_CONFIG": str(config), "OBSIDIAN_VAULT_PATH": str(self.vault),
@@ -236,7 +236,7 @@ class RefreshTests(unittest.TestCase):
         self.assertIn("BM25 refresh is pending", message)
         self.assertNotIn("not finalized", message)
         before = (self.vault / "wiki/log.md").stat().st_mtime_ns
-        (cache / "bm25.json.tmp").unlink()
+        (cache / "bm25.json").unlink()
         stop = subprocess.run(["bash", str(ROOT / "hooks/obsidian-session.sh"), "stop"],
                               input=json.dumps({"session_id": "writer"}), text=True, capture_output=True, env=env)
         self.assertEqual(stop.stdout.strip(), "synced")

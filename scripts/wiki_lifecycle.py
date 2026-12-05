@@ -703,7 +703,7 @@ def exclusion_diagnostic(vault: Path) -> list[str]:
             (
                 "retrieval",
                 ".vault-meta/retrieval/",
-                (".vault-meta/retrieval/bm25.json", ".vault-meta/retrieval/bm25.json.tmp"),
+                (".vault-meta/retrieval/bm25.json", ".vault-meta/retrieval/bm25.json.tmp", ".vault-meta/retrieval/bm25.json.123-0123456789abcdef.tmp", ".vault-meta/retrieval/chunks.json.123-0123456789abcdef.tmp"),
             ),
         )
         for label, suffix, outputs in scopes:

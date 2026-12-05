@@ -164,22 +164,25 @@ class RetrievalTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("bm25_index_swap", ROOT / "scripts/bm25-index.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        real_open = Path.open
+        real_open = os.open
         swapped = False
 
         def swap_cache_before_temp_open(path, *args, **kwargs):
             nonlocal swapped
-            if path.name == "bm25.json.tmp" and not swapped:
+            if isinstance(path, str) and path.startswith("bm25.json.") and path.endswith(".tmp") and not swapped:
+                swapped = True
                 shutil.rmtree(cache_dir)
                 cache_dir.symlink_to(outside, target_is_directory=True)
-                swapped = True
             return real_open(path, *args, **kwargs)
 
-        with patch.object(Path, "open", swap_cache_before_temp_open):
+        # The pinned directory was removed, so the build fails instead of following the new symlink.
+        with patch.object(os, "open", swap_cache_before_temp_open), self.assertRaises(OSError):
             module.build(self.vault)
+        self.assertTrue(swapped)
         self.assertEqual(sentinel.read_text(encoding="utf-8"), "unchanged")
+        self.assertEqual(list(outside.glob("*.tmp")), [])
 
-    def test_index_symlinked_cache_and_temp_are_refused(self):
+    def test_index_symlinked_cache_and_output_are_refused_and_temp_symlink_is_ignored(self):
         outside = self.vault / "outside"
         outside.mkdir()
         sentinel = outside / "bm25.json"
@@ -195,11 +198,13 @@ class RetrievalTests(unittest.TestCase):
         cache_dir.mkdir()
         temp_link = cache_dir / "bm25.json.tmp"
         temp_link.symlink_to(sentinel)
+        # A symlink under a temp name is never followed or deleted, and no longer blocks the build.
         result = subprocess.run([sys.executable, str(ROOT / "scripts/bm25-index.py"), "build", "--vault", str(self.vault)], text=True, capture_output=True)
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sentinel.read_text(encoding="utf-8"), "unchanged")
         self.assertTrue(temp_link.is_symlink())
         temp_link.unlink()
+        (cache_dir / "bm25.json").unlink()
         cache_link = cache_dir / "bm25.json"
         cache_link.symlink_to(sentinel)
         result = subprocess.run([sys.executable, str(ROOT / "scripts/bm25-index.py"), "build", "--vault", str(self.vault)], text=True, capture_output=True)

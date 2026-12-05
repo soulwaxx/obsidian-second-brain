@@ -417,14 +417,15 @@ def publish_cache(vault, data, output=DEFAULT_CACHE, *, expected_identity=_UNSET
     output = _INDEX.safe_output(vault, output)
     if expected_identity is _UNSET:
         expected_identity = _INDEX.output_identity(output)
-    temp_name = output.name + ".tmp"
-    if output.is_symlink() or output.with_name(temp_name).is_symlink():
-        raise ValueError("refusing symlinked semantic cache or temporary output")
+    temp_name = _INDEX.unique_temp_name(output.name)
+    if output.is_symlink():
+        raise ValueError("refusing symlinked semantic cache output")
     payload = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
     parent_fd, parent_path = _INDEX.open_output_parent(vault, output)
     made_temp = False
     identity = None
     try:
+        _INDEX.remove_stale_temps(parent_fd, output.name)
         fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o666, dir_fd=parent_fd)
         made_temp = True
         stat = os.fstat(fd)
