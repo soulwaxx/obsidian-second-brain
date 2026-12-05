@@ -39,6 +39,19 @@ class EvidenceLedgerTests(unittest.TestCase):
         self.assertEqual(source_a["contentHash"], "sha256:" + hashlib.sha256(b"source bytes").hexdigest())
         LEDGER.validate_record(source_a, expected_id=source_a["id"])
 
+    def test_source_id_must_equal_the_identity_source_check_recomputes(self):
+        source = LEDGER.make_source("https://example.test/doc", b"x")
+        self.assertEqual(source["id"], LEDGER.source_identity(source["locator"], source["contentHash"]))
+        forged = dict(source, id="source-" + "f" * 24)
+        with self.assertRaisesRegex(LEDGER.LedgerError, f"expected {source['id']}") as raised:
+            LEDGER.validate_record(forged, expected_id=forged["id"])
+        self.assertIn(forged["id"], str(raised.exception))
+        # A locator or hash edit also invalidates the stored id.
+        with self.assertRaises(LEDGER.LedgerError):
+            LEDGER.validate_record(dict(source, locator="https://example.test/other"), expected_id=source["id"])
+        # Readers of stored records can opt out so source-check reports the mismatch instead.
+        LEDGER.validate_record(forged, expected_id=forged["id"], check_source_identity=False)
+
     def test_claim_without_evidence_stays_provisional_and_no_confidence_is_invented(self):
         claim = LEDGER.make_claim("claim-example", "A statement awaiting evidence")
         self.assertEqual(claim["evidenceState"], "provisional")

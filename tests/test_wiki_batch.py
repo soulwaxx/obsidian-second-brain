@@ -610,6 +610,28 @@ class WikiBatchTests(unittest.TestCase):
         self.assertFalse((self.vault / "wiki/meta").exists())
         self.assertFalse((self.vault / ".vault-meta").exists())
 
+    def test_ledger_authority_refuses_source_id_that_does_not_match_locator_and_hash(self):
+        good = EVIDENCE.make_source("https://example.test/source", b"evidence")
+        forged = dict(good, id="source-" + "f" * 24)
+        bundle = self.bundle(self.operation(EVIDENCE.record_path(forged), json.dumps(forged, sort_keys=True)))
+        before = self.vault_snapshot()
+        with self.assertRaisesRegex(MODULE.BatchError, f"expected {good['id']}"):
+            self.inspect(bundle, "wiki-ledger")
+        with self.assertRaisesRegex(MODULE.BatchError, f"expected {good['id']}"):
+            MODULE.apply(self.vault, bundle, self.config, "a" * 64, "wiki-ledger")
+        self.assertEqual(self.vault_snapshot(), before)
+
+    def test_existing_mismatching_source_record_does_not_block_unrelated_ledger_publication(self):
+        good = EVIDENCE.make_source("https://example.test/source", b"evidence")
+        legacy = dict(good, id="source-" + "e" * 24)
+        stored = self.vault / EVIDENCE.record_path(legacy)
+        stored.parent.mkdir(parents=True)
+        stored.write_text(json.dumps(legacy, sort_keys=True), encoding="utf-8")
+        ledger = self.bundle(self.operation(EVIDENCE.record_path(good), json.dumps(good, sort_keys=True)))
+        plan = self.inspect(ledger, "wiki-ledger")
+        MODULE.apply(self.vault, ledger, self.config, plan["planHash"], "wiki-ledger")
+        self.assertTrue((self.vault / EVIDENCE.record_path(good)).is_file())
+
     def test_authorities_are_fixed_and_scoped(self):
         capture = self.bundle(self.operation(".raw/agent-captures/" + "a" * 64 + ".md", "# captured\n"))
         plan = self.inspect(capture, "source-capture")

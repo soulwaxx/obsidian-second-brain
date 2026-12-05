@@ -134,6 +134,37 @@ observed. Git blob byte-comparison output is capped at 64 MiB; above that, Git
 comparison context may be unknown even though the current file's exact byte hash
 is recorded.
 
+## Source record identity
+
+A source record's `id` is derived, not chosen: `source-` plus the first 24 hex
+characters of the SHA-256 of the compact JSON array
+`[locator, "<hex of contentHash without the sha256: prefix>"]` (UTF-8, no
+escaping of non-ASCII, no spaces). The same function builds records for
+observations and checks them in `source-check`, so every source record in the
+ledger must satisfy it. `wiki-ledger` batch inspection and publication, baseline
+publication, and the ledger helpers refuse a source record whose `id` differs,
+naming the expected and given IDs. `source-check` reports any such record already
+stored as `invalid-source-identity` and is incomplete.
+
+Do not compute the ID by hand. Generate the record for an explicit locator and
+either the selected file or its known digest (read-only; it reads no vault and
+writes nothing):
+
+```sh
+obsidian-second-brain source-record --locator https://example.test/report --source /absolute/path/to/report.pdf
+obsidian-second-brain source-record --locator https://example.test/report --content-hash sha256:HEX
+```
+
+The command prints the full record JSON (`freshness: unknown`, review
+`unreviewed`) to store under `wiki/meta/evidence/<id>.json` through the reviewed
+`wiki-ledger` batch. To repair a stored record that `source-check` reports as
+`invalid-source-identity` (it can no longer be edited in place), publish a new
+record generated this way and point the claims and pages that cite the old ID at
+the new one. `--locator` is stored exactly as given. Local sources
+recorded by `observe-inspect`/`observe-apply` use the portable locator
+`local:<root-id>/<percent-encoded relative path>`; prefer those commands for
+local roots because they also create the asset and observation records.
+
 ## Reports, lint, and adoption candidates
 
 The separate read-only [`source-check`](source-drift.md) compares a user-selected

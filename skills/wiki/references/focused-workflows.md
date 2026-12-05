@@ -231,9 +231,15 @@ identity; it does not establish truth or source quality. Do not use arbitrary
 prefixes, create ledgers on startup/query, or backfill/fabricate records for
 legacy pages.
 
-A source record identifies a selected source and its SHA-256 content hash;
-leave freshness `unknown` unless there is a defensible basis to mark it
-`current` or `stale`. A claim record can list source IDs in `support` and
+A source record identifies a selected source and its SHA-256 content hash. Its
+`id` is derived from the locator and hash, so never write or edit a source
+record by hand: a wrong `id` is refused at publication. Generate it with
+`obsidian-second-brain source-record --locator <locator> --source <absolute-file>`
+(or `--content-hash sha256:<hex>` when only the digest is known), a read-only
+package-run command (not available to MCP-only agents), and put its printed JSON
+in the batch bundle unchanged. The formula is in the package doc
+`docs/source-baselines.md`. Leave freshness `unknown` unless there is a
+defensible basis to mark it `current` or `stale`. A claim record can list source IDs in `support` and
 `contradictions`, preserve descriptive `uncertainty`, and record review status.
 Claims without linked source IDs remain `provisional`; linked means only that
 IDs are recorded, not that a claim is true or verified. Mark review status as
