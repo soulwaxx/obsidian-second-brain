@@ -907,14 +907,14 @@ try {
   const hintVault = path.join(tmp, "hint-vault");
   fs.mkdirSync(path.join(hintVault, "wiki"), { recursive: true });
   process.env.OBSIDIAN_VAULT_PATH = hintVault;
-  const hintContent = async (toolExposure, active) => {
+  const hintContent = async (toolExposure, active, registered = true) => {
     fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, JSON.stringify({ vaultPath: hintVault, pi: { toolExposure } }));
     const hintHandlers = new Map();
     const hintTools = [];
     const notices = [];
-    const hintPi = { ...register(hintHandlers, hintTools), getAllTools: () => hintTools, getActiveTools: () => active };
+    const hintPi = { ...register(hintHandlers, hintTools), getAllTools: () => registered ? hintTools : [], getActiveTools: () => active };
     await extension(hintPi);
-    const id = `hint-session-${toolExposure}-${active.join("+")}`;
+    const id = `hint-session-${toolExposure}-${active.join("+")}-${registered}`;
     const hintCtx = { cwd: hintVault, sessionManager: { getSessionId: () => id }, ui: { notify: (message) => notices.push(message) } };
     const result = await hintHandlers.get("before_agent_start")({}, hintCtx);
     assert.equal(result.message.customType, "obsidian-toc");
@@ -960,6 +960,11 @@ ${line}`, `${label}: only the hint line is added, after the unchanged toc`);
       assert.match(line, /tool_search/);
       assert.doesNotMatch(line, /tools\.wiki_/);
     }
+  }
+  // An allowlist that drops the wiki tools but keeps codemode/tool_search gets no hint.
+  for (const toolExposure of ["deferred", "codemode"]) {
+    const { content } = await hintContent(toolExposure, ["read", "codemode", "tool_search"], false);
+    assert.equal(content, hintBaseline.content, `${toolExposure} without registered wiki tools: no hint`);
   }
 
   // Only destinations that may be under wiki/ spawn the secret-check hook. The decision uses filesystem

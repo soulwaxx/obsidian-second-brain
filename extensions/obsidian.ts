@@ -429,7 +429,9 @@ export default async function (pi: ExtensionAPI) {
 
 	pi.on("before_agent_start", async (event, ctx) => {
 		// Check the actual loadout after other extensions and subagent scoping have run.
-		if (exposure !== "direct" && pi.getAllTools().some((tool) => tool.namespace?.name === common.namespace.name)) {
+		// Pi's allowlist/exclusions can drop the wiki tools while codemode or tool_search stays active.
+		const wikiRegistered = exposure !== "direct" && pi.getAllTools().some((tool) => tool.namespace?.name === common.namespace.name);
+		if (wikiRegistered) {
 			const active = pi.getActiveTools();
 			if (!active.includes("codemode") && !active.includes("tool_search")) {
 				exposure = "direct";
@@ -459,7 +461,7 @@ export default async function (pi: ExtensionAPI) {
 		if (owner && toc.length > 0 && injectedLocators.get(owner) !== knownVault) {
 			injectedLocators.set(owner, knownVault);
 			// Computed from the loaded state: the direct fallback above already set exposure to "direct".
-			const active = exposure === "direct" ? [] : pi.getActiveTools();
+			const active = exposure !== "direct" && wikiRegistered ? pi.getActiveTools() : [];
 			const hint = active.includes("codemode")
 				? "Wiki read tools: from codemode call `tools.wiki_search`, `tools.wiki_outline`, `tools.wiki_read`, `tools.wiki_doctor`; use `describeTool()` for parameters."
 				: active.includes("tool_search")
