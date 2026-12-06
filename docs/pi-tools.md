@@ -24,6 +24,16 @@ the following values. Reload the extension or restart Pi after changing it.
 | `codemode` | No separate initial declarations. Pi's `codemode` lists the tools under `obsidian-wiki`; scripts call e.g. `tools.wiki_search({ query: "project notes" })`. |
 | `deferred` | Neither initially declared nor listed in the `codemode` description. Search for `wiki search` with `tool_search` to make it a direct call, or find it in a codemode script with `searchTools()` or `describeTool()` and call it there. |
 
+With `codemode` or `deferred` exposure, the startup locator message gets one
+extra line naming `wiki_search`, `wiki_outline`, `wiki_read`, and `wiki_doctor`
+(about 40 tokens), so the model knows they exist without reading a skill. The
+line says to call `tools.wiki_*` from codemode (with `describeTool()` for
+parameters) when `codemode` is active, or to load them with `tool_search`
+otherwise. The extension decides this when it injects the locator, from the
+tools active in that session: `direct` exposure, and the direct fallback
+below, get no line because the tools are declared. The hook's locator line is
+unchanged.
+
 Either indirect mode works through either discovery tool. In Pi's own
 `settings.json`, add `+codemode` or `+tool_search` to `defaultTools` to enable it
 without replacing the default tools. If neither is active when a prompt starts,

@@ -903,6 +903,70 @@ try {
   assert.doesNotMatch((await recallHandlers.get("before_agent_start")({ prompt: recallPrompt }, freshSession())).message.content, /wiki reference data/);
   assert.equal(await recallHandlers.get("tool_call")({ toolName: "write", toolCallId: "recall-invalid-write", input: { path: path.join(recallVault, "wiki/after-invalid.md") } }, ctx), undefined,
     "an invalid autoRecall value does not block wiki writes");
+  // The locator names the read tools for indirect exposure, from the loaded runtime state at injection time.
+  const hintVault = path.join(tmp, "hint-vault");
+  fs.mkdirSync(path.join(hintVault, "wiki"), { recursive: true });
+  process.env.OBSIDIAN_VAULT_PATH = hintVault;
+  const hintContent = async (toolExposure, active, registered = true) => {
+    fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, JSON.stringify({ vaultPath: hintVault, pi: { toolExposure } }));
+    const hintHandlers = new Map();
+    const hintTools = [];
+    const notices = [];
+    const hintPi = { ...register(hintHandlers, hintTools), getAllTools: () => registered ? hintTools : [], getActiveTools: () => active };
+    await extension(hintPi);
+    const id = `hint-session-${toolExposure}-${active.join("+")}-${registered}`;
+    const hintCtx = { cwd: hintVault, sessionManager: { getSessionId: () => id }, ui: { notify: (message) => notices.push(message) } };
+    const result = await hintHandlers.get("before_agent_start")({}, hintCtx);
+    assert.equal(result.message.customType, "obsidian-toc");
+    const repeat = await hintHandlers.get("before_agent_start")({}, hintCtx);
+    assert.equal(repeat, undefined, "the locator and its hint are injected once per owner and vault");
+    return { content: result.message.content, fellBack: notices.some((message) => /using direct exposure/.test(message)) };
+  };
+  const hintLine = /^Wiki read tools: .*$/m;
+  const hintNames = ["wiki_search", "wiki_outline", "wiki_read", "wiki_doctor"];
+  const locatorLine = /^Configured Obsidian wiki: .*\/wiki \(OKF v0\.2; writes are guarded and validated; sync is Obsidian Git-owned\)\.$/m;
+  const hintBaseline = await hintContent("direct", ["read"]);
+  assert.doesNotMatch(hintBaseline.content, hintLine, "direct exposure has no hint");
+  assert.match(hintBaseline.content, locatorLine);
+  const hintCases = [
+    ["deferred", ["read", "codemode", "tool_search"], "codemode"],
+    ["deferred", ["read", "tool_search"], "tool_search"],
+    ["codemode", ["read", "codemode"], "codemode"],
+    ["codemode", ["read", "tool_search"], "tool_search"],
+    ["direct", ["read", "codemode", "tool_search"], null],
+    ["deferred", ["read"], null],
+    ["codemode", ["read"], null],
+  ];
+  for (const [toolExposure, active, kind] of hintCases) {
+    const label = `${toolExposure} with ${active.join(", ")}`;
+    const { content, fellBack } = await hintContent(toolExposure, active);
+    assert.match(content, locatorLine, `${label}: D3 locator line is present`);
+    assert.equal(fellBack, toolExposure !== "direct" && !kind, `${label}: fallback notice`);
+    const line = content.match(hintLine)?.[0];
+    if (!kind) {
+      assert.equal(line, undefined, `${label}: no hint`);
+      assert.equal(content, hintBaseline.content, `${label}: locator is unchanged`);
+      continue;
+    }
+    assert.ok(line, `${label}: hint present`);
+    assert.ok(line.length < 200, `${label}: hint stays short`);
+    assert.equal(content, `${hintBaseline.content}
+${line}`, `${label}: only the hint line is added, after the unchanged toc`);
+    if (kind === "codemode") {
+      for (const name of hintNames) assert.ok(line.includes(`\`tools.${name}\``), `${label}: names tools.${name}`);
+      assert.match(line, /describeTool\(\)/);
+    } else {
+      for (const name of hintNames) assert.ok(line.includes(`\`${name}\``), `${label}: names ${name}`);
+      assert.match(line, /tool_search/);
+      assert.doesNotMatch(line, /tools\.wiki_/);
+    }
+  }
+  // An allowlist that drops the wiki tools but keeps codemode/tool_search gets no hint.
+  for (const toolExposure of ["deferred", "codemode"]) {
+    const { content } = await hintContent(toolExposure, ["read", "codemode", "tool_search"], false);
+    assert.equal(content, hintBaseline.content, `${toolExposure} without registered wiki tools: no hint`);
+  }
+
   // Only destinations that may be under wiki/ spawn the secret-check hook. The decision uses filesystem
   // identity of the wiki directory, so aliases (case, Unicode normalization, symlinks) and files that do
   // not exist yet still reach the hook, while ordinary coding writes do not pay for a Python start.
