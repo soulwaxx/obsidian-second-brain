@@ -358,6 +358,10 @@ apply only when that root index declares `okf_version: "0.3"`; v0.2 vaults
 validate as before. Validation takes the bundle from the vault's `wiki/`
 (`validate.py --wiki`), never from a nested folder that is itself named `wiki`.
 
+Path fields, `status`, `x-osb-*` keys and timestamps follow
+`references/frontmatter.md`. Do not hand-edit pages for a spec upgrade: `doctor`
+reports `okfUpgrade` readiness and names the planned `okf-upgrade` command.
+
 ---
 
 ## Middleware Invocation
@@ -423,7 +427,8 @@ python3 <skill-dir>/scripts/okf_mw/lint.py <vault-root>
 
 Read-only, writes nothing, exits 0 regardless of findings. Reports
 `dead_links`, `ambiguous_targets`, `duplicate_basenames`, `orphans`,
-`stale_index_entries`, `empty_sections`, and `missing_frontmatter`, with
+`stale_index_entries`, `empty_sections`, and `missing_frontmatter`, plus the
+non-counted warnings `fallback_only_paths` and `status_out_of_vocabulary`, with
 `--format markdown` for a readable summary. Run it directly after any rename
 or a large write pass, and
 fix what it reports. Propose intentional dangling links for an owner-reviewed

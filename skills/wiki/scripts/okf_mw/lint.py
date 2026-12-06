@@ -15,6 +15,19 @@ small allowlist may be placed at ``.vault-meta/lint-allowlist.json`` (a JSON
 array, or an object with a ``dangling_links``-style array) or at
 ``.vault-meta/lint-allowlist.txt`` (one target or glob per line).
 
+Frontmatter path fields (`resource`, `sources[].resource`, `superseded_by`,
+`computation`, `executor.resource`, `attester.resource`) resolve by the OKF v0.3
+rule (OKF §6, §6.2): no leading `/` is relative to the page's directory, a
+leading `/` to the bundle root. While the bundle declares 0.2 or earlier (or
+nothing) a bare value that resolves only from the bundle root is accepted
+(§12.1) and reported under ``fallback_only_paths``; under 0.3 an unresolved
+path is a ``dead_links`` entry like a body link. URIs, dot-paths such as
+`.raw/agent-captures/<hash>` (outside the bundle, §3.2) and scope descriptors
+are not links. A ``status`` outside `draft | stable | deprecated` (§5.4) is
+reported under ``status_out_of_vocabulary``. Both are warnings: they never
+count toward ``issues_found``. ``okf_upgrade_readiness`` reuses the same
+helpers for ``doctor``.
+
 This module never creates directories or files. Even its command-line entry
 point writes only to stdout. Provenance freshness uses the explicit ``as_of``
 date when supplied and the current UTC calendar date otherwise.
@@ -26,17 +39,19 @@ import argparse
 import csv
 import fnmatch
 import html
+import importlib.util
 import io
 import json
 import os
 import posixpath
 import re
 import sys
+import time
 import urllib.parse
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterable, Mapping, Sequence, cast
+from typing import Any, Collection, Iterable, Mapping, Sequence, cast
 
 # Vendored from claude-obsidian v2.0.0 (claude_obsidian/lint_engine.py) with
 # edits marked "OKF fork:", plus the v2.2.0 dot-directory walk prune backported
@@ -903,6 +918,345 @@ def _unused_provenance_errors(root: Path, *, as_of: date) -> list[dict[str, str]
     return sorted(errors, key=_entry_sort_key)
 
 
+# OKF v0.3 path fields, status vocabulary and upgrade readiness (#100 b).
+STATUS_VOCABULARY = ("draft", "stable", "deprecated")
+UPGRADE_TARGET = "0.3"
+# Top-level frontmatter keys that make a page worth a YAML parse in lint.
+_OKF_LINT_KEYS = frozenset(
+    {"resource", "sources", "superseded_by", "computation", "executor", "attester", "status"}
+)
+# Warnings: reported and counted per category, never part of ``issues_found``.
+_WARNING_CATEGORIES = frozenset({"fallback_only_paths", "status_out_of_vocabulary"})
+# Keys OKF v0.3 defines at the top level; any other non-`x-` key is an
+# unprefixed extension key (§4.1).
+_OKF_KEYS = frozenset(
+    {
+        "type", "title", "description", "resource", "tags", "sources",
+        "usage_window", "generated", "verified", "status", "superseded_by",
+        "stale_after", "runtime", "parameters", "computation", "executor",
+        "attester",
+    }
+)
+_WHITESPACE_RE = re.compile(r"\s")
+_STATUS_SAMPLE_PATHS = 10
+_VALIDATOR: Any = None
+
+
+def _validator() -> Any:
+    """Load the sibling ``validate.py`` once; its frontmatter parser and
+    timestamp rules are the single implementation lint and doctor share."""
+
+    global _VALIDATOR
+    if _VALIDATOR is None:
+        directory = Path(__file__).resolve().parent
+        spec = importlib.util.spec_from_file_location(
+            "okf_mw_lint_validate", directory / "validate.py"
+        )
+        if spec is None or spec.loader is None:  # pragma: no cover
+            raise ImportError(f"cannot load validate.py from {directory}")
+        module = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(directory))  # validate.py imports okf_paths by bare name
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.path.remove(str(directory))
+        _VALIDATOR = module
+    return _VALIDATOR
+
+
+def _declared_version(wiki_dir: Path) -> str | None:
+    """The `okf_version` the bundle declares in its root index.md, if any."""
+
+    return cast(
+        "str | None", _validator()._bundle_version(wiki_dir / "index.md", wiki_dir)
+    )
+
+
+def _path_fields(data: Mapping[str, Any]) -> list[tuple[str, str, bool]]:
+    """``(field, value, may_be_descriptor)`` for each path field (OKF §6.2).
+
+    Only ``resource`` and ``sources[].resource`` can hold a scope descriptor
+    (§5.1); the other fields are always a path or a URI.
+    """
+
+    found: list[tuple[str, str, bool]] = []
+
+    def add(field: str, value: Any, descriptor: bool = False) -> None:
+        if isinstance(value, str) and value.strip():
+            found.append((field, value.strip(), descriptor))
+
+    add("resource", data.get("resource"))
+    add("superseded_by", data.get("superseded_by"))
+    add("computation", data.get("computation"))
+    for key in ("executor", "attester"):
+        block = data.get(key)
+        if isinstance(block, Mapping):
+            add(f"{key}.resource", block.get("resource"))
+    sources = data.get("sources")
+    if isinstance(sources, list):
+        for index, entry in enumerate(sources):
+            if isinstance(entry, Mapping):
+                add(f"sources[{index}].resource", entry.get("resource"), True)
+    return found
+
+
+def _resolve_path_field(
+    value: str,
+    may_describe: bool,
+    source_rel: str,
+    known: Mapping[str, str],
+    directories: Collection[str],
+    prefix: str,
+    fallback: bool,
+) -> tuple[str, str | None]:
+    """Resolve one path-field value by OKF §6; return ``(outcome, path)``.
+
+    ``source_rel`` is the page's path inside the bundle, ``known`` maps the
+    casefolded path of every file to its path, ``directories`` holds the
+    casefolded directories (a link to one is valid, §6.1) and ``prefix`` is
+    where the bundle root sits in those paths (``"."`` when they are
+    bundle-relative). Outcomes: ``skip`` (a URI, a dot-path outside the bundle
+    or a path that leaves the bundle), ``edge`` (resolves by the v0.3 rule; the
+    path is ``None`` for a directory), ``fallback`` (resolves only from the
+    bundle root, §12.1, when ``fallback``), ``descriptor`` (resolves nowhere
+    and ``may_describe``: a scope descriptor, §5.1, which is not a path),
+    ``broken``. Resolution comes first, so a real path that contains a space
+    is never mistaken for a descriptor.
+    """
+
+    if _URI_SCHEME_RE.match(value) or value.startswith("//"):
+        return "skip", None
+    target = urllib.parse.unquote(value.split("#", 1)[0]).replace("\\", "/")
+    if not target:
+        return "skip", None
+    # Dot-paths (`.raw/agent-captures/<hash>`) are not part of the bundle (§3.2).
+    if any(part.startswith(".") and part not in {".", ".."} for part in target.split("/")):
+        return "skip", None
+    is_directory_link = target.endswith("/")
+    if is_directory_link:
+        target += "index.md"
+    rooted = target.startswith("/")
+    relative = posixpath.normpath(
+        target.lstrip("/")
+        if rooted
+        else posixpath.join(posixpath.dirname(source_rel), target)
+    )
+    if relative == ".." or relative.startswith("../"):
+        return "skip", None  # outside the bundle root: external (§6)
+
+    def key(path: str) -> str:
+        if path == ".":
+            return prefix.casefold()
+        return (path if prefix == "." else f"{prefix}/{path}").casefold()
+
+    def resolves(path: str) -> tuple[bool, str | None]:
+        hit = known.get(key(path))
+        if hit is not None:
+            return True, hit
+        directory = posixpath.dirname(path) if is_directory_link else path
+        return key(directory or ".") in directories, None
+
+    found, hit = resolves(relative)
+    if found:
+        return "edge", hit
+    if fallback and not rooted:
+        from_root = posixpath.normpath(target)
+        if from_root != relative and not (from_root == ".." or from_root.startswith("../")):
+            found, hit = resolves(from_root)
+            if found:
+                return "fallback", hit
+    if may_describe and (
+        _WHITESPACE_RE.search(value)
+        or ("/" not in target and not PurePosixPath(target).suffix)
+    ):
+        return "descriptor", None
+    return "broken", None
+
+
+def _directory_keys(files: Iterable[str], prefix: str) -> set[str]:
+    """Casefolded directories (every ancestor, and the bundle root ``prefix``)
+    of the casefolded file keys in ``files``."""
+
+    found = {prefix.casefold()}
+    for path in files:
+        parent = posixpath.dirname(path)
+        while parent and parent not in found:
+            found.add(parent)
+            parent = posixpath.dirname(parent)
+    return found
+
+
+def _status_outside_vocabulary(data: Mapping[str, Any]) -> str | None:
+    """The raw ``status`` when it is not `draft | stable | deprecated` (§5.4)."""
+
+    status = data.get("status")
+    if isinstance(status, str) and status.strip() and status not in STATUS_VOCABULARY:
+        return status
+    return None
+
+
+def _frontmatter_line(page: _Page, value: str, *, key: str | None = None) -> int:
+    """First frontmatter line holding ``value``, or starting with ``key:``."""
+
+    head = page.text[: page.frontmatter.end_offset].split("\n")
+    return next(
+        (
+            number
+            for number, line in enumerate(head, 1)
+            if (re.match(rf"{re.escape(key)}\s*:", line) if key else value in line)
+        ),
+        1,
+    )
+
+
+def _rejected_by_v03(container: Mapping[str, Any], key: str) -> bool:
+    """A timestamp v0.2 accepts (offset optional) but the v0.3 rule rejects."""
+
+    validator = _validator()
+    if validator._blank(container.get(key)):
+        return False
+    errors: list[dict[str, str]] = []
+    validator._validate_date_like(errors, container, key, strict=True)  # type: ignore[arg-type]
+    if not errors:
+        return False
+    lenient: list[dict[str, str]] = []
+    validator._validate_date_like(lenient, container, key)  # type: ignore[arg-type]
+    return not lenient
+
+
+_UPGRADE_BLOCKING = (
+    "statusOutOfVocabulary",
+    "legacySources",
+    "sourcesWithoutResource",
+    "naiveTimestamps",
+    "verifiedMissingByAt",
+    "fallbackOnlyPaths",
+)
+
+
+def _count_provenance(data: Mapping[str, Any], counts: dict[str, int]) -> None:
+    """Add one concept's provenance and timestamp findings to ``counts``."""
+
+    blank = _validator()._blank
+
+    def naive(container: Any, *keys: str) -> None:
+        if isinstance(container, Mapping):
+            counts["naiveTimestamps"] += sum(_rejected_by_v03(container, key) for key in keys)
+
+    sources = data.get("sources")
+    if isinstance(sources, str):
+        counts["legacySources"] += 1
+    elif isinstance(sources, list):
+        for entry in sources:
+            if isinstance(entry, str):
+                counts["legacySources"] += 1
+            elif isinstance(entry, Mapping):
+                counts["sourcesWithoutResource"] += bool(blank(entry.get("resource")))
+                naive(entry, "last_modified")
+                naive(entry.get("usage_window"), "from", "to")
+    verified = data.get("verified")
+    entries = [] if blank(verified) else verified if isinstance(verified, list) else [verified]
+    for entry in entries:
+        if not isinstance(entry, Mapping) or blank(entry.get("by")) or blank(entry.get("at")):
+            counts["verifiedMissingByAt"] += 1
+        naive(entry, "at")
+    naive(data.get("generated"), "at")
+    naive(data, "stale_after")
+    naive(data.get("usage_window"), "from", "to")
+
+
+def okf_upgrade_readiness(
+    root: str | os.PathLike[str], *, deadline: float = 10.0
+) -> dict[str, Any]:
+    """Count what blocks declaring OKF v0.3 in the bundle under ``root``.
+
+    Read-only and in-process (no subprocess per page). ``root`` is the vault
+    or the ``wiki`` directory itself. Scanning stops after ``deadline`` seconds
+    and reports ``complete: false``. ``ready`` means a complete scan with no
+    blocking count; ``informational`` counts never block. Raises ``ValueError``
+    when there is no wiki directory or PyYAML is missing.
+    """
+
+    wiki_dir, _ = _wiki_location(Path(root).expanduser().resolve())
+    if not wiki_dir.is_dir() or wiki_dir.is_symlink():
+        raise ValueError(f"no wiki directory under {root}")
+    validator = _validator()
+    if validator.yaml is None:
+        raise ValueError("PyYAML is required to read frontmatter")
+    declared = _declared_version(wiki_dir)
+    fallback = declared != UPGRADE_TARGET
+    files = _walk_files(wiki_dir)
+    relatives = [path.relative_to(wiki_dir).as_posix() for path in files]
+    known = {relative.casefold(): relative for relative in relatives}
+    counts = dict.fromkeys(_UPGRADE_BLOCKING, 0)
+    directories = _directory_keys(known, ".")
+    informational = {"unprefixedExtensionKeys": 0, "nonConceptMarkdown": 0, "unresolvedPaths": 0}
+    scanned = 0
+    complete = True
+    started = time.monotonic()
+    for path, relative in zip(files, relatives):
+        if path.suffix.casefold() != ".md" or path.name.casefold() in _OKF_GENERATED_NAMES:
+            continue
+        if time.monotonic() - started > deadline:
+            complete = False
+            break
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):
+            continue
+        scanned += 1
+        if not validator._has_frontmatter_delimiters(text):
+            informational["nonConceptMarkdown"] += 1
+            continue
+        data, error = validator._parse_frontmatter_yaml(text)
+        if error is not None or not isinstance(data, dict):
+            continue  # validate.py already reports it, under every version
+        page_type = data.get("type")
+        if page_type is None or (isinstance(page_type, str) and not page_type.strip()):
+            informational["nonConceptMarkdown"] += 1
+            continue
+        counts["statusOutOfVocabulary"] += _status_outside_vocabulary(data) is not None
+        for field, value, may_describe in _path_fields(data):
+            outcome, _ = _resolve_path_field(
+                value, may_describe, relative, known, directories, ".", fallback
+            )
+            counts["fallbackOnlyPaths"] += outcome == "fallback"
+            informational["unresolvedPaths"] += outcome == "broken"
+        _count_provenance(data, counts)
+        informational["unprefixedExtensionKeys"] += sum(
+            1
+            for key in data
+            if isinstance(key, str) and key not in _OKF_KEYS and not key.startswith("x-")
+        )
+    return {
+        "declared": declared,
+        "target": UPGRADE_TARGET,
+        "ready": complete and not any(counts.values()),
+        "complete": complete,
+        "reason": None if complete else "scan-deadline",
+        "pagesScanned": scanned,
+        "counts": counts,
+        "informational": informational,
+    }
+
+
+def _group_by_status(entries: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Markdown-only view of ``status_out_of_vocabulary``: one group per value,
+    most frequent first, with a sample of its pages (the JSON keeps every page)."""
+
+    pages: dict[str, list[str]] = {}
+    for entry in entries:
+        pages.setdefault(entry["status"], []).append(entry["source"])
+    return [
+        {
+            "status": status,
+            "count": len(paths),
+            "paths": sorted(paths, key=_path_sort_key)[:_STATUS_SAMPLE_PATHS],
+        }
+        for status, paths in sorted(pages.items(), key=lambda item: (-len(item[1]), item[0]))
+    ]
+
+
 def _safe_report_text(value: str) -> str:
     output: list[str] = []
     for character in value:
@@ -1000,10 +1354,75 @@ def lint_vault(
     ambiguous_targets: list[dict[str, Any]] = []
     allowlisted: list[dict[str, Any]] = []
     stale_index_entries: list[dict[str, Any]] = []
+    fallback_only_paths: list[dict[str, Any]] = []
+    status_out_of_vocabulary: list[dict[str, Any]] = []
     links_scanned = 0
+    # OKF §6: path fields resolve inside the bundle, so only wiki files matter.
+    bundle_files = {target.path.casefold(): target.path for target in targets}
+    bundle_directories = _directory_keys(bundle_files, wiki_prefix)
+    bundle_prefix = "" if wiki_prefix == "." else f"{wiki_prefix}/"
+    bundle_version = _declared_version(wiki_dir) if wiki_dir.is_dir() else None
 
     for page in wiki_pages:
         is_index = PurePosixPath(page.path).name.casefold() in {"index.md", "_index.md"}
+        if (
+            page.frontmatter.fields & _OKF_LINT_KEYS
+            and PurePosixPath(page.path).name.casefold() not in _OKF_GENERATED_NAMES
+        ):
+            data, _ = _validator()._parse_frontmatter_yaml(page.text)
+            if isinstance(data, dict):
+                status = _status_outside_vocabulary(data)
+                if status is not None:
+                    status_out_of_vocabulary.append(
+                        {
+                            "source": page.path,
+                            "line": _frontmatter_line(page, status, key="status"),
+                            "status": status,
+                        }
+                    )
+                for field, value, may_describe in _path_fields(data):
+                    outcome, hit = _resolve_path_field(
+                        value,
+                        may_describe,
+                        page.path.removeprefix(bundle_prefix),
+                        bundle_files,
+                        bundle_directories,
+                        wiki_prefix,
+                        bundle_version != UPGRADE_TARGET,
+                    )
+                    if outcome in {"skip", "descriptor"} or (
+                        outcome == "broken" and bundle_version != UPGRADE_TARGET
+                    ):
+                        continue
+                    line = _frontmatter_line(page, value)
+                    links_scanned += 1
+                    if hit is not None:
+                        if hit in incoming and hit != page.path:
+                            incoming[hit].add(page.path)
+                    if outcome == "fallback":
+                        fallback_only_paths.append(
+                            {
+                                "source": page.path,
+                                "line": line,
+                                "field": field,
+                                "target": value,
+                                "resolved_path": hit,
+                            }
+                        )
+                    elif outcome == "broken":
+                        link = _Link(page.path, line, value, value, None, None, "path-field", True)
+                        entry = {
+                            "source": page.path,
+                            "line": line,
+                            "field": field,
+                            "target": value,
+                            "syntax": "path-field",
+                            "reason": "target-not-found",
+                        }
+                        if _is_allowlisted(link, patterns):
+                            allowlisted.append({k: entry[k] for k in ("source", "line", "target", "reason")})
+                        else:
+                            dead_links.append(entry)
         for link in _parse_links(page):
             links_scanned += 1
             candidates = resolver.resolve(link)
@@ -1133,6 +1552,8 @@ def lint_vault(
     orphans.sort(key=_entry_sort_key)
     missing_frontmatter.sort(key=_entry_sort_key)
     empty_sections.sort(key=_entry_sort_key)
+    fallback_only_paths.sort(key=_entry_sort_key)
+    status_out_of_vocabulary.sort(key=_entry_sort_key)
     read_errors.sort(key=_entry_sort_key)
     configuration_errors.sort(key=_entry_sort_key)
     provenance_errors = _provenance_errors(vault_root, as_of=audit_date)
@@ -1148,9 +1569,13 @@ def lint_vault(
         "read_errors": read_errors,
         "configuration_errors": configuration_errors,
         "provenance_errors": provenance_errors,
+        "fallback_only_paths": fallback_only_paths,
+        "status_out_of_vocabulary": status_out_of_vocabulary,
     }
     category_counts = {name: len(entries) for name, entries in categories.items()}
-    issues_found = sum(category_counts.values())
+    issues_found = sum(
+        count for name, count in category_counts.items() if name not in _WARNING_CATEGORIES
+    )
 
     report: dict[str, Any] = {
         "version": REPORT_VERSION,
@@ -1160,6 +1585,9 @@ def lint_vault(
             "pages_scanned": len(wiki_pages),
             "links_scanned": links_scanned,
             "issues_found": issues_found,
+            "warnings_found": sum(
+                count for name, count in category_counts.items() if name in _WARNING_CATEGORIES
+            ),
             "allowlisted_dangling_links": len(allowlisted),
             "category_counts": category_counts,
         },
@@ -1205,6 +1633,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- Pages scanned: {summary.get('pages_scanned', 0)}",
         f"- Links scanned: {summary.get('links_scanned', 0)}",
         f"- Issues found: {summary.get('issues_found', 0)}",
+        f"- Warnings found: {summary.get('warnings_found', 0)}",
         f"- Allowlisted dangling links: {summary.get('allowlisted_dangling_links', 0)}",
     ]
 
@@ -1262,6 +1691,23 @@ def render_markdown(report: dict[str, Any]) -> str:
             ),
         ),
         (
+            "Fallback-only Path Fields",
+            "fallback_only_paths",
+            lambda item: (
+                f"- {_code(item['source'])}:{item['line']} {_code(item['field'])} -> "
+                f"{_code(item['target'])} resolves only from the bundle root "
+                f"({_code(item['resolved_path'])}; OKF §12.1)"
+            ),
+        ),
+        (
+            "Status Outside Vocabulary",
+            "status_out_of_vocabulary",
+            lambda item: (
+                f"- {_code(item['status'])}: {item['count']} page(s); "
+                f"{', '.join(_code(path) for path in item['paths'])}"
+            ),
+        ),
+        (
             "Read Errors",
             "read_errors",
             lambda item: f"- {_code(item['path'])}: {item['message']}",
@@ -1294,6 +1740,8 @@ def render_markdown(report: dict[str, Any]) -> str:
         entries = report.get(key, [])
         if not isinstance(entries, list):
             raise ValueError(f"report field {key!r} must be a list")
+        if key == "status_out_of_vocabulary":
+            entries = _group_by_status(entries)
         _none_or_items(lines, entries, renderer)
     return "\n".join(lines) + "\n"
 

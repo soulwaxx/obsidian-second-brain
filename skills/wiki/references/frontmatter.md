@@ -91,9 +91,24 @@ leniently.
   proof of factual support/current truth. Apply the shared
   [evidence-state distinctions](../SKILL.md#wiki-first-answering); a recent
   `generated.at`, `verified.at`, or future `stale_after` alone verifies no claim.
-- `status` (string) — lifecycle state, e.g. `stable`, `draft`, `deprecated`.
-- `superseded_by` (string) — one path to the concept that replaces a
-  `status: deprecated` concept (type-checked under a v0.3 bundle).
+  OKF §5.3 counts only a verification whose `at` is equal to or later than
+  `generated.at` (or any, when `generated` is absent): rewriting a page after a
+  human review drops it out of human-reviewed until a human confirms it again,
+  so never restamp `verified` to hide a rewrite and keep earlier events as history.
+- `status` (string) — lifecycle state, one of `draft` (not yet reviewed),
+  `stable` (the default when absent), or `deprecated` (kept for links and
+  history, not current). OKF §5.4: any other value "is not `stable`", and a
+  consumer that filters to current knowledge drops the page. `lint.py` warns
+  on other values (one entry per page; its Markdown report groups them by
+  value), and `doctor` counts the pages in `okfUpgrade`. Write only the three values on new pages; a legacy value
+  (`active`, `developing`, `historical`, …) stays valid under v0.2 and is
+  reviewed in a migration, never guessed.
+- `superseded_by` (string) — one path (see **Path fields**) to the concept
+  that replaces a `status: deprecated` concept (type-checked under a v0.3
+  bundle). To retire a page, keep the file, set `status: deprecated`, and add
+  `superseded_by` when a replacement exists. When moving or renaming a
+  concept, leave a short deprecated page at the old path with `superseded_by`
+  set to the new path, so stored links keep working.
 - `stale_after` (date) — the date past which the concept should be treated as
   stale.
 
@@ -106,8 +121,35 @@ lowercase `t`/`z` are accepted in a quoted string, an impossible calendar value
 date-time without an offset fails under a v0.3 bundle and is still accepted
 under v0.2, which keeps its pattern-only check;
 `last_modified` and `usage_window` are format-checked only under v0.3. Write new
-`generated.at` and `verified.at` values as a date-time with `Z`. Extension keys
-such as `last_updated` are not affected.
+`generated.at` and `verified.at` values as a date-time with `Z`, because
+consumers compare those two values (§5.3) and a date-only value cannot order
+two events on one day. Extension keys such as `last_updated` are not affected.
+
+**Path fields.** `resource`, `sources[].resource`, `superseded_by`,
+`computation`, `executor.resource`, and `attester.resource` hold a path or a
+URI and resolve by the OKF v0.3 rule (§6): a value with a URI scheme
+(`https:`) is a URL; a value starting with `/` resolves from the bundle root
+(`wiki/`); any other value resolves from the directory of the file that
+contains it, so `resource: ./sources/x.md` in `wiki/topics/a.md` is
+`wiki/topics/sources/x.md`. Both in-bundle forms are valid; percent-encode
+spaces and reserved characters. A path that resolves to a concept is a graph
+edge, and `lint.py` counts it as an inbound link. While the bundle declares
+`0.2` or nothing, a bare value that does not resolve from its file but does
+from the bundle root is still accepted (OKF §12.1) and `lint.py` lists it
+under `fallback_only_paths`; rewrite it relative to the file (or with a leading
+`/`) before the bundle declares 0.3, where it becomes a `dead_links` entry
+(`syntax: path-field`). A path naming an existing directory resolves too
+(§6.1). Not links, so never reported as broken: URIs and values that leave the
+bundle root. Resolution is tried first, so a real path containing a space is a
+graph edge. Only a `sources[].resource` may be a **scope descriptor**: when it
+resolves to no file or directory it may name a population or scope instead of
+an artifact (OKF §5.1) and is not reported. Any other path field, including a
+top-level `resource`, is a path, so an unresolved value there is a dead link
+under 0.3. A dot-path is never resolved either: the package's capture
+convention writes `sources[].resource: .raw/agent-captures/<hash>`, which lives
+outside the bundle (§3.2) and is never resolved relative to the page. Keep
+writing capture references that way; do not turn them into `../../.raw/...`
+paths.
 
 **Actor convention** for `generated.by` and `verified[].by`: `<producer>/<version>`
 for agents (`reference_agent/gemini-2.5-pro`), `human:<id>` for people
@@ -138,8 +180,16 @@ drop a key just because the spec does not name it:
   touches such a page, migrate it to `last_updated`.
 - `created` / `created_date` — freshness baseline (freshness = `last_updated`
   vs `created`).
-- `related`, `aliases`, `recall_triggers`, `category`, `domain`, `status`,
+- `related`, `aliases`, `recall_triggers`, `category`, `domain`,
   `confidence`, `source_url` (legacy), `timestamp` (legacy).
+
+These unprefixed keys are **legacy** extension keys: keep them and never
+rename or drop them while editing (§4.1 requires a producer to keep keys it
+does not know, and unchanged values are not re-serialized). OKF will never
+define keys starting with `x-`, so a **new** package-defined key uses
+`x-osb-<name>` (for example `x-osb-status` to keep an original status value
+when migrating); do not add new unprefixed keys. `related` is the most exposed
+legacy name, because OKF may later define typed relationships.
 
 - `secretScan: allow` — opts this one page out of the write-path secret check
   (see SKILL.md, Security & Privacy). Use it only on pages that document token
@@ -202,6 +252,7 @@ ingested: 2026-01-03
 
 A local artifact, with a portable path rather than an invented external URL.
 Describe the inspected version in the body when known; a raw capture is optional.
+The dot-path is a scope descriptor outside the bundle (see **Path fields**).
 
 ```yaml
 type: source
@@ -263,13 +314,14 @@ title: <Optional display name>
 description: <Optional one-sentence summary>
 resource: <Optional canonical URI for the underlying asset>
 tags: [<tag>, <tag>]
-status: <Optional lifecycle state>
+status: <Optional: draft | stable | deprecated>
+superseded_by: <Optional path to the replacement, with status: deprecated>
 generated: { by: <actor>, at: <ISO 8601> }
 verified: { by: <actor>, at: <ISO 8601> }
 stale_after: <YYYY-MM-DD>
 sources:
   - id: <source-id>
-    resource: <URI or bundle path>
+    resource: <URI, bundle path (/ from the root, else from this file), or scope descriptor>
 last_updated: <YYYY-MM-DD>         # vault extension: staleness signal
 ---
 ```

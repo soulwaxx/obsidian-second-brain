@@ -85,7 +85,8 @@ def exclusion_status(vault: Path) -> dict[str, Any]:
         return {"applicable": True, "effective": False, "tracked": None, "detail": str(exc)}
 
 
-def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str | None, vault: Path | None) -> dict[str, Any]:
+def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str | None, vault: Path | None,
+           okf_upgrade: bool = True) -> dict[str, Any]:
     checks: dict[str, Any] = {
         "config": {"path": str(config_file), "valid": config_error is None, "exists": config_file.exists(), "error": config_error},
         "dependencies": {"python": sys.version.split()[0], "pythonMinimum": "3.14",
@@ -100,7 +101,7 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
         checks.update({"cacheExclusions": {"applicable": False, "effective": None, "detail": "no vault selected"},
                        "lifecycle": {"pending": False, "count": 0, "state": "unavailable: no vault selected"},
                        "retrieval": {"ready": False, "indexExists": False, "reason": "no vault selected"}})
-        return add_readiness(checks, config_file, config, config_error, vault)
+        return add_okf_upgrade(add_readiness(checks, config_file, config, config_error, vault), vault, okf_upgrade)
     wiki = vault / "wiki"
     checks["vaultExists"] = vault.is_dir() and not vault.is_symlink()
     checks["wikiExists"] = wiki.is_dir() and not wiki.is_symlink()
@@ -161,7 +162,65 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
     if retry.get("pending") or retry.get("error"):
         retrieval.update({"ready": False, "reason": "published wiki batch has a pending retrieval refresh" if retry.get("pending") else retry["error"]})
     checks["retrieval"] = retrieval
-    return add_readiness(checks, config_file, config, config_error, vault)
+    return add_okf_upgrade(add_readiness(checks, config_file, config, config_error, vault), vault, okf_upgrade)
+
+
+OKF_UPGRADE_TARGET = "0.3"
+OKF_UPGRADE_LABELS = {"statusOutOfVocabulary": "status outside draft/stable/deprecated", "legacySources": "legacy string sources",
+                      "sourcesWithoutResource": "sources without resource", "naiveTimestamps": "timestamps without an offset",
+                      "verifiedMissingByAt": "verified entries missing by/at", "fallbackOnlyPaths": "fallback-only paths"}
+
+
+def add_okf_upgrade(checks: dict[str, Any], vault: Path | None, scan: bool = True) -> dict[str, Any]:
+    """Additive `okfUpgrade` section: what blocks declaring OKF 0.3 in the wiki bundle.
+
+    Read-only and in-process: it reuses lint.py's path-field, status and timestamp logic
+    (which in turn uses validate.py) under a scan deadline, never a subprocess per page.
+    `ready` is true only for a complete scan with no blocking count; `informational` counts never block.
+    The section is always present; `scan=False` (`doctor --skip-okf-upgrade`, for latency-sensitive
+    callers) leaves `skipped: true` and no counts instead of walking the wiki.
+    """
+    state: dict[str, Any] = {"declared": None, "target": OKF_UPGRADE_TARGET, "skipped": not scan, "ready": False, "complete": False,
+                             "reason": None if scan else "skipped", "pagesScanned": 0, "counts": None, "informational": None, "nextActions": []}
+    if scan and (vault is None or not checks.get("wikiExists")):
+        state["reason"] = "wiki-unavailable"
+    elif scan:
+        try:
+            lint = load_source("obsidian_cli_okf_lint", str(PACKAGE_ROOT / "skills/wiki/scripts/okf_mw/lint.py"))
+            state.update(lint.okf_upgrade_readiness(vault))
+        except (ImportError, OSError, ValueError) as exc:
+            state["reason"] = f"scan-failed: {exc}"
+    if state["counts"] is not None and not (state["ready"] and state["declared"] == OKF_UPGRADE_TARGET):
+        # `okf-upgrade` (#100 c) is planned and not a CLI command yet, so this is a manual, argv-less suggestion.
+        # Without `--plan` the command is the read-only report (#86 A1, choice 4).
+        command = f"obsidian-second-brain okf-upgrade --vault {shlex.quote(str(vault))} --to {OKF_UPGRADE_TARGET}"
+        state["nextActions"] = [_action(
+            "okf-upgrade-plan" if state["ready"] else "okf-upgrade-report",
+            f"Planned, not yet available: `{command} --plan` bumps okf_version to {OKF_UPGRADE_TARGET}; no blocking findings remain." if state["ready"] else
+            f"Planned, not yet available: `{command}` lists every page behind the blocking counts.",
+            "okf-v03-upgrade-readiness", manual=True)]
+    checks["okfUpgrade"] = state
+    return checks
+
+
+def okf_upgrade_line(state: dict[str, Any]) -> str | None:
+    """One human summary line, quiet when the vault is ready (and nothing would turn into a dead link) or cannot be scanned."""
+    if state["counts"] is None:
+        return None
+    # Under a declared 0.3 an unresolved path is already a lint `dead_links` entry, so only a bump makes it new.
+    unresolved = 0 if state["declared"] == state["target"] else state["informational"]["unresolvedPaths"]
+    if state["ready"] and not unresolved:
+        return None
+    blocking = ", ".join(f"{state['counts'][key]} {label}" for key, label in OKF_UPGRADE_LABELS.items() if state["counts"][key])
+    parts = []
+    if not state["complete"]:  # the scan stopped early: counts are lower bounds and there is no verdict
+        parts.append(f"partial scan, complete: false, {state['pagesScanned']} pages scanned" + (f"; counts so far: {blocking}" if blocking else ""))
+    elif blocking:
+        parts.append(blocking)
+    if unresolved:
+        parts.append(f"{unresolved} unresolved path field(s) would become dead links")
+    verdict = f"ready for {state['target']}" if state["ready"] else "has blocking findings" if state["declared"] == state["target"] else f"not ready for {state['target']}"
+    return f"OKF upgrade: declared {state['declared'] or 'none'}, {verdict} ({'; '.join(parts) or state['reason']})"
 
 
 # Readiness/capability discovery (schema v1). Additive to the legacy doctor keys:
@@ -832,6 +891,7 @@ def main() -> int:
     parser.add_argument("--configure", action="store_true", help="setup: review the integration config and Obsidian Git settings phase")
     parser.add_argument("--apply", action="store_true", help="setup: apply the plan confirmed by --confirm")
     parser.add_argument("--confirm", help="setup: exact plan hash shown by the reviewed preview")
+    parser.add_argument("--skip-okf-upgrade", action="store_true", help="doctor: skip the OKF 0.3 readiness scan (okfUpgrade.skipped is true)")
     args = parser.parse_args()
     if args.command == "connect":
         parser.error("connect must be the first argument: obsidian-second-brain connect [agent...] [--apply --confirm <planHash>]")
@@ -1126,8 +1186,10 @@ def main() -> int:
         parser.error("--semantic-chunks requires build")
     if args.hybrid and args.command != "search":
         parser.error("--hybrid requires search")
+    if args.skip_okf_upgrade and args.command != "doctor":
+        parser.error("--skip-okf-upgrade requires doctor")
     if args.command == "doctor":
-        output = doctor(config_file, config, error, vault)
+        output = doctor(config_file, config, error, vault, okf_upgrade=not args.skip_okf_upgrade)
         status = 0 if output["config"]["valid"] and output["dependencies"]["pythonSupported"] else 1
     elif args.command == "search":
         output = search(vault, args.query, args.limit, args.hybrid, args.ollama_url, args.ollama_model, args.timeout)
@@ -1182,6 +1244,9 @@ def main() -> int:
             for name, capability in output["capabilities"].items():
                 print(f"Capability {name}: {capability['state']}" + (f" ({capability['reason']})" if capability["reason"] else ""))
             print_next_actions(readiness["nextActions"])
+            if line := okf_upgrade_line(output["okfUpgrade"]):
+                print(line)
+                print_next_actions(output["okfUpgrade"]["nextActions"])
             for name, agent in output["connect"]["agents"].items():
                 # Quiet by default: only wired, stale, manual-only or detected agents are listed.
                 if agent["state"] != "absent" or agent["detected"]:
