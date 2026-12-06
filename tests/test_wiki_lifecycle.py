@@ -958,4 +958,16 @@ with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-pending-observation-") a
     assert "not a regular file" in run(HELPER, "pending", "--vault", vault, ok=False).stderr
     assert outside.read_text() == "sentinel"
 
+# The lifecycle validator names the vault's bundle, so a nested folder called
+# `wiki` never selects the lenient v0.2 rules in a v0.3 vault.
+with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-bundle-version-") as tmp:
+    vault = Path(tmp).resolve()
+    nested = vault / "wiki/tools/wiki/p.md"
+    nested.parent.mkdir(parents=True)
+    nested.write_text("---\ntype: note\nstale_after: 2026-06-30T14:00:00\n---\nBody\n")
+    for version, expected in (("0.3", "stale_after"), ("0.2", None)):
+        (vault / "wiki/index.md").write_text(f'---\nokf_version: "{version}"\n---\n')
+        issue = wiki_lifecycle.validate(nested, MIDDLEWARE / "validate.py", vault)
+        assert (issue is None) if expected is None else (issue and expected in issue), (version, issue)
+
 print("wiki lifecycle durable-state regressions PASS")

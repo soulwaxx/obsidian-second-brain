@@ -710,18 +710,38 @@ runpy.run_path({str(CLI)!r}, run_name="__main__")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         report = json.loads(result.stdout)
         self.assertFalse(report["complete"])
-        invalid_paths = {"wiki/missing-type.md", "wiki/empty-type.md", "wiki/list-type.md",
-                         "wiki/integer-type.md", "wiki/bad-optional.md"}
+        # A page with no usable `type` is a non-concept (OKF 3.2), not an invalid page.
+        invalid_paths = {"wiki/list-type.md", "wiki/integer-type.md", "wiki/bad-optional.md"}
         self.assertEqual({issue["path"] for issue in report["issues"]
                           if issue["reason"] == "invalid-page-frontmatter"}, invalid_paths)
         page_rows = {page["path"]: page for page in report["pages"]}
         for path in invalid_paths:
             self.assertEqual(page_rows[path]["state"], "unsafe-unresolvable")
+        self.assertEqual(page_rows["wiki/missing-type.md"]["state"], "current")
+        self.assertEqual(page_rows["wiki/empty-type.md"]["state"], "current")
         self.assertEqual(page_rows["wiki/type-only.md"]["state"], "current")
         self.assertEqual(page_rows["wiki/unknown-field.md"]["state"], "current")
         self.assertEqual(page_rows["wiki/legacy-source.md"]["sourceReferences"][0]["state"],
                          "external-or-legacy-unchecked")
         self.assertNotIn("DO_NOT_LEAK_VALIDATOR_VALUE", result.stdout + result.stderr)
+
+    def test_source_check_applies_the_vault_bundle_version_and_treats_readmes_as_non_concepts(self):
+        self.setup_asset()
+        (self.vault / "wiki/index.md").write_text('---\nokf_version: "0.3"\n---\n', encoding="utf-8")
+        pages = {
+            "readme": "---\ntitle: Readme\n---\nNo type here.\n",
+            "naive": "---\ntype: Note\nstale_after: 2026-06-30T14:00:00\n---\nBody\n",
+            "legacy-sources": "---\ntype: Note\nsources:\n  - plain string\n---\nBody\n",
+            "offset": "---\ntype: Note\nstale_after: 2026-06-30T14:00:00Z\n---\nBody\n",
+        }
+        for name, text in pages.items():
+            (self.vault / "wiki" / (name + ".md")).write_text(text, encoding="utf-8")
+        result = self.run_check()
+        invalid = {issue["path"] for issue in result["issues"] if issue.get("reason") == "invalid-page-frontmatter"}
+        self.assertEqual(invalid, {"wiki/naive.md", "wiki/legacy-sources.md"})
+        (self.vault / "wiki/index.md").write_text('---\nokf_version: "0.2"\n---\n', encoding="utf-8")
+        result = self.run_check()
+        self.assertFalse([issue for issue in result["issues"] if issue.get("reason") == "invalid-page-frontmatter"])
 
     def test_singleton_resource_does_not_hide_malformed_sources(self):
         self.setup_asset()

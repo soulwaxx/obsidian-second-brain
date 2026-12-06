@@ -106,10 +106,14 @@ def _load_ledger(vault: Path) -> tuple[dict[str, dict], dict[str, Any]]:
                      "invalidRecords": invalid, "issues": ["invalid-ledger-records"] if invalid else []}
 
 
-def _structural(path: Path) -> dict[str, Any]:
+def _structural(path: Path, wiki_dir: Path) -> dict[str, Any]:
     try:
-        result = _VALIDATOR.validate_file(str(path))
-        return {"status": "valid" if result["valid"] else "invalid", "issues": result.get("errors", [])}
+        # These pages already exist in the bundle: a non-concept `.md` warns (OKF §3.2).
+        result = _VALIDATOR.validate_file(str(path), str(wiki_dir), existing=True)
+        structural = {"status": "valid" if result["valid"] else "invalid", "issues": result.get("errors", [])}
+        if result.get("warnings"):
+            structural["warnings"] = result["warnings"]
+        return structural
     except (OSError, UnicodeError, ValueError, TypeError) as exc:
         return {"status": "unavailable", "issues": [str(exc)]}
 
@@ -343,7 +347,7 @@ def build_report(vault: Path, as_of: str | date | None = None) -> dict[str, Any]
                           "freshness": {"status": "unknown", "issues": []}, "references": [], "claims": [], "issues": ["page-unavailable"]})
             continue
         metadata = _frontmatter(text)
-        validation = _structural(path)
+        validation = _structural(path, wiki)
         freshness_issues = []
         stale_after = metadata.get("stale_after")
         expiry, stale_after_json = _stale_after_date(stale_after)

@@ -193,6 +193,29 @@ class EvidenceReportTests(unittest.TestCase):
         self.assertEqual(report["pages"][0]["citations"], [{"id": "known", "state": "missing-source-entry"}])
         self.assertIn("invalid-source-reference", report["pages"][0]["issues"])
 
+    def test_non_concept_markdown_warns_instead_of_failing_structural_validity(self):
+        (self.vault / "wiki/README.md").write_text("# Readme\nNo frontmatter.\n", encoding="utf-8")
+        (self.vault / "wiki/AGENTS.md").write_text("---\ntitle: Agents\n---\nRules.\n", encoding="utf-8")
+        (self.vault / "wiki/concept.md").write_text("---\ntype: Note\n---\nBody\n", encoding="utf-8")
+        report = MODULE.build_report(self.vault, "2026-06-01")
+        pages = {item["path"]: item["structuralValidity"] for item in report["pages"]}
+        for name in ("wiki/README.md", "wiki/AGENTS.md"):
+            self.assertEqual(pages[name]["status"], "valid", name)
+            self.assertEqual(pages[name]["issues"], [])
+            self.assertIn("not a concept", pages[name]["warnings"][0]["message"])
+        self.assertEqual(pages["wiki/concept.md"], {"status": "valid", "issues": []})
+
+    def test_structural_validity_uses_the_vault_bundle_version_not_a_nested_wiki_folder(self):
+        (self.vault / "wiki/index.md").write_text('---\nokf_version: "0.3"\n---\n', encoding="utf-8")
+        for relative in ("wiki/page.md", "wiki/tools/wiki/page.md"):
+            page = self.vault / relative
+            page.parent.mkdir(parents=True, exist_ok=True)
+            page.write_text("---\ntype: Note\nstale_after: 2026-06-30T14:00:00\n---\nBody\n", encoding="utf-8")
+        pages = {item["path"]: item["structuralValidity"]["status"]
+                 for item in MODULE.build_report(self.vault, "2026-06-01")["pages"]}
+        self.assertEqual(pages["wiki/page.md"], "invalid")
+        self.assertEqual(pages["wiki/tools/wiki/page.md"], "invalid")
+
     def test_invalid_okf_structure_and_bad_optional_date_do_not_become_freshness_claims(self):
         page = self.vault / "wiki/invalid.md"
         page.write_text("---\ntitle: no type\nstale_after: yesterday\n---\nBody\n", encoding="utf-8")

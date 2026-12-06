@@ -121,6 +121,22 @@ class WikiBatchTests(unittest.TestCase):
             self.inspect(conflict)
         self.assertFalse((self.vault / "wiki/alpha.md").exists())
 
+    def test_draft_validation_uses_the_bundle_version_and_still_refuses_non_concepts(self):
+        naive = "---\ntype: note\nstale_after: 2026-06-30T14:00:00\n---\nBody\n"
+        index = self.vault / "wiki/index.md"
+        index.write_text('---\nokf_version: "0.2"\n---\n')
+        self.inspect(self.bundle(self.operation(content=naive)))
+        index.write_text('---\nokf_version: "0.3"\n---\n')
+        with self.assertRaisesRegex(MODULE.BatchError, "stale_after"):
+            self.inspect(self.bundle(self.operation(content=naive)))
+        self.inspect(self.bundle(self.operation(
+            content=naive.replace("14:00:00", "14:00:00Z"))))
+        # A page without frontmatter or type is refused on the write path even though
+        # the same file already in a bundle only warns (OKF 3.2).
+        for content in ("# Readme\n", "---\ntitle: No type\n---\nBody\n"):
+            with self.assertRaisesRegex(MODULE.BatchError, "OKF validation"):
+                self.inspect(self.bundle(self.operation("wiki/README.md", content)))
+
     def test_duplicate_case_and_ancestor_destinations_rejected(self):
         with self.assertRaises(MODULE.BatchError):
             self.inspect(self.bundle(self.operation(), self.operation("wiki/ALPHA.md", PAGE_B)))
