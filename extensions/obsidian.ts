@@ -458,7 +458,14 @@ export default async function (pi: ExtensionAPI) {
 		let locator = "";
 		if (owner && toc.length > 0 && injectedLocators.get(owner) !== knownVault) {
 			injectedLocators.set(owner, knownVault);
-			locator = "Obsidian wiki locator (load wiki/WIKI.md and relevant wiki/index.md only when this task needs the wiki):\n\n" + toc;
+			// Computed from the loaded state: the direct fallback above already set exposure to "direct".
+			const active = exposure === "direct" ? [] : pi.getActiveTools();
+			const hint = active.includes("codemode")
+				? "Wiki read tools: from codemode call `tools.wiki_search`, `tools.wiki_outline`, `tools.wiki_read`, `tools.wiki_doctor`; use `describeTool()` for parameters."
+				: active.includes("tool_search")
+					? "Wiki read tools: `wiki_search`, `wiki_outline`, `wiki_read`, `wiki_doctor`; load them with `tool_search` (query \"wiki search\")."
+					: "";
+			locator = "Obsidian wiki locator (load wiki/WIKI.md and relevant wiki/index.md only when this task needs the wiki):\n\n" + toc + (hint ? "\n" + hint : "");
 		}
 		const prompt = "prompt" in event ? event.prompt : undefined;
 		const recall = autoRecallEnabled && typeof prompt === "string" && prompt.trim() ? await runRecall(prompt, ctx.cwd, knownVault) : "";
