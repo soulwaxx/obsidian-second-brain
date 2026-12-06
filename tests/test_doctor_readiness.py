@@ -26,7 +26,7 @@ CLI_MODULE = load_source("doctor_readiness_cli", str(CLI))
 LEGACY_KEYS = {"config", "dependencies", "vault", "cacheExclusions", "lifecycle", "retrieval"}
 VAULT_KEYS = {"vaultExists", "wikiExists", "batches"}
 NEW_KEYS = {"schemaVersion", "capabilities", "readiness", "autoRecall", "connect", "pi", "okfUpgrade"}
-OKF_UPGRADE_KEYS = {"declared", "target", "ready", "complete", "reason", "pagesScanned", "counts", "informational", "nextActions"}
+OKF_UPGRADE_KEYS = {"declared", "target", "skipped", "ready", "complete", "reason", "pagesScanned", "counts", "informational", "nextActions"}
 OKF_BLOCKING = {"statusOutOfVocabulary", "legacySources", "sourcesWithoutResource", "naiveTimestamps", "verifiedMissingByAt", "fallbackOnlyPaths"}
 DEPENDENCY_KEYS = {"python", "pythonMinimum", "pythonSupported", "pythonError", "retrieval", "pyyaml", "git", "jq"}
 CAPABILITIES = ["lexicalSearch", "spanReads", "sectionReads", "evidenceReport", "reviewedWrites", "sourceChecks", "semanticRerank"]
@@ -135,7 +135,7 @@ class DoctorReadinessTests(unittest.TestCase):
         self.assertIs(type(okf["ready"]), bool)
         if okf["counts"] is not None:
             self.assertEqual(set(okf["counts"]), OKF_BLOCKING)
-            self.assertEqual(set(okf["informational"]), {"unprefixedExtensionKeys", "nonConceptMarkdown"})
+            self.assertEqual(set(okf["informational"]), {"unprefixedExtensionKeys", "nonConceptMarkdown", "unresolvedPaths"})
         for action in okf["nextActions"]:  # a planned command: manual, never an argv
             self.assertTrue(action["manual"] and action["argv"] is None and not action["mutates"], action)
             self.assertIn("Planned, not yet available", action["summary"])
@@ -565,10 +565,12 @@ class DoctorReadinessTests(unittest.TestCase):
         self.assertEqual(okf["counts"], {"statusOutOfVocabulary": 2, "legacySources": 1, "sourcesWithoutResource": 1, "naiveTimestamps": 1,
                                          "verifiedMissingByAt": 1, "fallbackOnlyPaths": 1})
         # Only `last_updated` is unprefixed (x-osb-kept is prefixed); README.md is the one non-concept file.
-        self.assertEqual(okf["informational"], {"unprefixedExtensionKeys": 1, "nonConceptMarkdown": 1})
+        self.assertEqual(okf["informational"], {"unprefixedExtensionKeys": 1, "nonConceptMarkdown": 1, "unresolvedPaths": 0})
         self.assertEqual([action["code"] for action in okf["nextActions"]], ["okf-upgrade-report"])
         self.assertIn(f"okf-upgrade --vault {self.vault}", okf["nextActions"][0]["summary"].replace("'", ""))
-        self.assertIn("--to 0.3 --report", okf["nextActions"][0]["summary"])
+        # No extra flag: `okf-upgrade --vault V --to 0.3` is itself the read-only report (#86 A1, choice 4).
+        self.assertNotIn("--report", okf["nextActions"][0]["summary"])
+        self.assertTrue(okf["nextActions"][0]["summary"].endswith("--to 0.3` lists every page behind the blocking counts."))
         human = self.run_cli("doctor").stdout
         self.assertIn("OKF upgrade: declared 0.2, not ready for 0.3 (2 status outside draft/stable/deprecated, 1 legacy string sources", human)
         self.assertEqual(tree_snapshot(self.vault, self.config.parent), before)  # read-only
@@ -609,6 +611,70 @@ class DoctorReadinessTests(unittest.TestCase):
         lint = load_source("doctor_readiness_lint", str(ROOT / "skills/wiki/scripts/okf_mw/lint.py"))
         partial = lint.okf_upgrade_readiness(self.vault, deadline=-1)
         self.assertEqual((partial["ready"], partial["complete"], partial["reason"], partial["pagesScanned"]), (False, False, "scan-deadline", 0))
+
+    def test_okf_upgrade_partial_scan_is_labelled_in_the_human_line(self):
+        self.configure()
+        self.write_okf_vault()
+        lint = load_source("doctor_readiness_lint_partial", str(ROOT / "skills/wiki/scripts/okf_mw/lint.py"))
+        state = {"skipped": False, "nextActions": [], **lint.okf_upgrade_readiness(self.vault, deadline=-1)}
+        self.assertEqual(CLI_MODULE.okf_upgrade_line(state),
+                         "OKF upgrade: declared 0.2, not ready for 0.3 (partial scan, complete: false, 0 pages scanned)")
+        state["counts"] = dict(state["counts"], statusOutOfVocabulary=2)
+        self.assertIn("(partial scan, complete: false, 0 pages scanned; counts so far: 2 status outside draft/stable/deprecated)",
+                      CLI_MODULE.okf_upgrade_line(state))
+
+    def test_okf_upgrade_resolves_paths_before_treating_them_as_descriptors(self):
+        self.configure()
+        wiki = self.vault / "wiki"
+        (wiki / "sources").mkdir()
+        (wiki / "sub").mkdir()
+        (wiki / "index.md").write_text('---\nokf_version: "0.2"\n---\n', encoding="utf-8")
+        (wiki / "sources/My Source.md").write_text("---\ntype: source\n---\nBody\n", encoding="utf-8")
+        (wiki / "sources/Root Only.md").write_text("---\ntype: source\n---\nBody\n", encoding="utf-8")
+        (wiki / "sub/page.md").write_text(
+            "---\ntype: note\nresource: all queries here\nsources:\n"
+            "  - id: spaced\n    resource: ../sources/My Source.md\n"           # resolves: a path, not a descriptor
+            "  - id: root-only\n    resource: sources/Root Only.md\n"            # resolves only from the root under 0.2
+            "  - id: directory\n    resource: ../sources\n"                     # an existing directory resolves (§6.1)
+            "  - id: scope\n    resource: all queries in BigQuery project X\n"   # a descriptor, not a path
+            "  - id: capture\n    resource: .raw/agent-captures/0123abcd\n"
+            "---\nBody\n", encoding="utf-8")
+        (wiki / "sub/missing.md").write_text(
+            "---\ntype: note\nsuperseded_by: ../gone.md\ncomputation: nowhere/run.md\n---\nBody\n", encoding="utf-8")
+        okf = self.doctor()["okfUpgrade"]
+        self.assertEqual(okf["counts"]["fallbackOnlyPaths"], 1)
+        # Unresolved under both rules and not a `sources[].resource` descriptor: the top-level `resource`
+        # and the two other fields. Informational: `ready` is decided by the blocking counts alone.
+        self.assertEqual(okf["informational"]["unresolvedPaths"], 3)
+        self.assertIn("3 unresolved path field(s) would become dead links", self.run_cli("doctor").stdout)
+        (wiki / "sub/page.md").unlink()
+        (wiki / "sub/missing.md").unlink()
+        okf = self.doctor()["okfUpgrade"]
+        self.assertEqual((okf["ready"], okf["counts"]["fallbackOnlyPaths"], okf["informational"]["unresolvedPaths"]), (True, 0, 0))
+
+    def test_okf_upgrade_unresolved_paths_are_not_new_once_0_3_is_declared(self):
+        self.configure()
+        self.write_okf_vault('"0.3"')
+        (self.vault / "wiki/sub/page.md").write_text("---\ntype: note\nsuperseded_by: ../gone.md\n---\nBody\n", encoding="utf-8")
+        for name in ("status.md", "status2.md"):
+            (self.vault / "wiki/sub" / name).unlink()
+        okf = self.doctor()["okfUpgrade"]
+        self.assertEqual((okf["ready"], okf["informational"]["unresolvedPaths"]), (True, 1))
+        self.assertNotIn("OKF upgrade:", self.run_cli("doctor").stdout)  # already a lint dead link, nothing new
+
+    def test_okf_upgrade_scan_can_be_skipped_for_latency_sensitive_callers(self):
+        self.configure()
+        self.write_okf_vault()
+        before = tree_snapshot(self.vault, self.config.parent)
+        okf = self.doctor("--skip-okf-upgrade")["okfUpgrade"]
+        self.assertEqual(okf, {"declared": None, "target": "0.3", "skipped": True, "ready": False, "complete": False, "reason": "skipped",
+                               "pagesScanned": 0, "counts": None, "informational": None, "nextActions": []})
+        self.assertNotIn("OKF upgrade:", self.run_cli("doctor", "--skip-okf-upgrade").stdout)
+        self.assertFalse(self.doctor()["okfUpgrade"]["skipped"])  # the default still scans
+        self.assertEqual(tree_snapshot(self.vault, self.config.parent), before)
+        refused = self.run_cli("search", "coffee", "--skip-okf-upgrade")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("--skip-okf-upgrade requires doctor", refused.stderr)
 
     def test_pi_tool_exposure_is_diagnostic_only(self):
         self.configure()

@@ -355,7 +355,7 @@ Doctor only reads it; see [Connect agents to the wiki](agents.md#doctor-and-stal
 additive `okfUpgrade` section: whether the wiki bundle could declare OKF 0.3
 (§12.1 removes the root fallback for path fields once it does). It has
 `declared` (the root `wiki/index.md` `okf_version`, or `null`), `target`
-(`"0.3"`), `ready`, `complete`, `reason`, `pagesScanned`, `counts`,
+(`"0.3"`), `skipped`, `ready`, `complete`, `reason`, `pagesScanned`, `counts`,
 `informational`, and `nextActions`. `counts` are blocking: `statusOutOfVocabulary`
 (pages whose `status` is not `draft`, `stable` or `deprecated`), `legacySources`
 (string or scalar entries), `sourcesWithoutResource`, `naiveTimestamps` (a
@@ -364,15 +364,25 @@ additive `okfUpgrade` section: whether the wiki bundle could declare OKF 0.3
 without an offset), `verifiedMissingByAt`, and `fallbackOnlyPaths` (path fields
 that resolve only from the bundle root). `informational` counts never block:
 `unprefixedExtensionKeys` (extension keys without the `x-` prefix, legacy
-under v0.3) and `nonConceptMarkdown` (`.md` files without frontmatter or
-`type`). `ready` is true only for a complete scan with no blocking count; the
-scan stops after 10 seconds and then reports `complete: false`
-(`reason: scan-deadline`) without a verdict. The scan reuses `lint.py` and
-`validate.py` in process, reads only `wiki/`, and writes nothing. The human
-report adds one `OKF upgrade:` line only when the bundle is not ready. The next
-action names the planned `obsidian-second-brain okf-upgrade --vault <vault> --to
-0.3 --report` command; it is manual with no `argv` because the command does not
-exist yet (#100 part c).
+under v0.3), `nonConceptMarkdown` (`.md` files without frontmatter or
+`type`) and `unresolvedPaths` (path-field values that resolve under neither
+rule, a path naming an existing directory counting as resolved, and are not a
+`sources[].resource` scope descriptor: they become `dead_links` once the bundle
+declares 0.3). `ready` is true only for a complete scan with no blocking count;
+the scan stops after 10 seconds and then reports `complete: false`
+(`reason: scan-deadline`) without a verdict, and the human line says
+`partial scan, complete: false` because its counts are lower bounds. The scan
+reuses `lint.py` and `validate.py` in process, reads only `wiki/`, and writes
+nothing. It costs about 3 seconds on 8,000 pages, so a latency-sensitive caller
+can pass `doctor --skip-okf-upgrade` (CLI only; `doctor` accepts it and no other
+command does): the section stays present, with `skipped: true`,
+`reason: "skipped"`, `counts: null` and no `nextActions`, and the human report
+prints nothing for it. Pi and MCP `wiki_doctor` always run the full scan. The
+human report adds one `OKF upgrade:` line only when the bundle is not ready, or
+is ready but unresolved paths would become dead links. The next action names
+the planned `obsidian-second-brain okf-upgrade --vault <vault> --to 0.3`
+command, which without further flags is the read-only report; it is manual
+with no `argv` because the command does not exist yet (#100 part c).
 
 ## Local retrieval
 

@@ -138,9 +138,13 @@ for phrase in ('resolves from the directory of the file', 'a leading `/`', 'fall
                '`status: deprecated`', '`superseded_by`', '`x-osb-<name>`', '**legacy** extension keys',
                'date-time with `z`', 'drops it out of human-reviewed'):
     assert phrase in metadata, phrase
+# The authoring rules live in the reference; SKILL.md only points to it and names the lint warnings and doctor section.
+for phrase in ('only a `sources[].resource` may be a **scope descriptor**', 'top-level `resource`, is a path',
+               'a path naming an existing directory resolves', 'resolution is tried first'):
+    assert phrase in metadata, phrase
+assert '(and `resource`)' not in metadata
 skill_okf = ' '.join(entry.split())
-for phrase in ('fallback_only_paths', '.raw/agent-captures/<hash>', '`x-osb-*`', 'only a `verified` event with `at`',
-               'status_out_of_vocabulary', '`okfupgrade`'):
+for phrase in ('`x-osb-*` keys', '`references/frontmatter.md`', 'fallback_only_paths', 'status_out_of_vocabulary', '`okfupgrade`'):
     assert phrase in skill_okf, phrase
 assert 'declared trust tier' in metadata
 assert 'not independently attested review' in metadata

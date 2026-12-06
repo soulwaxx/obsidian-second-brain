@@ -358,23 +358,9 @@ apply only when that root index declares `okf_version: "0.3"`; v0.2 vaults
 validate as before. Validation takes the bundle from the vault's `wiki/`
 (`validate.py --wiki`), never from a nested folder that is itself named `wiki`.
 
-Path fields (`resource`, `sources[].resource`, `superseded_by`, `computation`,
-`executor.resource`, `attester.resource`) resolve like links: a leading `/`
-from the bundle root (`wiki/`), anything else from the directory of the file
-that holds it; `lint.py` reports bare values that resolve only from the root
-(`fallback_only_paths`) while the bundle declares 0.2. Capture references
-(`.raw/agent-captures/<hash>`) and other dot-paths or scope descriptors lie
-outside the bundle and are never resolved relative to the page. `status` is
-`draft`, `stable` (the default) or `deprecated`; retire a page with
-`status: deprecated` plus `superseded_by` and never invent other values. New
-package-defined keys use `x-osb-*`; existing unprefixed extension keys are
-legacy, kept as they are. Write `generated.at` and `verified.at` as date-times
-with `Z`. Only a `verified` event with `at` ≥ `generated.at` counts for trust,
-so rewriting a page after a human verification drops it out of human-reviewed
-until a human confirms it again.
-Details are in `references/frontmatter.md`. Do not hand-edit pages for a
-spec upgrade: `doctor` reports `okfUpgrade` readiness and names the planned
-`okf-upgrade` command.
+Path fields, `status`, `x-osb-*` keys and timestamps follow
+`references/frontmatter.md`. Do not hand-edit pages for a spec upgrade: `doctor`
+reports `okfUpgrade` readiness and names the planned `okf-upgrade` command.
 
 ---
 

@@ -99,8 +99,8 @@ leniently.
   `stable` (the default when absent), or `deprecated` (kept for links and
   history, not current). OKF §5.4: any other value "is not `stable`", and a
   consumer that filters to current knowledge drops the page. `lint.py` warns
-  on other values with counts per value, and `doctor` counts them in
-  `okfUpgrade`. Write only the three values on new pages; a legacy value
+  on other values (one entry per page; its Markdown report groups them by
+  value), and `doctor` counts the pages in `okfUpgrade`. Write only the three values on new pages; a legacy value
   (`active`, `developing`, `historical`, …) stays valid under v0.2 and is
   reviewed in a migration, never guessed.
 - `superseded_by` (string) — one path (see **Path fields**) to the concept
@@ -138,13 +138,18 @@ edge, and `lint.py` counts it as an inbound link. While the bundle declares
 from the bundle root is still accepted (OKF §12.1) and `lint.py` lists it
 under `fallback_only_paths`; rewrite it relative to the file (or with a leading
 `/`) before the bundle declares 0.3, where it becomes a `dead_links` entry
-(`syntax: path-field`). Not links, so never reported as broken: URIs, values
-that leave the bundle root, and **scope descriptors**. `sources[].resource` (and
-`resource`) may name a population or scope instead of an artifact (OKF §5.1).
-A dot-path is also a descriptor: the package's capture convention writes
-`sources[].resource: .raw/agent-captures/<hash>`, which lives outside the
-bundle (§3.2) and is never resolved relative to the page. Keep writing capture
-references that way; do not turn them into `../../.raw/...` paths.
+(`syntax: path-field`). A path naming an existing directory resolves too
+(§6.1). Not links, so never reported as broken: URIs and values that leave the
+bundle root. Resolution is tried first, so a real path containing a space is a
+graph edge. Only a `sources[].resource` may be a **scope descriptor**: when it
+resolves to no file or directory it may name a population or scope instead of
+an artifact (OKF §5.1) and is not reported. Any other path field, including a
+top-level `resource`, is a path, so an unresolved value there is a dead link
+under 0.3. A dot-path is never resolved either: the package's capture
+convention writes `sources[].resource: .raw/agent-captures/<hash>`, which lives
+outside the bundle (§3.2) and is never resolved relative to the page. Keep
+writing capture references that way; do not turn them into `../../.raw/...`
+paths.
 
 **Actor convention** for `generated.by` and `verified[].by`: `<producer>/<version>`
 for agents (`reference_agent/gemini-2.5-pro`), `human:<id>` for people

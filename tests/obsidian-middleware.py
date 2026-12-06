@@ -1147,24 +1147,75 @@ with tempfile.TemporaryDirectory() as temp:
     assert {entry["syntax"] for entry in report["dead_links"]} == {"path-field"}
     assert "wiki/tables/customers.md" not in {entry["path"] for entry in report["orphans"]}
 
-    # Status vocabulary: a warning with counts per value; pages without a value or with
-    # an in-vocabulary value are not listed; it never counts as an issue.
-    status = {entry["status"]: entry["count"] for entry in report["status_out_of_vocabulary"]}
-    assert status == {"active": 2, "historical": 1}, report["status_out_of_vocabulary"]
-    assert [entry["status"] for entry in report["status_out_of_vocabulary"]] == ["active", "historical"]
-    assert report["status_out_of_vocabulary"][0]["paths"] == ["wiki/sub/legacy.md", "wiki/sub/page.md"]
-    assert report["summary"]["warnings_found"] == 2
+    # Status vocabulary: a warning with one entry per page (like every other category), so
+    # `category_counts` and `warnings_found` count pages; pages without a value or with an
+    # in-vocabulary value are not listed; it never counts as an issue.
+    assert report["status_out_of_vocabulary"] == [
+        {"source": "wiki/sub/historic.md", "line": 3, "status": "historical"},
+        {"source": "wiki/sub/legacy.md", "line": 3, "status": "active"},
+        {"source": "wiki/sub/page.md", "line": 3, "status": "active"},
+    ], report["status_out_of_vocabulary"]
+    assert report["summary"]["warnings_found"] == 3
     counts = report["summary"]["category_counts"]
-    assert counts["status_out_of_vocabulary"] == 2 and counts["fallback_only_paths"] == 0
+    assert counts["status_out_of_vocabulary"] == 3 and counts["fallback_only_paths"] == 0
     assert report["summary"]["issues_found"] == sum(
         count for name, count in counts.items() if not name.endswith(("_vocabulary", "_only_paths")))
     markdown = run(middleware / "lint.py", root, "--format", "markdown").stdout
+    # Only the Markdown report groups by value.
     assert "## Status Outside Vocabulary" in markdown and "`active`: 2 page(s)" in markdown
+    assert "`historical`: 1 page(s)" in markdown and "- Warnings found: 3" in markdown
 
     # The same findings when lint is pointed at the wiki directory itself.
     inside = lint_report("0.2", wiki)
     assert path_entries(inside, "fallback_only_paths") == [("resource", "tables/customers.md")], inside
     assert not path_entries(inside, "dead_links")
     assert {entry["status"] for entry in inside["status_out_of_vocabulary"]} == {"active", "historical"}
+
+    # Every page is listed in JSON (no sample cap), however many share a value.
+    for number in range(12):
+        (wiki / f"sub/many{number:02d}.md").write_text("---\ntype: note\nstatus: active\n---\nBody\n")
+    many = lint_report("0.3")
+    assert len(many["status_out_of_vocabulary"]) == 15, len(many["status_out_of_vocabulary"])
+    assert many["summary"]["category_counts"]["status_out_of_vocabulary"] == 15
+    assert many["summary"]["warnings_found"] == 15
+
+# Resolution comes before the scope-descriptor check (OKF §6.2): a real path with a space
+# is an edge, only an unresolved `sources[].resource` can be a descriptor, and a directory
+# resolves (§6.1). A top-level `resource` is a path, never a descriptor.
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp) / "vault"
+    wiki = root / "wiki"
+    for directory in ("sources", "sub"):
+        (wiki / directory).mkdir(parents=True)
+    (wiki / "sources/My Source.md").write_text("---\ntype: source\n---\nBody\n")
+    (wiki / "sources/Root Only.md").write_text("---\ntype: source\n---\nBody\n")
+    (wiki / "sub/page.md").write_text(
+        "---\ntype: note\n"
+        "resource: all queries here\n"
+        "sources:\n"
+        "  - id: spaced\n    resource: ../sources/My Source.md\n"
+        "  - id: encoded\n    resource: ../sources/My%20Source.md\n"
+        "  - id: root-only\n    resource: sources/Root Only.md\n"
+        "  - id: scope\n    resource: all queries in BigQuery project X\n"
+        "  - id: word\n    resource: BigQuery\n"
+        "  - id: directory\n    resource: ../sources\n"
+        "---\nBody\n"
+    )
+
+    def spaced_report(version):
+        (wiki / "index.md").write_text(f'---\nokf_version: "{version}"\n---\n')
+        return json.loads(run(middleware / "lint.py", root).stdout)
+
+    report = spaced_report("0.2")
+    assert path_entries(report, "fallback_only_paths") == [("sources[2].resource", "sources/Root Only.md")], report["fallback_only_paths"]
+    assert not path_entries(report, "dead_links"), report["dead_links"]
+    assert "wiki/sources/My Source.md" not in {entry["path"] for entry in report["orphans"]}
+    assert "wiki/sources/Root Only.md" not in {entry["path"] for entry in report["orphans"]}
+    report = spaced_report("0.3")
+    assert not report["fallback_only_paths"]
+    # The root-only value no longer resolves under 0.3, and an unresolved `sources[].resource`
+    # with a space is a descriptor; the top-level `resource` never is.
+    assert path_entries(report, "dead_links") == [("resource", "all queries here")], report["dead_links"]
+    assert "wiki/sources/My Source.md" not in {entry["path"] for entry in report["orphans"]}
 
 print("wiki middleware boundary regressions PASS")
