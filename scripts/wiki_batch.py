@@ -340,7 +340,7 @@ def _ledger_snapshot(vault: Path) -> dict[str, tuple[dict, bytes]]:
     for name, raw in files.items():
         try:
             value = json.loads(raw)
-            ledger.validate_record(value, expected_id=name[:-5])
+            ledger.validate_record(value, expected_id=name[:-5], check_source_identity=False)
             if ledger.record_path(value).rsplit("/", 1)[-1] != name:
                 raise ValueError("record path does not match canonical filename")
         except (ValueError, TypeError) as exc:
@@ -392,7 +392,7 @@ def _validate_ledger_operations(vault: Path, operations: list[dict], *, publicat
             if raw_before is not None:
                 try:
                     prior = json.loads(raw_before)
-                    ledger.validate_record(prior, expected_id=record["id"])
+                    ledger.validate_record(prior, expected_id=record["id"], check_source_identity=False)
                 except (ValueError, TypeError) as exc:
                     raise BatchError("journal ledger preimage is invalid") from exc
         if prior is not None:
@@ -402,16 +402,8 @@ def _validate_ledger_operations(vault: Path, operations: list[dict], *, publicat
                     raise BatchError("ledger update must preserve existing fields and unknown extensions")
             if record["kind"] == "observation" and ledger._observation_material(prior) != ledger._observation_material(record):
                 raise BatchError("observation immutable identity material cannot change")
-            if record["kind"] == "source":
-                referenced = any(value.get("kind") == "observation" and value.get("sourceId") == record["id"]
-                                 for value in records.values())
-                referenced = referenced or any(
-                    value.get("kind") == "baseline" and any(entry.get("sourceId") == record["id"]
-                                                               for entry in value.get("history", []))
-                    for value in records.values())
-                if referenced and (prior["locator"] != record["locator"]
-                                   or prior["contentHash"] != record["contentHash"]):
-                    raise BatchError("source locator and content are immutable while referenced by observations or baselines")
+            # A source's locator and content cannot change under its ID: the record was validated
+            # against source_identity(locator, contentHash) above, so any change needs a new ID.
             if record["kind"] == "asset" and prior["rootId"] != record["rootId"]:
                 raise BatchError("asset root identity cannot change")
             if record["kind"] == "baseline":

@@ -475,8 +475,12 @@ class SourceBaselinePublicationTests(unittest.TestCase):
         for changes in ({"locator": "local:example/changed.txt"},
                         {"contentHash": "sha256:" + "d" * 64}):
             changed = dict(source, **changes)
-            bundle = {"version": 1, "operations": [LEDGER.operation(changed, raw)]}
-            with self.subTest(changes=changes), self.assertRaisesRegex(BATCH.BatchError, "immutable while referenced"):
+            # A source id is derived from locator and hash, so a changed locator/hash under the old id
+            # is refused by identity validation; build the operation by hand to reach the batch.
+            operation = {"path": LEDGER.record_path(source), "expectedHash": hashlib.sha256(raw).hexdigest(),
+                         "content": json.dumps(changed, sort_keys=True)}
+            bundle = {"version": 1, "operations": [operation]}
+            with self.subTest(changes=changes), self.assertRaisesRegex(BATCH.BatchError, "does not match its locator and contentHash"):
                 BATCH.inspect(self.vault, bundle, self.config, "wiki-ledger")
 
     def test_legacy_source_and_claim_updates_keep_existing_batch_semantics(self):
@@ -486,7 +490,7 @@ class SourceBaselinePublicationTests(unittest.TestCase):
         claim["future"] = "extension"
         self.write_record(source)
         self.write_record(claim)
-        changed_source = dict(source, locator="legacy-updated", contentHash="sha256:" + "c" * 64)
+        changed_source = dict(source)
         changed_source.pop("future")
         changed_claim = dict(claim, statement="after")
         changed_claim.pop("future")

@@ -1,6 +1,9 @@
+import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -134,6 +137,49 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(hook.returncode, 0, hook.stderr)
                 self.assertIn(f"Selected Obsidian integration config: {selected} (", hook.stdout)
         self.assertFalse((self.vault / ".vault-meta").exists())
+
+    def test_source_record_prints_a_valid_record_for_a_file_or_hash_and_is_read_only(self):
+        source = self.root / "evidence.txt"
+        source.write_bytes(b"SYNTHETIC_EVIDENCE")
+        digest = "sha256:" + hashlib.sha256(b"SYNTHETIC_EVIDENCE").hexdigest()
+        before = sorted(str(path) for path in self.root.rglob("*"))
+        from_file = self.run_cli("source-record", "--locator", "https://example.test/doc", "--source", str(source))
+        from_hash = self.run_cli("source-record", "--locator", "https://example.test/doc", "--content-hash", digest)
+        self.assertEqual((from_file.returncode, from_hash.returncode), (0, 0), from_file.stderr + from_hash.stderr)
+        self.assertEqual(from_file.stdout, from_hash.stdout)
+        record = json.loads(from_file.stdout)
+        self.assertEqual((record["kind"], record["locator"], record["contentHash"], record["freshness"]),
+                         ("source", "https://example.test/doc", digest, "unknown"))
+        spec = importlib.util.spec_from_file_location("ledger_for_cli_test", ROOT / "scripts/evidence_ledger.py")
+        ledger = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ledger)
+        ledger.validate_record(record, expected_id=record["id"])
+        self.assertEqual(record["id"], ledger.source_identity("https://example.test/doc", digest))
+        self.assertEqual(sorted(str(path) for path in self.root.rglob("*")), before)
+
+    def test_source_record_rejects_missing_conflicting_and_unrelated_arguments(self):
+        source = self.root / "evidence.txt"
+        source.write_bytes(b"x")
+        digest = "sha256:" + "a" * 64
+        cases = [("--source", str(source)), ("--locator", "https://example.test/doc"),
+                 ("--locator", "https://example.test/doc", "--source", str(source), "--content-hash", digest),
+                 ("--locator", "https://example.test/doc", "--content-hash", "sha256:xyz"),
+                 ("--locator", "https://example.test/doc", "--source", str(self.root)),
+                 ("--locator", "https://example.test/doc", "--content-hash", digest, "--vault", str(self.vault))]
+        for arguments in cases:
+            with self.subTest(arguments=arguments):
+                result = self.run_cli("source-record", *arguments, "--json")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(json.loads(result.stdout)["code"], "invalid-arguments")
+
+    def test_source_record_runs_through_the_node_launcher(self):
+        if shutil.which("node") is None:
+            self.skipTest("node is not installed")
+        result = subprocess.run(["node", str(ROOT / "scripts/obsidian-second-brain.mjs"), "source-record",
+                                 "--locator", "https://example.test/doc", "--content-hash", "sha256:" + "a" * 64],
+                                cwd=self.root, env={**self.env, "PYTHON": sys.executable}, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["kind"], "source")
 
     def test_search_from_arbitrary_cwd_requires_existing_index_no_build(self):
         indexer = ROOT / "scripts/bm25-index.py"
