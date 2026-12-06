@@ -25,7 +25,9 @@ CLI_MODULE = load_source("doctor_readiness_cli", str(CLI))
 
 LEGACY_KEYS = {"config", "dependencies", "vault", "cacheExclusions", "lifecycle", "retrieval"}
 VAULT_KEYS = {"vaultExists", "wikiExists", "batches"}
-NEW_KEYS = {"schemaVersion", "capabilities", "readiness", "autoRecall", "connect", "pi"}
+NEW_KEYS = {"schemaVersion", "capabilities", "readiness", "autoRecall", "connect", "pi", "okfUpgrade"}
+OKF_UPGRADE_KEYS = {"declared", "target", "ready", "complete", "reason", "pagesScanned", "counts", "informational", "nextActions"}
+OKF_BLOCKING = {"statusOutOfVocabulary", "legacySources", "sourcesWithoutResource", "naiveTimestamps", "verifiedMissingByAt", "fallbackOnlyPaths"}
 DEPENDENCY_KEYS = {"python", "pythonMinimum", "pythonSupported", "pythonError", "retrieval", "pyyaml", "git", "jq"}
 CAPABILITIES = ["lexicalSearch", "spanReads", "sectionReads", "evidenceReport", "reviewedWrites", "sourceChecks", "semanticRerank"]
 STAGES = ["package", "vaultSelected", "scaffold", "workflow", "pendingContent", "pendingRetrieval"]
@@ -127,6 +129,17 @@ class DoctorReadinessTests(unittest.TestCase):
         if report["vault"]:
             self.assertEqual({"unfinished", "unfinishedCount", "unreadable"} - set(report["batches"]), set())
         self.assertEqual(set(report["dependencies"]), DEPENDENCY_KEYS)
+        okf = report["okfUpgrade"]
+        self.assertEqual(set(okf), OKF_UPGRADE_KEYS)
+        self.assertEqual(okf["target"], "0.3")
+        self.assertIs(type(okf["ready"]), bool)
+        if okf["counts"] is not None:
+            self.assertEqual(set(okf["counts"]), OKF_BLOCKING)
+            self.assertEqual(set(okf["informational"]), {"unprefixedExtensionKeys", "nonConceptMarkdown"})
+        for action in okf["nextActions"]:  # a planned command: manual, never an argv
+            self.assertTrue(action["manual"] and action["argv"] is None and not action["mutates"], action)
+            self.assertIn("Planned, not yet available", action["summary"])
+            self.assertIn("okf-upgrade", action["summary"])
         self.assertEqual(report["schemaVersion"], 1)
         self.assertEqual(sorted(report["capabilities"]), sorted(CAPABILITIES))
         for name, capability in report["capabilities"].items():
@@ -522,6 +535,80 @@ class DoctorReadinessTests(unittest.TestCase):
         self.assertEqual(lines[5], "Stage: pendingRetrieval (index-stale)")
         self.assertTrue(lines[13].startswith("Next: Rebuild the derived BM25 cache") and lines[13].endswith("[writes, review first]"))
         self.assertIn("build --vault '" + str(self.vault) + "'", lines[14])
+
+    # -- OKF 0.3 upgrade readiness (#100 b) ---------------------------------
+    def write_okf_vault(self, version='"0.2"'):
+        wiki = self.vault / "wiki"
+        (wiki / "sub").mkdir(parents=True, exist_ok=True)
+        (wiki / "index.md").write_text(f"---\nokf_version: {version}\n---\n# Index\n", encoding="utf-8")
+        (wiki / "tables").mkdir(exist_ok=True)
+        (wiki / "tables/customers.md").write_text("---\ntype: table\nstatus: stable\n---\nBody\n", encoding="utf-8")
+        (wiki / "README.md").write_text("# Not a concept\n", encoding="utf-8")
+        (wiki / "sub/status.md").write_text("---\ntype: note\nstatus: active\nlast_updated: 2026-01-01\n---\nBody\n", encoding="utf-8")
+        (wiki / "sub/status2.md").write_text("---\ntype: note\nstatus: historical\nx-osb-kept: 1\n---\nBody\n", encoding="utf-8")
+        (wiki / "sub/page.md").write_text(
+            "---\ntype: note\n"
+            "resource: tables/customers.md\n"
+            "sources:\n  - '[old](./status.md)'\n  - id: noresource\n  - id: capture\n    resource: .raw/agent-captures/0123abcd\n"
+            "generated: { by: agent, at: 2026-06-20T22:53:05 }\n"
+            "verified:\n  - { by: \"human:ana\" }\n  - { by: \"process:nightly\", at: \"2026-06-26T02:00:00Z\" }\n"
+            "---\nBody\n", encoding="utf-8")
+
+    def test_okf_upgrade_reports_blocking_and_informational_counts(self):
+        self.configure()
+        self.write_okf_vault()
+        before = tree_snapshot(self.vault, self.config.parent)
+        report = self.doctor()
+        okf = report["okfUpgrade"]
+        self.assertEqual((okf["declared"], okf["ready"], okf["complete"], okf["reason"]), ("0.2", False, True, None))
+        self.assertEqual(okf["pagesScanned"], 6)
+        self.assertEqual(okf["counts"], {"statusOutOfVocabulary": 2, "legacySources": 1, "sourcesWithoutResource": 1, "naiveTimestamps": 1,
+                                         "verifiedMissingByAt": 1, "fallbackOnlyPaths": 1})
+        # Only `last_updated` is unprefixed (x-osb-kept is prefixed); README.md is the one non-concept file.
+        self.assertEqual(okf["informational"], {"unprefixedExtensionKeys": 1, "nonConceptMarkdown": 1})
+        self.assertEqual([action["code"] for action in okf["nextActions"]], ["okf-upgrade-report"])
+        self.assertIn(f"okf-upgrade --vault {self.vault}", okf["nextActions"][0]["summary"].replace("'", ""))
+        self.assertIn("--to 0.3 --report", okf["nextActions"][0]["summary"])
+        human = self.run_cli("doctor").stdout
+        self.assertIn("OKF upgrade: declared 0.2, not ready for 0.3 (2 status outside draft/stable/deprecated, 1 legacy string sources", human)
+        self.assertEqual(tree_snapshot(self.vault, self.config.parent), before)  # read-only
+
+    def test_okf_upgrade_is_ready_when_nothing_blocks_and_stays_quiet(self):
+        self.configure()
+        self.write_okf_vault()
+        wiki = self.vault / "wiki"
+        (wiki / "sub/status.md").write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: /tables/customers.md\nrelated: [a]\n---\nBody\n", encoding="utf-8")
+        (wiki / "sub/status2.md").unlink()
+        (wiki / "sub/page.md").write_text(
+            "---\ntype: note\nresource: ../tables/customers.md\n"
+            "sources:\n  - id: capture\n    resource: .raw/agent-captures/0123abcd\n"
+            "generated: { by: agent, at: 2026-06-20T22:53:05Z }\nverified: { by: \"human:ana\", at: 2026-06-21 }\n---\nBody\n", encoding="utf-8")
+        okf = self.doctor()["okfUpgrade"]
+        self.assertEqual((okf["ready"], okf["declared"], set(okf["counts"].values())), (True, "0.2", {0}))
+        self.assertEqual(okf["informational"]["unprefixedExtensionKeys"], 1)  # informational: never blocks
+        self.assertEqual([action["code"] for action in okf["nextActions"]], ["okf-upgrade-plan"])
+        self.assertNotIn("OKF upgrade:", self.run_cli("doctor").stdout)
+
+    def test_okf_upgrade_with_declared_target_and_no_findings_has_no_action(self):
+        self.configure()
+        self.write_okf_vault('"0.3"')
+        (self.vault / "wiki/sub/status.md").unlink()
+        (self.vault / "wiki/sub/status2.md").unlink()
+        (self.vault / "wiki/sub/page.md").unlink()
+        okf = self.doctor()["okfUpgrade"]
+        self.assertEqual((okf["declared"], okf["ready"], okf["nextActions"]), ("0.3", True, []))
+
+    def test_okf_upgrade_without_a_wiki_or_vault_reports_unavailable(self):
+        for report in (self.doctor(), self.doctor("--vault", str(self.vault))):
+            okf = report["okfUpgrade"]
+            self.assertEqual((okf["ready"], okf["counts"], okf["reason"], okf["nextActions"]), (False, None, "wiki-unavailable", []))
+
+    def test_okf_upgrade_scan_deadline_gives_no_verdict(self):
+        self.configure()
+        self.write_okf_vault()
+        lint = load_source("doctor_readiness_lint", str(ROOT / "skills/wiki/scripts/okf_mw/lint.py"))
+        partial = lint.okf_upgrade_readiness(self.vault, deadline=-1)
+        self.assertEqual((partial["ready"], partial["complete"], partial["reason"], partial["pagesScanned"]), (False, False, "scan-deadline", 0))
 
     def test_pi_tool_exposure_is_diagnostic_only(self):
         self.configure()

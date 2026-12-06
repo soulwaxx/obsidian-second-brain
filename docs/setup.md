@@ -334,7 +334,8 @@ still exits 0 with a valid config and supported Python.
   finalization.
 
 Discovery reads the existing doctor facts plus a few static files (Obsidian Git
-manifest and enabled list, cache presence). It adds no vault walk beyond the
+manifest and enabled list, cache presence). Apart from the
+[OKF v0.3 upgrade readiness](#okf-v03-upgrade-readiness) scan it adds no vault walk beyond the
 existing retrieval freshness check, and it does not write vault/config/cache
 files or contact the network or the Obsidian app. For absolute selections,
 caller cwd does not affect it (relative selections keep the existing resolver's
@@ -347,6 +348,31 @@ gives the same result.
 state of agents wired by `obsidian-second-brain connect` as `connected`, `newer-package-available` (advisory), `stale`,
 `absent` or `manual-only`, read from the install manifest next to the selected config.
 Doctor only reads it; see [Connect agents to the wiki](agents.md#doctor-and-stale-connections).
+
+### OKF v0.3 upgrade readiness
+
+`doctor --json` (and Pi `wiki_doctor`, MCP `wiki_doctor`) also report an
+additive `okfUpgrade` section: whether the wiki bundle could declare OKF 0.3
+(§12.1 removes the root fallback for path fields once it does). It has
+`declared` (the root `wiki/index.md` `okf_version`, or `null`), `target`
+(`"0.3"`), `ready`, `complete`, `reason`, `pagesScanned`, `counts`,
+`informational`, and `nextActions`. `counts` are blocking: `statusOutOfVocabulary`
+(pages whose `status` is not `draft`, `stable` or `deprecated`), `legacySources`
+(string or scalar entries), `sourcesWithoutResource`, `naiveTimestamps` (a
+`generated.at`, `verified[].at`, `stale_after`, `sources[].last_modified` or
+`usage_window` value that v0.2 accepts and v0.3 rejects, such as a date-time
+without an offset), `verifiedMissingByAt`, and `fallbackOnlyPaths` (path fields
+that resolve only from the bundle root). `informational` counts never block:
+`unprefixedExtensionKeys` (extension keys without the `x-` prefix, legacy
+under v0.3) and `nonConceptMarkdown` (`.md` files without frontmatter or
+`type`). `ready` is true only for a complete scan with no blocking count; the
+scan stops after 10 seconds and then reports `complete: false`
+(`reason: scan-deadline`) without a verdict. The scan reuses `lint.py` and
+`validate.py` in process, reads only `wiki/`, and writes nothing. The human
+report adds one `OKF upgrade:` line only when the bundle is not ready. The next
+action names the planned `obsidian-second-brain okf-upgrade --vault <vault> --to
+0.3 --report` command; it is manual with no `argv` because the command does not
+exist yet (#100 part c).
 
 ## Local retrieval
 

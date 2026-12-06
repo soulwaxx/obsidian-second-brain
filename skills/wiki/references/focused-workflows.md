@@ -310,8 +310,13 @@ Code and Pi) run `doctor --json` through the package-relative launcher procedure
 above.
 
 It reports config, dependency, selected-vault, cache-exclusion, lifecycle, and
-retrieval diagnostics; it does not repair them. Review any reported paths and
-errors without exposing secrets. For content/link structure, run the existing
+retrieval diagnostics and an `okfUpgrade` section with the counts that block
+declaring OKF 0.3 (status outside `draft | stable | deprecated`, legacy or
+resource-less `sources`, timestamps without an offset, incomplete `verified`
+events, path fields that resolve only from the bundle root); it does not repair
+them. Report `ready` and the counts; do not hand-edit pages to clear them, and
+name the planned `okf-upgrade` command only as planned. Review any reported
+paths and errors without exposing secrets. For content/link structure, run the existing
 read-only middleware lint described in [the wiki skill](../SKILL.md) when the
 user asks for that audit (Claude, Pi, or the CLI; not available here for an
 MCP-only agent). Report findings and suggested next steps; never edit

@@ -132,6 +132,16 @@ for path in [*ROOT.glob('skills/**/*.md'), *ROOT.glob('agents/**/*.md')]:
     assert not re.search(r'\bwiki (?:is (?:the )?|as )?authoritative\b', body), path
     assert 'authoritative answer' not in body, path
 metadata = ' '.join((ROOT / 'skills/wiki/references/frontmatter.md').read_text().lower().split())
+# OKF v0.3 authoring guidance (#100 b): static wording checks only.
+for phrase in ('resolves from the directory of the file', 'a leading `/`', 'fallback_only_paths', 'scope descriptor',
+               '.raw/agent-captures/<hash>', 'never resolved relative to the page', '`draft` (not yet reviewed)',
+               '`status: deprecated`', '`superseded_by`', '`x-osb-<name>`', '**legacy** extension keys',
+               'date-time with `z`', 'drops it out of human-reviewed'):
+    assert phrase in metadata, phrase
+skill_okf = ' '.join(entry.split())
+for phrase in ('fallback_only_paths', '.raw/agent-captures/<hash>', '`x-osb-*`', 'only a `verified` event with `at`',
+               'status_out_of_vocabulary', '`okfupgrade`'):
+    assert phrase in skill_okf, phrase
 assert 'declared trust tier' in metadata
 assert 'not independently attested review' in metadata
 assert 'alone verifies no claim' in metadata
