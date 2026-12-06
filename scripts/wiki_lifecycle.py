@@ -200,12 +200,14 @@ def capture(args: argparse.Namespace) -> None:
         atomic_json(state_path, state)
 
 
-def validate(path: Path, validator: Path) -> str | None:
+def validate(path: Path, validator: Path, vault: Path) -> str | None:
     if not path.exists():
         return None
     if path.is_symlink() or not path.is_file():
         return f"changed page is not a regular file: {path}"
-    result = subprocess.run([sys.executable, str(validator), str(path)], text=True, capture_output=True)
+    # The vault names the bundle whose okf_version selects the rules; a nested folder called wiki is not one.
+    result = subprocess.run([sys.executable, str(validator), str(path), "--wiki", str(vault / "wiki")],
+                            text=True, capture_output=True)
     return None if result.returncode == 0 else (result.stdout + result.stderr).strip()
 
 
@@ -251,7 +253,7 @@ def record(args: argparse.Namespace) -> None:
         entry["path"] = str(page)
         state["pending"][key] = entry
         atomic_json(state_path, state)
-        issue = validate(page, validator)
+        issue = validate(page, validator, vault)
         if issue:
             print(f"invalid changed page; batch retained for repair: {page}\n{issue}", file=sys.stderr)
             raise LifecycleError("changed page failed validation")
@@ -580,7 +582,7 @@ def finalize(args: argparse.Namespace) -> None:
         problems = []
         for raw, entry in pending.items():
             path = Path(raw)
-            issue = validate(path, validator)
+            issue = validate(path, validator, vault)
             if issue:
                 problems.append(f"{path}: {issue}")
         if problems:

@@ -10,8 +10,10 @@ values are accepted so an existing vault keeps validating under dual-read.
 The OKF v0.3 rules that are stricter than v0.2 (timestamps need an offset or
 are date-only, `sources[].resource` and `verified` `by`/`at` are required)
 apply only when the bundle declares `okf_version: "0.3"` in its root
-`wiki/index.md`. The bundle version is read from the nearest enclosing `wiki/`
-directory, or from `--wiki`.
+`wiki/index.md`. The bundle version is read from `--wiki`; without it, from the
+outermost enclosing `wiki/` directory that holds a root `index.md`. A nested
+folder that is itself named `wiki` never becomes the bundle root. Callers that
+know the vault pass `--wiki <vault>/wiki`.
 
 Usage:
     validate.py <path-to-.md-file> [--wiki <wiki-dir>] [--existing]
@@ -42,8 +44,12 @@ except ImportError:
     yaml = None  # type: ignore[assignment]
 
 
-def _is_root_level_index(file_path: Path) -> bool:
+def _is_root_level_index(file_path: Path, strict_wiki_dir: Path | None = None) -> bool:
     """Determine if an index.md is at vault root level.
+
+    Under a v0.3 bundle (`strict_wiki_dir` is its root) a page inside the
+    bundle is root-level only when its parent is the bundle root, so an
+    `index.md` in a nested folder named `wiki` is a subdirectory index.
 
     The canonical root index is <vault>/wiki/index.md — the one sync.py writes
     'okf_version' into (sync.py: is_root = dirpath == ''). Its parent is the
@@ -52,6 +58,12 @@ def _is_root_level_index(file_path: Path) -> bool:
     Vault-root markers are kept as a fallback for a <vault>/index.md layout.
     """
     parent = file_path.resolve().parent
+    if strict_wiki_dir is not None:
+        root = strict_wiki_dir.resolve()
+        if parent == root:
+            return True
+        if root in parent.parents:
+            return False
     if parent.name.casefold() == "wiki":
         return True
     if (parent / "wiki").is_dir():
@@ -65,10 +77,24 @@ _SUPPORTED_VERSIONS = ("0.1", "0.2", "0.3")
 _STRICT_VERSION = "0.3"
 
 
+def _has_root_index(directory: Path) -> bool:
+    try:
+        with os.scandir(directory) as entries:
+            return any(entry.name.casefold() == "index.md" and entry.is_file(follow_symlinks=False)
+                       for entry in entries)
+    except OSError:
+        return False
+
+
 def _find_wiki_dir(file_path: Path) -> Path | None:
-    """The nearest enclosing directory named wiki, or None (e.g. a temp draft)."""
-    for parent in file_path.resolve().parents:
-        if parent.name.casefold() == "wiki":
+    """The outermost enclosing `wiki` directory with a root index.md, or None.
+
+    A nested folder named `wiki` inside a bundle is a subdirectory, not the
+    bundle root, so the outermost candidate wins. None (e.g. a temp draft)
+    keeps the lenient v0.2 rules.
+    """
+    for parent in reversed(file_path.resolve().parents):
+        if parent.name.casefold() == "wiki" and _has_root_index(parent):
             return parent
     return None
 
@@ -83,13 +109,14 @@ def _bundle_version(file_path: Path, wiki_dir: Path | None = None) -> str | None
     if wiki_dir is None:
         return None
     try:
-        for entry in os.scandir(wiki_dir):
-            if entry.name.casefold() == "index.md" and entry.is_file(follow_symlinks=False):
-                data, error = _parse_frontmatter_yaml(
-                    Path(entry.path).read_text(encoding="utf-8"))
-                break
-        else:
-            return None
+        with os.scandir(wiki_dir) as entries:
+            for entry in entries:
+                if entry.name.casefold() == "index.md" and entry.is_file(follow_symlinks=False):
+                    data, error = _parse_frontmatter_yaml(
+                        Path(entry.path).read_text(encoding="utf-8"))
+                    break
+            else:
+                return None
     except (OSError, UnicodeError):
         return None
     version = data.get("okf_version") if error is None and isinstance(data, dict) else None
@@ -142,13 +169,15 @@ def _validate_frontmatter(
     file_path: Path,
     bundle_version: str | None = None,
     warnings: list[dict[str, str]] | None = None,
+    wiki_dir: Path | None = None,
 ) -> list[dict[str, str]]:
     """Validate parsed frontmatter against OKF rules.
 
     `bundle_version` is the bundle's declared `okf_version`; the v0.3-only
     strictness applies only when it is "0.3". When `warnings` is a list, a
     page without a `type` is a non-concept (OKF §3.2) and is reported there
-    instead of as an error.
+    instead of as an error. `wiki_dir` is the bundle root, used under 0.3 to
+    tell the root index from a nested one.
 
     Returns a list of error dicts with 'field' and 'message' keys.
     """
@@ -177,7 +206,7 @@ def _validate_frontmatter(
 
     # Special handling for index.md
     if in_set(filename, {"index.md"}):
-        is_root = _is_root_level_index(file_path)
+        is_root = _is_root_level_index(file_path, wiki_dir if strict else None)
         if is_root:
             # Root-level index.md carries the bundle metadata (OKF §8.1):
             # okf_version, title, description, license, and extension keys.
@@ -361,6 +390,12 @@ def _validate_usage_window(
             _validate_date_like(errors, window, key, strict=True, label=f"{field}.{key}")
 
 
+_LEGACY_SOURCES = (
+    "a v0.3 bundle needs each source as a mapping with 'resource' "
+    "(OKF v0.3 §5.1); run okf-upgrade to migrate legacy string sources"
+)
+
+
 def _validate_sources(
     errors: list[dict[str, str]], data: dict, strict: bool = False
 ) -> None:
@@ -368,12 +403,15 @@ def _validate_sources(
 
     OKF v0.2 shape is a list of mappings, each with at least `id` or
     `resource` (§5.1); v0.3 requires `resource` in every mapping. Legacy v0.1
-    scalar or string-list values are accepted unchanged under dual-read.
+    scalar or string-list values are accepted unchanged under v0.2 dual-read
+    and refused under v0.3, which needs mappings (`okf-upgrade` migrates them).
     """
     if "sources" not in data:
         return
     val = data["sources"]
     if isinstance(val, str):  # legacy scalar
+        if strict:
+            errors.append({"field": "sources", "message": _LEGACY_SOURCES})
         return
     if not isinstance(val, list):
         errors.append(
@@ -385,7 +423,15 @@ def _validate_sources(
         )
         return
     for i, entry in enumerate(val):
-        if isinstance(entry, str):  # legacy string-list
+        if isinstance(entry, str) and not strict:  # legacy string-list
+            continue
+        if strict and not isinstance(entry, dict):
+            errors.append(
+                {
+                    "field": f"sources[{i}]",
+                    "message": f"{_LEGACY_SOURCES}, got {type(entry).__name__}",
+                }
+            )
             continue
         if not isinstance(entry, dict):
             errors.append(
@@ -439,12 +485,14 @@ def _validate_date_like(
 
     val = data[field]
     if strict:
+        if _blank(val):  # §5.5 / §11.2: null and "" are the same as absent
+            return
         if isinstance(val, datetime.datetime):
             valid = val.tzinfo is not None and val.utcoffset() is not None
         elif isinstance(val, datetime.date):
             valid = True
         else:
-            valid = isinstance(val, str) and _RFC3339_RE.match(val) is not None
+            valid = isinstance(val, str) and _rfc3339(val)
         if not valid:
             errors.append(
                 {
@@ -520,10 +568,28 @@ _ISO8601_RE = re.compile(
 
 
 # OKF v0.3 §5: RFC 3339 `full-date`, or `date-time` with a required offset.
+# RFC 3339 allows lowercase `t` and `z`; the calendar values are checked below.
 _RFC3339_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}"
-    r"(T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2}))?$"
+    r"([Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2}))?$"
 )
+
+
+def _rfc3339(value: str) -> bool:
+    """A well-formed RFC 3339 date or offset date-time that exists on the calendar."""
+    import datetime
+
+    if _RFC3339_RE.match(value) is None:
+        return False
+    normalized = value.upper()
+    try:
+        if "T" in normalized:
+            datetime.datetime.fromisoformat(normalized)
+        else:
+            datetime.date.fromisoformat(normalized)
+    except ValueError:
+        return False
+    return True
 
 
 def _validate_timestamp(errors: list[dict[str, str]], data: dict) -> None:
@@ -591,7 +657,8 @@ def validate_file(
     """Validate a markdown file against OKF rules.
 
     `wiki_dir` is the bundle root whose index.md declares the bundle version;
-    by default it is the nearest enclosing `wiki/` directory. `existing` is
+    by default it is the outermost enclosing `wiki/` directory that holds a root
+    index.md. `existing` is
     for a page already in the bundle: a page without frontmatter or `type` is
     not a concept (OKF §3.2) and warns instead of failing. The write path
     leaves it False so an agent-authored page without them is refused.
@@ -663,12 +730,14 @@ def validate_file(
         return _result([{"field": "yaml", "message": parse_err}])
 
     warnings: list[dict[str, str]] | None = [] if existing else None
+    bundle = Path(wiki_dir) if wiki_dir else _find_wiki_dir(path)
     errors = _validate_frontmatter(
         data,
         filename,
         path,
-        _bundle_version(path, Path(wiki_dir) if wiki_dir else None),
+        _bundle_version(path, bundle),
         warnings,
+        bundle,
     )
     return _result(errors, warnings)
 
@@ -677,7 +746,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Validate one OKF wiki page")
     parser.add_argument("file", help="path to the .md file")
     parser.add_argument("--wiki", help="bundle root (wiki directory) that "
-                        "declares okf_version; default: nearest enclosing wiki/")
+                        "declares okf_version; default: outermost enclosing wiki/ "
+                        "with a root index.md")
     parser.add_argument("--existing", action="store_true",
                         help="the page is already in the bundle: a page "
                         "without frontmatter or type warns instead of failing")

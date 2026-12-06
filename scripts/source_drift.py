@@ -269,14 +269,15 @@ def _read_page(vault: Path, relative: str) -> tuple[bytes, str, tuple[int, ...]]
             os.close(root_fd)
 
 
-def _metadata(raw: bytes, relative: str) -> tuple[dict[str, Any], str | None]:
+def _metadata(raw: bytes, relative: str, bundle_version: str | None) -> tuple[dict[str, Any], str | None]:
     try:
         value, error = VALIDATOR._parse_frontmatter_yaml(raw.decode("utf-8"))
     except (UnicodeError, ValueError, TypeError):
         return {}, "invalid-frontmatter"
     if error or not isinstance(value, dict):
         return {}, "invalid-frontmatter"
-    validation_errors = VALIDATOR._validate_frontmatter(value, Path(relative).name, Path(relative))
+    # warnings=[]: a page with no `type` is a non-concept (OKF §3.2), not an invalid page.
+    validation_errors = VALIDATOR._validate_frontmatter(value, Path(relative).name, Path(relative), bundle_version, [])
     if validation_errors:
         return value, "invalid-page-frontmatter"
     return value, None
@@ -537,6 +538,7 @@ def check(vault: Path, root_id: str, source_root: Path) -> dict[str, Any]:
         code = _reason(exc)
         issues.append({"state": _state(code), "reason": "wiki-page-discovery-" + code})
     page_paths = all_pages | {baseline["page"] for baseline in baselines}
+    bundle_version = VALIDATOR._bundle_version(vault / "wiki", vault / "wiki")
     pages: dict[str, dict[str, Any]] = {}
     page_snapshots: dict[str, tuple[bytes, tuple[int, ...]] | None] = {}
     page_meta: dict[str, dict[str, Any]] = {}
@@ -546,7 +548,7 @@ def check(vault: Path, root_id: str, source_root: Path) -> dict[str, Any]:
         try:
             raw, page_hash, stamp = _read_page(vault, page_path)
             page_snapshots[page_path] = (raw, stamp)
-            metadata, error = _metadata(raw, page_path)
+            metadata, error = _metadata(raw, page_path, bundle_version)
             page_meta[page_path] = metadata
             if error:
                 page["state"] = "unsafe-unresolvable"

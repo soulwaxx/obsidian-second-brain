@@ -299,6 +299,10 @@ def build_index_content(dirpath, is_root, directory_fd=None,
     body = '\n'.join(lines)
     if not is_root:
         return body
+    return _with_root_frontmatter(body, frontmatter)
+
+
+def _with_root_frontmatter(body, frontmatter):
     block = frontmatter if frontmatter is not None else DEFAULT_ROOT_FRONTMATTER
     if not block.endswith('\n'):
         block += '\n'
@@ -512,8 +516,9 @@ def _sync_directory_pinned(wiki_dir, dirpath, dry_run, directory_fd):
                     'unmarked index in empty directory requires manual review')
         if frontmatter not in (None, DEFAULT_ROOT_FRONTMATTER):
             # OKF §8.1: never drop bundle metadata, even for an empty wiki.
-            return ('SKIP', rel + '/index.md',
-                    'root index.md carries bundle metadata; kept')
+            # Keep it byte for byte and drop the listing of deleted pages.
+            content = _with_root_frontmatter(GENERATED_MARKER + '\n', frontmatter)
+    if content is None:
         try:
             before_hash, baseline_clean = validate_before_sync(
                 os.path.dirname(wiki_dir), rel + '/index.md', existing)

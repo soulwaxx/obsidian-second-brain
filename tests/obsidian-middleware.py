@@ -836,10 +836,37 @@ with tempfile.TemporaryDirectory() as temp:
                 for version in ("0.2", None):
                     result = validate_page(base, version, "page.md", body)
                     assert passes(result), (name, rendered, version, result)
+        # RFC 3339 allows lowercase t/z in a quoted string (0.3 only; 0.2 is unchanged).
+        for lower in ('"2026-06-30t14:00:00z"', '"2026-06-30t14:00:00+02:00"', '"2026-06-30T14:00:00z"'):
+            body = page_text.format(shape.format(v=lower))
+            assert passes(validate_page(base, "0.3", "page.md", body)), (name, lower)
+            if name not in lenient_under_02:  # unchanged under 0.2: only an uppercase T/Z matches
+                assert not passes(validate_page(base, "0.2", "page.md", body)), (name, lower)
+        # Impossible calendar values fail under 0.3; the 0.2 pattern check stays as it was.
+        for impossible in ('"2026-13-45"', '"2026-02-30T10:00:00Z"', '"2026-06-31"', '"2026-06-30T25:00:00Z"',
+                           '"2026-06-30T14:61:00Z"', '"2026-06-30T14:00:00+25:00"', '"2026-02-29"'):
+            body = page_text.format(shape.format(v=impossible))
+            result = validate_page(base, "0.3", "page.md", body)
+            assert result["code"] == 1 and not result["valid"], (name, impossible, result)
+            # Under 0.2 the value only has to match the ISO 8601 pattern, as on main.
+            for version in ("0.2", None):
+                result = validate_page(base, version, "page.md", body)
+                assert passes(result), (name, impossible, version, result)
+        assert passes(validate_page(base, "0.3", "page.md", page_text.format(shape.format(v='"2028-02-29"'))))
         junk = page_text.format(shape.format(v='"yesterday"'))
         assert not passes(validate_page(base, "0.3", "page.md", junk)), name
         if name not in lenient_under_02:
             assert not passes(validate_page(base, "0.2", "page.md", junk)), name
+    # Under 0.3 a blank or null timestamp is the same as an absent key (§5.5, §11.2);
+    # `verified.at` stays required. Under 0.2 `null` still fails, as before.
+    for blank_shape in ("stale_after: {v}", "generated:\n  by: agent\n  at: {v}",
+                        "sources:\n  - resource: https://example.com/a\n    last_modified: {v}",
+                        "usage_window:\n  from: {v}\n  to: {v}"):
+        for blank in ('""', "null", "~", ""):
+            body = page_text.format(blank_shape.format(v=blank))
+            assert passes(validate_page(base, "0.3", "page.md", body)), (blank_shape, blank)
+    assert not passes(validate_page(base, "0.3", "page.md", page_text.format('verified:\n  - by: ana\n    at: ""')))
+    assert not passes(validate_page(base, "0.2", "page.md", page_text.format("stale_after: null")))
     # Extension keys such as last_updated are unaffected by the stricter rule.
     ext = page_text.format("last_updated: 2026-06-30T14:00:00\ntimestamp: 2026-06-30T14:00:00")
     assert passes(validate_page(base, "0.3", "page.md", ext))
@@ -854,8 +881,18 @@ with tempfile.TemporaryDirectory() as temp:
     assert passes(validate_page(base, "0.2", "page.md", id_only))
     assert passes(validate_page(base, "0.3", "page.md",
                                 page_text.format("sources:\n  - id: ga4\n    resource: https://example.com")))
-    # Legacy string and scalar sources keep validating (their migration is a separate reviewed step).
-    assert passes(validate_page(base, "0.3", "page.md", page_text.format("sources:\n  - '[a](./a.md)'")))
+    # Legacy string and scalar sources keep validating under 0.2 and fail under
+    # 0.3 with a message that names the okf-upgrade migration.
+    for legacy in ("sources:\n  - '[a](./a.md)'", "sources: '[a](./a.md)'", "sources:\n  - 5",
+                   "sources:\n  - resource: https://example.com\n  - plain string"):
+        text = page_text.format(legacy)
+        result = validate_page(base, "0.3", "page.md", text)
+        assert result["code"] == 1 and not result["valid"], (legacy, result)
+        assert all("okf-upgrade" in error["message"] for error in result["errors"]), result
+        assert result["errors"][0]["field"].startswith("sources"), result
+        if "5" not in legacy:  # a bare integer entry was never valid under 0.2
+            for version in ("0.2", None):
+                assert passes(validate_page(base, version, "page.md", text)), (legacy, version)
     for verified in ("verified:\n  - by: \"human:ana\"", "verified:\n  - at: 2026-06-30T00:00:00Z",
                      "verified: { by: \"human:ana\" }", "verified:\n  - by: \"human:ana\"\n    at:"):
         text = page_text.format(verified)
@@ -945,6 +982,34 @@ with tempfile.TemporaryDirectory() as temp:
     run(middleware / "validate.py", draft)
     run(middleware / "validate.py", draft, "--wiki", base / "wiki", ok=False)
 
+# A nested folder named `wiki` is a subdirectory, never the bundle root: the
+# version comes from the outermost wiki/ with a root index.md, or from --wiki.
+with tempfile.TemporaryDirectory() as temp:
+    base = Path(temp) / "vault"
+    naive_text = "---\ntype: note\nstale_after: 2026-06-30T14:00:00\n---\nBody\n"
+    for relative in ("p.md", "sub/wiki/p.md", "tools/wiki/deeper/wiki/p.md", "Wiki/WIKI/p.md"):
+        for version, expect_ok in (("0.3", False), ("0.2", True), (None, True)):
+            for flags in ((), ("--wiki", str(base / "wiki"))):
+                result = validate_page(base, version, relative, naive_text, *flags)
+                assert passes(result) is expect_ok, (relative, version, flags, result)
+    # An inner wiki/ with its own index.md does not take over from the outer bundle.
+    inner = base / "wiki" / "sub" / "wiki"
+    validate_page(base, "0.3", "sub/wiki/index.md", "---\ntitle: Inner\n---\n")
+    inner_result = subprocess.run([sys.executable, str(middleware / "validate.py"), str(inner / "p.md")],
+                                  text=True, capture_output=True, check=False)
+    assert inner_result.returncode == 1, inner_result.stderr
+    # Under 0.3 an index.md in a nested wiki folder is a subdirectory index (no frontmatter);
+    # under 0.2 it validates exactly as before.
+    for version, expect_ok in (("0.3", False), ("0.2", True)):
+        result = validate_page(base, version, "sub/wiki/index.md", "---\ntitle: Inner\n---\n")
+        assert passes(result) is expect_ok, (version, result)
+    # The same holds for a folder that merely contains a `wiki` subfolder.
+    (base / "wiki" / "tools" / "wiki").mkdir(parents=True, exist_ok=True)
+    for version, expect_ok in (("0.3", False), ("0.2", True)):
+        result = validate_page(base, version, "tools/index.md", "---\ntitle: Tools\n---\n")
+        assert passes(result) is expect_ok, (version, result)
+    assert passes(validate_page(base, "0.3", "index.md", '---\nokf_version: "0.3"\ntitle: Root\n---\n'))
+
 # Root index frontmatter is kept byte for byte across regeneration (§8.1); it is
 # created only when absent, and subdirectory indexes stay frontmatter-less.
 # Sync only replaces an index whose bytes are committed, so the vault is a Git
@@ -1002,9 +1067,18 @@ with tempfile.TemporaryDirectory() as temp:
     git(empty, "config", "core.autocrlf", "false")
     git(empty, "add", "wiki")
     git(empty, "commit", "-qm", "metadata only")
-    before = (empty / "wiki" / "index.md").read_bytes()
+    # Every page is gone: the preserved block stays byte for byte and the listing is emptied.
+    (empty / "wiki" / "p.md").write_text("---\ntype: note\n---\n")
+    run(sync, empty)
+    listed = (empty / "wiki" / "index.md").read_bytes()
+    assert b"p.md" in listed, listed
+    (empty / "wiki" / "p.md").unlink()
     result = run(sync, empty)
-    assert (empty / "wiki" / "index.md").read_bytes() == before, result.stdout
+    emptied = (empty / "wiki" / "index.md").read_bytes()
+    assert emptied == (custom_blocks[0] + "\n" + generated_marker + "\n").encode("utf-8"), (emptied, result.stdout)
+    assert b"p.md" not in emptied and b"# Files" not in emptied
+    run(sync, empty)
+    assert (empty / "wiki" / "index.md").read_bytes() == emptied, "repeat sync must not change the emptied root index"
     # A generated root index with no frontmatter gets the seeded block.
     (empty / "wiki" / "index.md").write_text(body)
     (empty / "wiki" / "p.md").write_text("---\ntype: note\n---\n")

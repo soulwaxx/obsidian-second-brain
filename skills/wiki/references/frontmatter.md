@@ -14,8 +14,10 @@ rewrite (dual-read).
 
 **Bundle version.** The stricter OKF v0.3 rules below apply only when the root
 `wiki/index.md` declares `okf_version: "0.3"`; under `"0.2"` (or no declaration)
-validation is unchanged. The version is read from the nearest enclosing `wiki/`
-directory (or `validate.py --wiki <dir>`).
+validation is unchanged. Callers that know the vault name the bundle with
+`validate.py --wiki <vault>/wiki`; without it the version is read from the
+outermost enclosing `wiki/` directory that holds a root `index.md`, so a nested
+folder that is itself named `wiki` is never taken for the bundle root.
 
 **Not a concept (OKF §3.2).** A `.md` file with no frontmatter or no `type`
 (`README.md`, `AGENTS.md`, `SKILL.md`) is not a concept and does not make a
@@ -65,8 +67,9 @@ leniently.
   with its own `usage_window`. Per-claim attribution uses Markdown footnotes
   keyed to a source `id` (see `markdown-standards.md`), not a body
   `# Citations` list. Legacy scalar and string-list `sources` remain accepted
-  migration inputs; new bundles use mappings rather than a fabricated singleton
-  URL.
+  under v0.2 only; a v0.3 bundle rejects them with a message that names
+  `okf-upgrade`, the planned migration command. New bundles use mappings rather
+  than a fabricated singleton URL.
 
   ```yaml
   sources:
@@ -97,8 +100,11 @@ leniently.
 **Timestamps.** `generated.at`, `verified[].at`, `stale_after`,
 `sources[].last_modified`, and `usage_window.from`/`to` take a date-only value
 (`2026-06-30`, the start of that day in UTC) or a date-time with an offset
-(`2026-06-30T14:00:00Z` or `+02:00`), quoted or YAML-native. A date-time without
-an offset fails under a v0.3 bundle and is still accepted under v0.2;
+(`2026-06-30T14:00:00Z` or `+02:00`), quoted or YAML-native. Under a v0.3 bundle
+lowercase `t`/`z` are accepted in a quoted string, an impossible calendar value
+(`"2026-13-45"`) fails, and a blank or `null` value counts as absent. A
+date-time without an offset fails under a v0.3 bundle and is still accepted
+under v0.2, which keeps its pattern-only check;
 `last_modified` and `usage_window` are format-checked only under v0.3. Write new
 `generated.at` and `verified.at` values as a date-time with `Z`. Extension keys
 such as `last_updated` are not affected.
@@ -208,7 +214,9 @@ turn in this synthetic example. Describe the selected excerpt, speaker, and any
 replay limitation in the body; never invent an anchor or archive a transcript
 just to fill metadata.
 
-The observation date does not imply external retrieval.
+The observation date does not imply external retrieval. This example is valid
+under v0.2 only: a v0.3 bundle requires `resource` in every `sources` mapping,
+so use a `resource` that the client supplies for the anchor, if any.
 
 ```yaml
 type: source
