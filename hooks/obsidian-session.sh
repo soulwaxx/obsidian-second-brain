@@ -14,19 +14,46 @@ snapshot_file() {
   printf 'oob-%s.json' "${owner//[^A-Za-z0-9._-]/_}"
 }
 
-# Disabled recall runs on every prompt: exit before any Python or other setup.
+# Vault path as the pre-Python fast paths read it: the invocation override, else vaultPath from the
+# config (the shell has not run config_contract.py yet; scripts/config_contract.py stays authoritative).
+# Prints nothing without one, and then no snapshot can exist for the hook to act on.
+early_vault_guess() {
+  local guess=${OBSIDIAN_VAULT_PATH:-} early
+  if [ -z "$guess" ]; then
+    early=${OBSIDIAN_AGENT_CONFIG:-$HOME/.config/obsidian-second-brain/properties.json}
+    case $early in '~' | '~/'*) early=$HOME${early#'~'} ;; esac
+    guess=$(jq -r 'if (.vaultPath | type) == "string" then .vaultPath else empty end' "$early" 2>/dev/null)
+  fi
+  case $guess in '~' | '~/'*) guess=$HOME${guess#'~'} ;; esac
+  printf '%s' "$guess"
+}
+
+# Disabled recall runs on every prompt: exit before any Python or other setup, unless the prompt's
+# session left a run snapshot behind (an interrupted run never reaches Stop), which is discarded below.
 # Only a literal true can pass, as in scripts/config_contract.py, which stays
 # authoritative for validation and values; a missing config or jq also exits.
+recall_input=
+recall_discard_owner=
 if [ "$cmd" = recall ]; then
-  early=${OBSIDIAN_AGENT_CONFIG:-$HOME/.config/obsidian-second-brain/properties.json}
-  case $early in '~' | '~/'*) early=$HOME${early#'~'} ;; esac
-  jq -e '.features.autoRecall.enabled == true' "$early" >/dev/null 2>&1 || exit 0
+  command -v jq >/dev/null 2>&1 || exit 0
+  recall_input=$(cat)
+  recall_session=$(printf '%s' "$recall_input" | jq -r '.session_id // empty' 2>/dev/null)
+  if [ -n "$recall_session" ]; then
+    recall_vault=$(early_vault_guess)
+    [ -z "$recall_vault" ] || [ ! -e "$recall_vault/.vault-meta/lifecycle/$(snapshot_file "claude:$recall_session")" ] \
+      || recall_discard_owner="claude:$recall_session"
+  fi
+  if [ -z "$recall_discard_owner" ]; then
+    early=${OBSIDIAN_AGENT_CONFIG:-$HOME/.config/obsidian-second-brain/properties.json}
+    case $early in '~' | '~/'*) early=$HOME${early#'~'} ;; esac
+    jq -e '.features.autoRecall.enabled == true' "$early" >/dev/null 2>&1 || exit 0
+  fi
 fi
 
 # Claude PreToolUse Bash: take the run's page-hash snapshot before its first shell command and
 # warn about shell writes under wiki/. Most commands need neither, so leave before any Python or
-# config work: the snapshot exists (one file test, vault read straight from the config) and the
-# command never names wiki. Only the command text and session id are read here.
+# config work: the snapshot exists (one file test, vault read straight from the config) or no vault
+# is configured, and the command never names wiki. Only the command text and session id are read here.
 want_warning=0
 want_snapshot=0
 bash_snapshot_owner=
@@ -38,14 +65,8 @@ if [ "$cmd" = bash-pre ]; then
   case $bash_command in *[Ww][Ii][Kk][Ii]*) want_warning=1 ;; esac
   if [ -n "$bash_session" ]; then
     bash_snapshot_owner="claude:$bash_session"
-    guess=${OBSIDIAN_VAULT_PATH:-}
-    if [ -z "$guess" ]; then
-      early=${OBSIDIAN_AGENT_CONFIG:-$HOME/.config/obsidian-second-brain/properties.json}
-      case $early in '~' | '~/'*) early=$HOME${early#'~'} ;; esac
-      guess=$(jq -r 'if (.vaultPath | type) == "string" then .vaultPath else empty end' "$early" 2>/dev/null)
-    fi
-    case $guess in '~' | '~/'*) guess=$HOME${guess#'~'} ;; esac
-    [ -n "$guess" ] && [ -e "$guess/.vault-meta/lifecycle/$(snapshot_file "$bash_snapshot_owner")" ] || want_snapshot=1
+    guess=$(early_vault_guess)
+    [ -z "$guess" ] || [ -e "$guess/.vault-meta/lifecycle/$(snapshot_file "$bash_snapshot_owner")" ] || want_snapshot=1
   fi
   [ "$want_warning" = 1 ] || [ "$want_snapshot" = 1 ] || exit 0
 fi
@@ -190,8 +211,8 @@ recall_not_ready_notice() {
     + (if $next == null then "" else " Next: \($next.summary)" + (if $next.argv == null then "" else " " + ((($next.env // {}) | to_entries | map("\(.key)=\(.value | @sh) ") | join("")) + ($next.argv | @sh)) end) end)' 2>/dev/null || true
 }
 
-# Drop the snapshot of a run that never ended (a crash before Stop/agent_end), so a session that
-# starts again cannot report that run's changes. Only a file test unless one exists.
+# Drop the snapshot of a run that never ended (a crash or user interrupt before Stop/agent_end), so a
+# session that starts again, or its next prompt, cannot report that run's changes. Only a file test unless one exists.
 discard_stale_snapshot() {
   [ -e "$vault/.vault-meta/lifecycle/$(snapshot_file "$1")" ] || return 0
   python3 "$script_root/scripts/wiki_lifecycle.py" snapshot-discard --vault "$vault" --owner "$1" >/dev/null 2>&1 || true
@@ -318,8 +339,11 @@ recall)
   # Opt-in (features.autoRecall) read-only BM25 recall for Claude UserPromptSubmit
   # and Pi before_agent_start. Emits nothing unless enabled with fresh results.
   [ -z "$config_error" ] || exit 0
+  # A new prompt starts a new run: an interrupted run (no Stop) left its snapshot, and the edits made
+  # between runs must not be attributed to this one.
+  [ -z "$recall_discard_owner" ] || discard_stale_snapshot "$recall_discard_owner"
   [ "$(printf '%s' "$auto_recall" | jq -r '.enabled // false')" = true ] || exit 0
-  prompt=$(jq -r 'if (.prompt | type) == "string" then .prompt else empty end') || exit 0
+  prompt=$(printf '%s' "$recall_input" | jq -r 'if (.prompt | type) == "string" then .prompt else empty end') || exit 0
   [ -n "$prompt" ] || exit 0
   context=$(printf '%s' "$prompt" | PYTHONDONTWRITEBYTECODE=1 python3 "$script_root/scripts/auto_recall.py" --vault "$vault" \
     --max-results "$(printf '%s' "$auto_recall" | jq -r '.maxResults')" --token-budget "$(printf '%s' "$auto_recall" | jq -r '.tokenBudget')" 2>/dev/null) || exit 0

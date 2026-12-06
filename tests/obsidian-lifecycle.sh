@@ -485,7 +485,7 @@ chmod +x "$no_python/python3"
 [ ! -e "$oob/.vault-meta/lifecycle/state.json" ]
 oob_note Between "made in the Obsidian app" >"$oob/wiki/topic/between.md"
 [ "$(oob_stop)" = clean ]
-[ ! -e "$oob/wiki/log.md" ] || ! grep -Fq between "$oob/wiki/log.md"
+[ ! -e "$oob/wiki/log.md" ] || refute grep -Fq between "$oob/wiki/log.md"
 # The first Bash command takes the snapshot (existing pages only: it includes the edit above); later ones do not retake it.
 [ -z "$(oob_bash 'ls -la')" ]
 snapshot=$(oob_snapshot)
@@ -622,8 +622,9 @@ printf '%s' "$result" | jq -e '.systemMessage | contains("1 created") and contai
 grep -F '**Creation**' "$oob/wiki/log.md" | grep -Fq '(./topic/in-run.md)'
 refute grep -Fq 'between-two.md' "$oob/wiki/log.md"
 
-# M3: with the retrieval scope not Git-ignored the start self-heal writes nothing under .vault-meta/retrieval
-# (the existing diagnostic reports the missing rule); without it, an edit between sessions is also never logged.
+# M3/M1: with the retrieval scope not Git-ignored the start self-heal writes nothing under .vault-meta/retrieval,
+# and with the lifecycle scope not Git-ignored the run's first Bash command writes no snapshot and no lock file
+# (the existing diagnostic reports the missing rule): a session that only runs `ls` leaves `git status` unchanged.
 unignored=$work/unignored-vault
 mkdir -p "$unignored/wiki"
 git -C "$unignored" init -q
@@ -639,10 +640,55 @@ grep -Fq 'retrieval derived-state scope is not effectively Git-ignored' "$work/u
 oob_note Between "made while no session was running" >"$unignored/wiki/between.md"
 unignored_hook start >/dev/null 2>&1
 [ ! -e "$unignored/.vault-meta/retrieval/bm25.json" ]
-jq -nc '{session_id:"un-session",tool_input:{command:"true"}}' | unignored_hook bash-pre
+unignored_status=$(git -C "$unignored" status --porcelain --untracked-files=all)
+jq -nc '{session_id:"un-session",tool_input:{command:"ls"}}' | unignored_hook bash-pre
+jq -nc '{session_id:"un-session",hook_event_name:"Stop",background_tasks:[],session_crons:[]}' | unignored_hook stop
+[ "$(git -C "$unignored" status --porcelain --untracked-files=all)" = "$unignored_status" ]
+[ ! -e "$unignored/.vault-meta" ]
+# The snapshot command itself refuses the same way (Pi calls it directly).
+[ "$(unignored_hook snapshot --owner pi:un-session)" = not-ignored ]
+[ ! -e "$unignored/.vault-meta" ]
+# Without a snapshot nothing is detected: the shell-written page is not logged (and nothing is written).
+jq -nc '{session_id:"un2-session",tool_input:{command:"true"}}' | unignored_hook bash-pre
 oob_note InRun "shell" >"$unignored/wiki/in-run.md"
-jq -nc '{session_id:"un-session",hook_event_name:"Stop",background_tasks:[],session_crons:[]}' | unignored_hook stop \
-  | jq -e '.systemMessage | contains("1 created") and contains("in-run.md") and (contains("between.md") | not)' >/dev/null
+[ "$(jq -nc '{session_id:"un2-session",hook_event_name:"Stop",background_tasks:[],session_crons:[]}' | unignored_hook stop)" = clean ]
+[ ! -e "$unignored/.vault-meta" ]
+# A partial ignore rule (the state files but not the snapshot name) is not enough either.
+partial=$work/partial-vault
+mkdir -p "$partial/wiki"
+git -C "$partial" init -q
+printf '/.vault-meta/lifecycle/state.json\n/.vault-meta/lifecycle/finalize.lock\n/.vault-meta/lifecycle/.state-diagnostic\n' >"$partial/.gitignore"
+oob_note Partial >"$partial/wiki/partial.md"
+[ "$(python3 "$hooks_dir/../scripts/wiki_lifecycle.py" snapshot --vault "$partial" --owner pi:partial)" = not-ignored ]
+[ ! -e "$partial/.vault-meta" ]
+
+# L4: with no vault configured (vaultPath null) the Bash pre-hook starts no Python, with or without a session.
+no_vault_config=$work/no-vault-properties.json
+printf '{"vaultPath":null}\n' >"$no_vault_config"
+result=$(jq -nc '{session_id:"nv-session",tool_name:"Bash",tool_input:{command:"ls -la"}}' | PATH=$no_python:$PATH OBSIDIAN_AGENT_CONFIG=$no_vault_config bash "$hook" bash-pre)
+[ -z "$result" ]
+[ ! -e "$work/python-calls" ]
+
+# L2: Claude has no hook for a user interrupt, so an interrupted run keeps its snapshot. The session's next
+# prompt (UserPromptSubmit -> recall, enabled or not) discards it, and the edits made between the runs are
+# not logged by the next Stop. With no snapshot the disabled recall path starts no Python.
+oob_prompt() { jq -nc --arg session "${1:-oob-session}" '{session_id:$session,hook_event_name:"UserPromptSubmit",prompt:"what changed"}' | oob_hook recall; }
+[ -z "$(oob_bash 'ls' int-session)" ]
+[ -f "$(oob_snapshot int-session)" ]
+oob_note Interrupted "added between the runs" >"$oob/wiki/topic/interrupted.md"
+[ -z "$(oob_prompt other-session)" ]
+[ -f "$(oob_snapshot int-session)" ]
+[ -z "$(oob_prompt int-session)" ]
+[ ! -e "$(oob_snapshot int-session)" ]
+[ "$(oob_stop false Stop int-session)" = clean ]
+refute grep -Fq 'interrupted.md' "$oob/wiki/log.md"
+# The new run takes a fresh snapshot and still detects its own shell writes.
+[ -z "$(oob_bash 'ls' int-session)" ]
+oob_note "Second Run" >"$oob/wiki/topic/second-run.md"
+oob_stop false Stop int-session | jq -e '.systemMessage | contains("1 created") and contains("second-run.md") and (contains("interrupted") | not)' >/dev/null
+no_python_prompt=$(jq -nc '{session_id:"quiet-session",prompt:"hello"}' | PATH=$no_python:$PATH OBSIDIAN_AGENT_CONFIG=$oob_config bash "$hook" recall)
+[ -z "$no_python_prompt" ]
+[ ! -e "$work/python-calls" ]
 
 # Session start rebuilds a missing or stale BM25 index (retrievalRefresh, default on) and only that cache.
 heal=$work/heal-vault

@@ -1013,7 +1013,8 @@ ${line}`, `${label}: only the hint line is added, after the unchanged toc`);
   oobBuild();
 
   // M3: with the retrieval scope not Git-ignored, start writes nothing under .vault-meta/retrieval (the existing
-  // diagnostic reports the missing rule). Edits made between sessions are then not logged at the next agent end either.
+  // diagnostic reports the missing rule). With the lifecycle scope not ignored either, the run's first bash command
+  // takes no snapshot and writes no lock file, so nothing is detected and Git sees no new change.
   const unignoredVault = path.join(tmp, "unignored-pi-vault");
   fs.mkdirSync(path.join(unignoredVault, "wiki"), { recursive: true });
   execFileSync("git", ["-C", unignoredVault, "init", "-q"]);
@@ -1030,12 +1031,15 @@ ${line}`, `${label}: only the hint line is added, after the unchanged toc`);
   await unignoredHandlers.get("session_start")({}, unignoredCtx);
   assert.equal(fs.existsSync(path.join(unignoredVault, ".vault-meta")), false, "start writes nothing while the retrieval scope is visible to Git");
   assert.equal(execFileSync("git", ["-C", unignoredVault, "status", "--porcelain"], { encoding: "utf8" }).includes(".vault-meta"), false);
+  const unignoredStatus = execFileSync("git", ["-C", unignoredVault, "status", "--porcelain", "--untracked-files=all"], { encoding: "utf8" });
   await unignoredHandlers.get("tool_call")({ toolCallId: "unignored-bash", toolName: "bash", input: { command: "true" } }, unignoredCtx);
+  assert.equal(fs.existsSync(path.join(unignoredVault, ".vault-meta")), false, "a bash call writes no snapshot and no lock while the lifecycle scope is visible to Git");
   fs.writeFileSync(path.join(unignoredVault, "wiki/in-run.md"), oobNote("In Run", "shell"));
   await unignoredHandlers.get("agent_end")({}, unignoredCtx);
-  assert.equal(unignoredNotes.length, 1);
-  assert.match(unignoredNotes[0].message, /0 updated, 1 created, 0 removed: wiki\/in-run\.md/);
-  assert.doesNotMatch(unignoredNotes[0].message, /between\.md/);
+  assert.deepEqual(unignoredNotes, [], "nothing is detected without a snapshot");
+  assert.equal(fs.existsSync(path.join(unignoredVault, ".vault-meta")), false);
+  const statusLines = (text) => text.split("\n").filter(Boolean).sort();
+  assert.deepEqual(statusLines(execFileSync("git", ["-C", unignoredVault, "status", "--porcelain", "--untracked-files=all"], { encoding: "utf8" })), [...statusLines(unignoredStatus), "?? wiki/in-run.md"].sort(), "Git sees only the page the shell wrote");
   process.env.OBSIDIAN_VAULT_PATH = oobVault;
   oobConfig(null);
 

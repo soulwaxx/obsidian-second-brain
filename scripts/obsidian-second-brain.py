@@ -61,7 +61,8 @@ def exclusion_status(vault: Path) -> dict[str, Any]:
         if top.returncode or Path(top.stdout.strip()).resolve() != vault.resolve():
             return {"applicable": True, "effective": False, "tracked": None, "detail": "Git worktree root could not be verified"}
         scopes = (
-            (".vault-meta/lifecycle/", (".vault-meta/lifecycle/state.json", ".vault-meta/lifecycle/finalize.lock", ".vault-meta/lifecycle/.state-diagnostic")),
+            (".vault-meta/lifecycle/", (".vault-meta/lifecycle/state.json", ".vault-meta/lifecycle/finalize.lock", ".vault-meta/lifecycle/.state-diagnostic",
+                                          ".vault-meta/lifecycle/oob-claude_00000000-0000-0000-0000-000000000000.json")),
             (".vault-meta/retrieval/", (".vault-meta/retrieval/bm25.json", ".vault-meta/retrieval/bm25.json.tmp",
                                          ".vault-meta/retrieval/bm25.json.123-0123456789abcdef.tmp",
                                          ".vault-meta/retrieval/chunks.json.123-0123456789abcdef.tmp")),

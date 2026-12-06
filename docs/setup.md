@@ -169,9 +169,13 @@ keeps its batch pending for repair; unrelated historical defects are reported
 without preventing normal repairs. Startup writes no pages, navigation, log or
 lifecycle state: its only write is the derived BM25 cache under
 `.vault-meta/retrieval/`, and only when Git ignores that directory (see below).
-Unrelated read-only shutdown writes nothing. At the end of an agent run that used
-`bash`, the lifecycle finalize also publishes the pages those shell commands
-changed (see below). Keep one wiki writer session at a time; Pi supports
+Unrelated read-only shutdown writes nothing. A run that uses `bash` writes a
+temporary page-hash snapshot under `.vault-meta/lifecycle/` before its first shell
+command, only when Git ignores that directory (nothing is written otherwise, not even
+the lock file), and the empty `finalize.lock` there may remain after the run; the
+snapshot is deleted at the run's end. At the end of an agent run that used `bash`,
+the lifecycle finalize also publishes the pages those shell commands changed (see
+below). Keep one wiki writer session at a time; Pi supports
 multiple wiki writes in one parallel tool batch. Navigation reads are blocked
 while captured writes are in flight. After an aborted run, Pi recovers missing
 tool callbacks at agent end without requiring a session restart; changed bytes
@@ -471,9 +475,17 @@ lifecycle capture (shell commands, Obsidian, Git sync):
   before the run end leaves a stale snapshot; it is discarded when that session
   starts again (Claude `SessionStart` `startup`/`resume`/`clear`, not the mid-run
   `compact`; Pi `session_start`), is never used once it is 24 hours old, and a
-  snapshot older than that is removed whenever another is taken. The snapshot
-  lives in `.vault-meta/lifecycle/`, which the setup diagnostic expects to be
-  Git-ignored, like the lifecycle state.
+  snapshot older than that is removed whenever another is taken. A user interrupt in
+  Claude runs no `Stop` hook, so the session's next prompt (`UserPromptSubmit`)
+  discards the interrupted run's snapshot too; a prompt queued while a run is still
+  working has the same effect, and the run's remaining `bash` commands then take a
+  new snapshot. Pi emits `agent_end` for an aborted run, so it needs no such step.
+  The snapshot holds the session id, the absolute vault path and every page hash, so
+  it lives in `.vault-meta/lifecycle/`, which the setup diagnostic expects to be
+  Git-ignored, like the lifecycle state: while that scope (including an
+  `oob-*.json` name) is not ignored, or is tracked, no snapshot and no lock file is
+  written, so a vault without the rule gets no detection and no new Git change;
+  runtime never edits ignore rules, and `diagnose` names the missing one.
 - **Bash warning.** A Pi `bash` call or Claude `Bash` call (a `PreToolUse` hook,
   which is also where the snapshot above is taken) whose command writes *to* the
   selected `wiki/` gets a warning pointing to `write`/`edit`, where the guard and

@@ -204,15 +204,34 @@ def capture(args: argparse.Namespace) -> None:
         atomic_json(state_path, state)
 
 
+_VALIDATORS: dict[Path, object] = {}
+
+
+def validator_module(validator: Path):
+    """The validator module, loaded once per process (a subprocess per page made large batches miss hook timeouts)."""
+    real = validator.resolve(strict=True)
+    if real not in _VALIDATORS:
+        from module_loading import load_source
+        # The validator imports its siblings (okf_paths) the way a script run from its own directory does.
+        sys.path.insert(0, str(real.parent))
+        try:
+            _VALIDATORS[real] = load_source("lifecycle_validate", str(real))
+        finally:
+            sys.path.remove(str(real.parent))
+    return _VALIDATORS[real]
+
+
 def validate(path: Path, validator: Path, vault: Path) -> str | None:
     if not path.exists():
         return None
     if path.is_symlink() or not path.is_file():
         return f"changed page is not a regular file: {path}"
     # The vault names the bundle whose okf_version selects the rules; a nested folder called wiki is not one.
-    result = subprocess.run([sys.executable, str(validator), str(path), "--wiki", str(vault / "wiki")],
-                            text=True, capture_output=True)
-    return None if result.returncode == 0 else (result.stdout + result.stderr).strip()
+    try:
+        result = validator_module(validator).validate_file(str(path), str(vault / "wiki"))
+    except Exception as exc:  # a validator crash invalidates that page, not the whole batch
+        return f"validator failed: {exc}"
+    return None if result["valid"] else json.dumps(result)
 
 
 def record(args: argparse.Namespace) -> None:
@@ -500,9 +519,9 @@ def load_indexer():
     return load_source("lifecycle_bm25", str(Path(__file__).with_name("bm25-index.py")))
 
 
-def retrieval_scope_not_ignored(vault: Path) -> bool:
-    """True when the existing exclusion diagnostic says .vault-meta/retrieval/ is visible to Git (or tracked)."""
-    return any(message.partition("setup diagnostic: ")[2].startswith("retrieval ") for message in exclusion_diagnostic(vault))
+def scope_not_ignored(vault: Path, label: str) -> bool:
+    """True when the existing exclusion diagnostic says the derived-state scope (retrieval or lifecycle) is visible to Git (or tracked)."""
+    return any(message.partition("setup diagnostic: ")[2].startswith(label + " ") for message in exclusion_diagnostic(vault, (label,)))
 
 
 def heal_retrieval(vault: Path, script: str, timeout: float) -> str:
@@ -515,7 +534,7 @@ def heal_retrieval(vault: Path, script: str, timeout: float) -> str:
     `diagnose`; the runtime never edits ignore rules).
     """
     try:
-        if retrieval_scope_not_ignored(vault):
+        if scope_not_ignored(vault, "retrieval"):
             return "not-ignored"
         indexer = load_indexer()
         retry = retrieval_status(vault)
@@ -590,9 +609,17 @@ def discard_snapshot(vault: Path, owner: str) -> None:
 
 
 def take_snapshot(vault: Path, owner: str) -> str:
-    """Store the pre-run page hashes unless this run already has them. Returns 'taken' or 'exists'."""
+    """Store the pre-run page hashes unless this run already has them. Returns 'taken', 'exists', 'no-wiki' or 'not-ignored'.
+
+    Nothing is written, not even the lock file, while the existing exclusion diagnostic reports
+    .vault-meta/lifecycle/ as visible to Git (or tracked): the snapshot holds the session id, the
+    absolute vault path and every page hash, and Obsidian Git could commit it. The runtime never
+    edits ignore rules; `diagnose` reports the missing one.
+    """
     if not (vault / "wiki").is_dir():
         return "no-wiki"
+    if scope_not_ignored(vault, "lifecycle"):
+        return "not-ignored"
     indexer = load_indexer()
     life, _, lock_path = layout(vault, True)
     with locked(lock_path):
@@ -641,7 +668,7 @@ def account_published(life: Path, vault: Path, keys) -> None:
         os.close(parent)
 
 
-def merge_out_of_band(vault: Path, middleware: Path, owner: str, in_group, report: dict) -> None:
+def merge_out_of_band(vault: Path, middleware: Path, owner: str, in_group, report: dict) -> dict[str, str]:
     """Add this run's out-of-band page changes to the pending batch, inside the lifecycle lock.
 
     Pages that differ from the run's snapshot and are not already pending (captured) become
@@ -650,11 +677,14 @@ def merge_out_of_band(vault: Path, middleware: Path, owner: str, in_group, repor
     a changed page is reported (the bytes already exist, so it cannot be refused) and an
     invalid page is reported and left out so it cannot hold the batch back. The snapshot is
     deleted once consumed; it is kept while another writer's pending work blocks the merge.
+
+    Returns the merged pages that passed validation (state key -> content digest), so the
+    finalize that follows does not validate them again.
     """
     life, state_path, lock_path = layout(vault, False)
     name = snapshot_name(owner)
     if not (life / name).exists():
-        return
+        return {}
     from module_loading import load_source
     indexer = load_indexer()
     secrets = load_source("lifecycle_secret_scan", str(middleware / "secret_scan.py"))
@@ -668,7 +698,7 @@ def merge_out_of_band(vault: Path, middleware: Path, owner: str, in_group, repor
                     os.unlink(name, dir_fd=parent)
                 except FileNotFoundError:
                     pass
-                return
+                return {}
             state = load_state(state_path, vault)
             if any(not in_group(capture_owner) for entry in state["pending"].values()
                    for capture_owner in (entry.get("captures") or {"manual": {}})):
@@ -680,6 +710,7 @@ def merge_out_of_band(vault: Path, middleware: Path, owner: str, in_group, repor
                              if before.get(rel) != current.get(rel) and str(vault / rel) not in state["pending"])
             found: dict[str, list[str]] = {}
             invalid: dict[str, str] = {}
+            valid: dict[str, str] = {}
             for rel in changed:
                 if rel not in current:
                     continue
@@ -692,6 +723,8 @@ def merge_out_of_band(vault: Path, middleware: Path, owner: str, in_group, repor
                 issue = validate(page, middleware / "validate.py", vault)
                 if issue:
                     invalid[rel] = " ".join(issue.split())[:300]
+                else:
+                    valid[str(page)] = current[rel]
             merged = [rel for rel in changed if rel not in invalid]
             for rel in merged:
                 key = str(vault / rel)
@@ -708,6 +741,7 @@ def merge_out_of_band(vault: Path, middleware: Path, owner: str, in_group, repor
                 "removed": [rel for rel in merged if rel not in current],
                 "secrets": found, "invalid": invalid,
             })
+            return valid
         except (OSError, ValueError) as exc:
             raise LifecycleError(f"cannot detect out-of-band wiki changes: {exc}") from exc
         finally:
@@ -774,8 +808,9 @@ def finalize(args: argparse.Namespace) -> None:
 
     # Run end: out-of-band pages join the pending batch before anything is published, so one
     # locked finalize covers them and the captured pages, ahead of the BM25 rebuild below.
+    validated: dict[str, str] = {}
     if detect_owner:
-        merge_out_of_band(vault, middleware, detect_owner, in_group, args.oob_report)
+        validated = merge_out_of_band(vault, middleware, detect_owner, in_group, args.oob_report)
         life, state_path, lock_path = layout(vault, False)
         if not state_path.exists():
             print("clean")
@@ -862,6 +897,8 @@ def finalize(args: argparse.Namespace) -> None:
         problems = []
         for raw, entry in pending.items():
             path = Path(raw)
+            if validated.get(raw) == digest(path):
+                continue  # the merge validated these exact bytes moments ago
             issue = validate(path, validator, vault)
             if issue:
                 problems.append(f"{path}: {issue}")
@@ -960,7 +997,7 @@ def _git_directory_ignored(vault: Path, path: str) -> bool:
     return directory == _git_ignore_record(vault, path.rstrip("/"))
 
 
-def exclusion_diagnostic(vault: Path) -> list[str]:
+def exclusion_diagnostic(vault: Path, labels: tuple[str, ...] | None = None) -> list[str]:
     try:
         selected = vault.resolve(strict=True)
     except OSError:
@@ -981,7 +1018,8 @@ def exclusion_diagnostic(vault: Path) -> list[str]:
             (
                 "lifecycle",
                 ".vault-meta/lifecycle/",
-                (".vault-meta/lifecycle/state.json", ".vault-meta/lifecycle/finalize.lock", ".vault-meta/lifecycle/.state-diagnostic"),
+                (".vault-meta/lifecycle/state.json", ".vault-meta/lifecycle/finalize.lock", ".vault-meta/lifecycle/.state-diagnostic",
+                 ".vault-meta/lifecycle/oob-claude_00000000-0000-0000-0000-000000000000.json"),
             ),
             (
                 "retrieval",
@@ -990,6 +1028,8 @@ def exclusion_diagnostic(vault: Path) -> list[str]:
             ),
         )
         for label, suffix, outputs in scopes:
+            if labels is not None and label not in labels:
+                continue
             scope = "/".join(part for part in (vault_rel, suffix) if part)
             probes = ["/".join(part for part in (vault_rel, output) if part) for output in outputs]
             visible = [] if _git_directory_ignored(repo, scope) else [scope]

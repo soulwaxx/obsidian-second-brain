@@ -5,10 +5,12 @@ import json
 import os
 from datetime import datetime as RealDateTime
 from pathlib import Path
+import argparse
 import subprocess
 import string
 import sys
 import tempfile
+import time
 from urllib.parse import quote, unquote
 from unittest.mock import patch
 
@@ -969,5 +971,40 @@ with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-bundle-version-") as tmp
         (vault / "wiki/index.md").write_text(f'---\nokf_version: "{version}"\n---\n')
         issue = wiki_lifecycle.validate(nested, MIDDLEWARE / "validate.py", vault)
         assert (issue is None) if expected is None else (issue and expected in issue), (version, issue)
+
+# A large out-of-band batch (a script that writes hundreds of pages) is validated in process, once per page:
+# the merge's results are reused by the finalize that follows. A subprocess per page, twice, took 26 s for 300
+# pages, past Pi's 15 s hook deadline.
+with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-large-batch-") as tmp:
+    vault, _ = setup(Path(tmp))
+    owner = "claude:large-batch"
+    assert run(HELPER, "snapshot", "--vault", vault, "--owner", owner).stdout.strip() == "taken"
+    (vault / "wiki/bulk").mkdir()
+    for number in range(300):
+        (vault / f"wiki/bulk/page-{number}.md").write_text(page(f"Bulk {number}"))
+    module = wiki_lifecycle.validator_module(MIDDLEWARE / "validate.py")
+    validated: list[str] = []
+    spawned: list[object] = []
+    real_validate_file, real_run = module.validate_file, subprocess.run
+
+    def counting_validate_file(path, *args, **kwargs):
+        validated.append(path)
+        return real_validate_file(path, *args, **kwargs)
+
+    def counting_run(command, *args, **kwargs):
+        if any(Path(str(part)).name == "validate.py" for part in command):
+            spawned.append(command)
+        return real_run(command, *args, **kwargs)
+
+    started = time.monotonic()
+    with patch.object(module, "validate_file", counting_validate_file), patch.object(subprocess, "run", counting_run):
+        report = wiki_lifecycle.detect(argparse.Namespace(vault=str(vault), middleware=str(MIDDLEWARE), retrieval_script=None,
+                                                          owner=owner, recover_children=True))
+    elapsed = time.monotonic() - started
+    assert report["status"] == "synced" and "300 created" in report["summary"], report
+    assert not spawned, f"validator spawned per page: {len(spawned)}"
+    assert len(validated) == 300, f"each page is validated exactly once, not again by the finalize: {len(validated)}"
+    assert elapsed < 10, f"300 out-of-band pages took {elapsed:.1f}s"
+    assert (vault / "wiki/bulk/index.md").read_text().count("](./page-") == 300
 
 print("wiki lifecycle durable-state regressions PASS")

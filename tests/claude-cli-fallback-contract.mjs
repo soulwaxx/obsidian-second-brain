@@ -158,8 +158,9 @@ try {
     assert.ok(requestCount >= 2 && requestCount <= 3, `bounded ${scenario.skill} provider requests: ${requestCount}`);
     assert.ok(stdout.includes(`Completed read-only ${scenario.type}`), `Claude did not complete ${scenario.type}: ${stdout}`);
     assert.deepEqual(initialFiles(), before, `${scenario.skill} must not write to the vault`);
-    // The run's first Bash command takes the run-scoped page-hash snapshot, which needs the lifecycle lock file
-    // (kept after the run; the snapshot itself is deleted at Stop). No cache, state or snapshot may remain.
+    // The run's first Bash command takes the run-scoped page-hash snapshot (this vault is not a Git repository, so
+    // nothing needs ignoring), which creates the lifecycle lock file. docs/setup.md documents that finalize.lock may
+    // remain after such a run; the snapshot itself is deleted at Stop. No cache, state or snapshot may remain.
     const left = fs.existsSync(path.join(vault, ".vault-meta"))
       ? fs.readdirSync(path.join(vault, ".vault-meta"), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name).sort()
       : [];
