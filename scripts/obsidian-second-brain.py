@@ -1154,6 +1154,9 @@ def main() -> int:
                 # Quiet by default: only wired, stale, manual-only or detected agents are listed.
                 if agent["state"] != "absent" or agent["detected"]:
                     print(f"Connect {name}: {agent['state']}" + (f" ({', '.join(reason['code'] for reason in agent['reasons'])})" if agent["reasons"] else ""))
+            if output["connect"]["skillsShadowed"]:
+                print("Pi loads these copies instead of the package skills: " + ", ".join(item["name"] for item in output["connect"]["skillsShadowed"])
+                      + " in ~/.agents/skills (skillsShadowed); remove them before first-time setup in Pi")
             print_next_actions(output["connect"]["nextActions"])
             if output["connect"]["manifest"]["error"]:
                 print(output["connect"]["manifest"]["error"], file=sys.stderr)
