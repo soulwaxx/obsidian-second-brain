@@ -108,8 +108,12 @@ def _load_ledger(vault: Path) -> tuple[dict[str, dict], dict[str, Any]]:
 
 def _structural(path: Path) -> dict[str, Any]:
     try:
-        result = _VALIDATOR.validate_file(str(path))
-        return {"status": "valid" if result["valid"] else "invalid", "issues": result.get("errors", [])}
+        # These pages already exist in the bundle: a non-concept `.md` warns (OKF §3.2).
+        result = _VALIDATOR.validate_file(str(path), existing=True)
+        structural = {"status": "valid" if result["valid"] else "invalid", "issues": result.get("errors", [])}
+        if result.get("warnings"):
+            structural["warnings"] = result["warnings"]
+        return structural
     except (OSError, UnicodeError, ValueError, TypeError) as exc:
         return {"status": "unavailable", "issues": [str(exc)]}
 

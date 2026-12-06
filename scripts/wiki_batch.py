@@ -235,7 +235,9 @@ def _validate_draft(vault: Path, op: dict, authority: str, preimage: bytes | Non
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 stream.write(content)
-            result = subprocess.run([sys.executable, str(MIDDLEWARE / "validate.py"), temp], text=True, capture_output=True)
+            # The draft lives in a temp file, so name the bundle whose okf_version selects the rules.
+            result = subprocess.run([sys.executable, str(MIDDLEWARE / "validate.py"), temp, "--wiki", str(vault / "wiki")],
+                                    text=True, capture_output=True)
             if result.returncode:
                 raise BatchError("draft page failed OKF validation: " + (result.stdout + result.stderr).strip())
         finally:

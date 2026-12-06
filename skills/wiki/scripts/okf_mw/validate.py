@@ -1,28 +1,40 @@
 #!/usr/bin/env python3
 """
-OKF v0.2 frontmatter validation for wiki markdown files.
+OKF frontmatter validation for wiki markdown files.
 
 Validates that a .md file conforms to the Open Knowledge Format (OKF)
-frontmatter specification, version 0.2. Only `type` is required. Legacy v0.1
-shapes (last_updated, updated, source_url, scalar/string-list sources) are
-accepted so an existing vault keeps validating under dual-read.
+frontmatter specification. Only `type` is required. Legacy v0.1 shapes
+(last_updated, updated, source_url, scalar/string-list sources) and v0.2
+values are accepted so an existing vault keeps validating under dual-read.
+
+The OKF v0.3 rules that are stricter than v0.2 (timestamps need an offset or
+are date-only, `sources[].resource` and `verified` `by`/`at` are required)
+apply only when the bundle declares `okf_version: "0.3"` in its root
+`wiki/index.md`. The bundle version is read from the nearest enclosing `wiki/`
+directory, or from `--wiki`.
 
 Usage:
-    validate.py <path-to-.md-file>
+    validate.py <path-to-.md-file> [--wiki <wiki-dir>] [--existing]
+
+`--existing` validates a page that is already in the bundle: a `.md` file
+without frontmatter or without `type` is not a concept (OKF §3.2) and is
+reported as a warning instead of an error. Without it (the write path) such a
+page is refused.
 
 Exit codes:
-    0: valid OKF frontmatter
-    1: invalid (errors printed to stderr as JSON array)
-    2: not a markdown file
+    0: valid OKF frontmatter (warnings may be present)
+    1: invalid (result printed to stderr as JSON)
+    2: not a markdown file or bad usage
 """
 
+import argparse
 import json
 import os
 import re
 import sys
 from pathlib import Path
 
-from okf_paths import RESERVED_WIKI_FILES, in_set
+from okf_paths import APPEND_ONLY_WIKI_FILES, RESERVED_WIKI_FILES, in_set
 
 try:
     import yaml
@@ -47,6 +59,41 @@ def _is_root_level_index(file_path: Path) -> bool:
     if (parent / ".obsidian").is_dir():
         return True
     return False
+
+
+_SUPPORTED_VERSIONS = ("0.1", "0.2", "0.3")
+_STRICT_VERSION = "0.3"
+
+
+def _find_wiki_dir(file_path: Path) -> Path | None:
+    """The nearest enclosing directory named wiki, or None (e.g. a temp draft)."""
+    for parent in file_path.resolve().parents:
+        if parent.name.casefold() == "wiki":
+            return parent
+    return None
+
+
+def _bundle_version(file_path: Path, wiki_dir: Path | None = None) -> str | None:
+    """The `okf_version` the bundle declares in its root index.md, if readable.
+
+    Returns None when there is no bundle, no root index, no frontmatter, or no
+    string version; every such case keeps the lenient v0.2 rules.
+    """
+    wiki_dir = wiki_dir or _find_wiki_dir(file_path)
+    if wiki_dir is None:
+        return None
+    try:
+        for entry in os.scandir(wiki_dir):
+            if entry.name.casefold() == "index.md" and entry.is_file(follow_symlinks=False):
+                data, error = _parse_frontmatter_yaml(
+                    Path(entry.path).read_text(encoding="utf-8"))
+                break
+        else:
+            return None
+    except (OSError, UnicodeError):
+        return None
+    version = data.get("okf_version") if error is None and isinstance(data, dict) else None
+    return version if isinstance(version, str) else None
 
 
 def _has_frontmatter_delimiters(content: str) -> bool:
@@ -90,13 +137,32 @@ def _parse_frontmatter_yaml(content: str) -> tuple[dict | None, str | None]:
 
 
 def _validate_frontmatter(
-    data: object, filename: str, file_path: Path
+    data: object,
+    filename: str,
+    file_path: Path,
+    bundle_version: str | None = None,
+    warnings: list[dict[str, str]] | None = None,
 ) -> list[dict[str, str]]:
-    """Validate parsed frontmatter against OKF v0.2 rules.
+    """Validate parsed frontmatter against OKF rules.
+
+    `bundle_version` is the bundle's declared `okf_version`; the v0.3-only
+    strictness applies only when it is "0.3". When `warnings` is a list, a
+    page without a `type` is a non-concept (OKF §3.2) and is reported there
+    instead of as an error.
 
     Returns a list of error dicts with 'field' and 'message' keys.
     """
     errors: list[dict[str, str]] = []
+    strict = bundle_version == _STRICT_VERSION
+
+    # log.md has no frontmatter at all (OKF §9), whatever its shape.
+    if in_set(filename, APPEND_ONLY_WIKI_FILES):
+        return [
+            {
+                "field": "frontmatter",
+                "message": f"{filename} must have no frontmatter (OKF §9)",
+            }
+        ]
 
     # Must be a YAML mapping
     if not isinstance(data, dict):
@@ -113,26 +179,18 @@ def _validate_frontmatter(
     if in_set(filename, {"index.md"}):
         is_root = _is_root_level_index(file_path)
         if is_root:
-            # Root-level index.md may only have okf_version
-            allowed_keys = {"okf_version"}
-            actual_keys = set(data.keys())
-            extra_keys = actual_keys - allowed_keys
-            if extra_keys:
-                errors.append(
-                    {
-                        "field": "frontmatter",
-                        "message": f"root-level index.md may only contain "
-                        f"'okf_version', got: {', '.join(sorted(extra_keys))}",
-                    }
-                )
-            if "okf_version" in data and data["okf_version"] not in ("0.1", "0.2"):
+            # Root-level index.md carries the bundle metadata (OKF §8.1):
+            # okf_version, title, description, license, and extension keys.
+            if "okf_version" in data and data["okf_version"] not in _SUPPORTED_VERSIONS:
                 errors.append(
                     {
                         "field": "okf_version",
-                        "message": "okf_version must be '0.2' (or legacy '0.1') "
-                        "if present",
+                        "message": "okf_version must be '0.3', '0.2' (or "
+                        "legacy '0.1') if present",
                     }
                 )
+            for field in ("title", "description", "license"):
+                _validate_optional_field(errors, data, field, str)
         else:
             # Subdirectory index.md must have NO frontmatter
             if data:
@@ -144,42 +202,28 @@ def _validate_frontmatter(
                 )
         return errors
 
-    # Remaining reserved file (log.md) — written by the lifecycle hook, so it
-    # must NOT carry concept frontmatter.
-    if in_set(filename, RESERVED_WIKI_FILES):
-        allowed_keys = {"okf_version"}
-        actual_keys = set(data.keys())
-        extra_keys = actual_keys - allowed_keys
-        if extra_keys:
-            errors.append(
+    # All other .md files: type is REQUIRED. For a page already in the bundle
+    # (warnings is a list), a missing or empty type means "not a concept".
+    type_value = data.get("type")
+    if type_value is None or (isinstance(type_value, str) and not type_value.strip()):
+        if warnings is not None:
+            warnings.append(
                 {
-                    "field": "frontmatter",
-                    "message": f"{filename} must not have concept frontmatter "
-                    f"(allowed: 'okf_version'), got: "
-                    f"{', '.join(sorted(extra_keys))}",
+                    "field": "type",
+                    "message": "not a concept: frontmatter has no 'type' (OKF §3.2)",
                 }
             )
-        if "okf_version" in data and data["okf_version"] not in ("0.1", "0.2"):
+        elif "type" not in data:
             errors.append(
-                {
-                    "field": "okf_version",
-                    "message": "okf_version must be '0.2' (or legacy '0.1') "
-                    "if present",
-                }
+                {"field": "type", "message": "required field 'type' is missing"}
             )
-        return errors
-
-    # All other .md files: type is REQUIRED
-    if "type" not in data:
+        else:
+            errors.append(
+                {"field": "type", "message": "'type' must be a non-empty string"}
+            )
+    elif not isinstance(type_value, str):
         errors.append(
-            {"field": "type", "message": "required field 'type' is missing"}
-        )
-    elif not isinstance(data["type"], str) or not data["type"].strip():
-        errors.append(
-            {
-                "field": "type",
-                "message": "'type' must be a non-empty string",
-            }
+            {"field": "type", "message": "'type' must be a non-empty string"}
         )
 
     # Staleness signal. OKF v0.2 makes `type` the only required field and
@@ -198,12 +242,17 @@ def _validate_frontmatter(
     _validate_optional_field(errors, data, "source_url", str)  # legacy v0.1
     _validate_optional_field(errors, data, "resource", str)
     _validate_optional_field(errors, data, "status", str)
-    _validate_actor_stamp(errors, data, "generated")
-    _validate_verified(errors, data)
-    _validate_sources(errors, data)
-    _validate_date_field(errors, data, "stale_after")
+    _validate_actor_stamp(errors, data, "generated", strict=strict)
+    _validate_verified(errors, data, strict=strict)
+    _validate_sources(errors, data, strict=strict)
+    _validate_date_field(errors, data, "stale_after", strict=strict)
     _validate_tags(errors, data)
     _validate_timestamp(errors, data)
+    if strict:
+        # v0.3 only: a v0.2 vault may hold any value under these extension-shaped keys.
+        if not _blank(data.get("superseded_by")):
+            _validate_optional_field(errors, data, "superseded_by", str)
+        _validate_usage_window(errors, data, "usage_window")
 
     return errors
 
@@ -217,20 +266,31 @@ def _validate_staleness(errors: list[dict[str, str]], data: dict) -> None:
 
 
 def _validate_date_field(
-    errors: list[dict[str, str]], data: dict, field: str
+    errors: list[dict[str, str]], data: dict, field: str, strict: bool = False
 ) -> None:
     """Format-check an optional date-like field when present."""
     if field in data:
-        _validate_date_like(errors, data, field)
+        _validate_date_like(errors, data, field, strict=strict)
+
+
+def _blank(value: object) -> bool:
+    """OKF §11.2: null and an empty string are the same as an absent key."""
+    return value is None or (isinstance(value, str) and not value.strip())
 
 
 def _validate_actor_stamp(
-    errors: list[dict[str, str]], data: dict, field: str
+    errors: list[dict[str, str]],
+    data: dict,
+    field: str,
+    strict: bool = False,
+    require_both: bool = False,
 ) -> None:
-    """Validate an OKF actor stamp: a mapping with optional `by`/`at`.
+    """Validate an OKF actor stamp: a mapping with `by`/`at`.
 
-    Shape is `{ by: <actor>, at: <ISO 8601> }` (OKF §5.2/§7). Both keys are
-    optional; only obviously-wrong types are flagged.
+    Shape is `{ by: <actor>, at: <timestamp> }` (OKF §5.2/§7). Both keys are
+    optional unless `require_both` (a v0.3 `verified` event, §5.2); only
+    obviously-wrong types are flagged otherwise. Unknown keys are extension
+    keys (§4.1) and are never flagged.
     """
     if field not in data:
         return
@@ -244,32 +304,71 @@ def _validate_actor_stamp(
             }
         )
         return
+    if require_both:
+        for key in ("by", "at"):
+            if _blank(val.get(key)):
+                errors.append(
+                    {
+                        "field": f"{field}.{key}",
+                        "message": f"'{field}.{key}' is required (OKF v0.3 §5.2)",
+                    }
+                )
     if "by" in val and not isinstance(val["by"], str):
         errors.append(
             {"field": f"{field}.by", "message": f"'{field}.by' must be a string"}
         )
-    if "at" in val:
-        _validate_date_like(errors, val, "at")
+    if "at" in val and not (require_both and _blank(val["at"])):
+        _validate_date_like(errors, val, "at", strict=strict)
 
 
-def _validate_verified(errors: list[dict[str, str]], data: dict) -> None:
+def _validate_verified(
+    errors: list[dict[str, str]], data: dict, strict: bool = False
+) -> None:
     """Validate `verified`: a single actor stamp or a list of them (OKF §5.3)."""
     if "verified" not in data:
         return
     val = data["verified"]
     if isinstance(val, list):
         for i, entry in enumerate(val):
-            _validate_actor_stamp(errors, {f"verified[{i}]": entry}, f"verified[{i}]")
+            _validate_actor_stamp(
+                errors, {f"verified[{i}]": entry}, f"verified[{i}]",
+                strict=strict, require_both=strict,
+            )
         return
-    _validate_actor_stamp(errors, data, "verified")
+    _validate_actor_stamp(
+        errors, data, "verified", strict=strict, require_both=strict
+    )
 
 
-def _validate_sources(errors: list[dict[str, str]], data: dict) -> None:
+def _validate_usage_window(
+    errors: list[dict[str, str]], data: dict, field: str
+) -> None:
+    """v0.3 `usage_window`: a `{ from, to }` mapping of timestamps (OKF §5)."""
+    if _blank(data.get(field)):
+        return
+    window = data[field]
+    if not isinstance(window, dict):
+        errors.append(
+            {
+                "field": field,
+                "message": f"'{field}' must be a mapping like "
+                f"{{ from, to }}, got {type(window).__name__}",
+            }
+        )
+        return
+    for key in ("from", "to"):
+        if not _blank(window.get(key)):
+            _validate_date_like(errors, window, key, strict=True, label=f"{field}.{key}")
+
+
+def _validate_sources(
+    errors: list[dict[str, str]], data: dict, strict: bool = False
+) -> None:
     """Validate the `sources` field.
 
     OKF v0.2 shape is a list of mappings, each with at least `id` or
-    `resource` (§5.1). Legacy v0.1 scalar or string-list values are accepted
-    unchanged under dual-read.
+    `resource` (§5.1); v0.3 requires `resource` in every mapping. Legacy v0.1
+    scalar or string-list values are accepted unchanged under dual-read.
     """
     if "sources" not in data:
         return
@@ -297,7 +396,22 @@ def _validate_sources(errors: list[dict[str, str]], data: dict) -> None:
                 }
             )
             continue
-        if "id" not in entry and "resource" not in entry:
+        if strict:
+            if _blank(entry.get("resource")):
+                errors.append(
+                    {
+                        "field": f"sources[{i}]",
+                        "message": "each source mapping needs 'resource' "
+                        "(OKF v0.3 §5.1)",
+                    }
+                )
+            if not _blank(entry.get("last_modified")):
+                _validate_date_like(
+                    errors, entry, "last_modified", strict=True,
+                    label=f"sources[{i}].last_modified",
+                )
+            _validate_usage_window(errors, entry, "usage_window")
+        elif "id" not in entry and "resource" not in entry:
             errors.append(
                 {
                     "field": f"sources[{i}]",
@@ -308,12 +422,39 @@ def _validate_sources(errors: list[dict[str, str]], data: dict) -> None:
 
 
 def _validate_date_like(
-    errors: list[dict[str, str]], data: dict, field: str
+    errors: list[dict[str, str]],
+    data: dict,
+    field: str,
+    strict: bool = False,
+    label: str | None = None,
 ) -> None:
-    """Accept an ISO 8601 string or a YAML-parsed date/datetime."""
+    """Accept an ISO 8601 string or a YAML-parsed date/datetime.
+
+    `strict` is the OKF v0.3 §5 timestamp rule: a date-only value, or a
+    date-time with an offset (`Z` or ±hh:mm), as a string or YAML-native value.
+    A naive date-time fails. Otherwise the v0.2 leniency applies (offset
+    optional), which also accepts date-only values.
+    """
     import datetime
 
     val = data[field]
+    if strict:
+        if isinstance(val, datetime.datetime):
+            valid = val.tzinfo is not None and val.utcoffset() is not None
+        elif isinstance(val, datetime.date):
+            valid = True
+        else:
+            valid = isinstance(val, str) and _RFC3339_RE.match(val) is not None
+        if not valid:
+            errors.append(
+                {
+                    "field": label or field,
+                    "message": f"'{label or field}' must be a date "
+                    f"(YYYY-MM-DD) or a date-time with an offset "
+                    f"(Z or ±hh:mm), got: {val!r}",
+                }
+            )
+        return
     if isinstance(val, (datetime.datetime, datetime.date)):
         return
     if not isinstance(val, str) or not _ISO8601_RE.match(val):
@@ -378,6 +519,13 @@ _ISO8601_RE = re.compile(
 )
 
 
+# OKF v0.3 §5: RFC 3339 `full-date`, or `date-time` with a required offset.
+_RFC3339_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}"
+    r"(T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2}))?$"
+)
+
+
 def _validate_timestamp(errors: list[dict[str, str]], data: dict) -> None:
     """Validate the 'timestamp' field if present."""
     if "timestamp" not in data:
@@ -433,25 +581,36 @@ def _detect_frontmatter_no_yaml(content: str) -> list[dict[str, str]]:
     return errors
 
 
-def validate_file(file_path: str) -> dict:
-    """Validate a markdown file against OKF v0.2 rules.
+def _result(errors: list, warnings: list | None = None) -> dict:
+    return {"valid": not errors, "errors": errors, "warnings": warnings or []}
 
-    Returns a dict with 'valid' (bool) and 'errors' (list).
+
+def validate_file(
+    file_path: str, wiki_dir: str | None = None, existing: bool = False
+) -> dict:
+    """Validate a markdown file against OKF rules.
+
+    `wiki_dir` is the bundle root whose index.md declares the bundle version;
+    by default it is the nearest enclosing `wiki/` directory. `existing` is
+    for a page already in the bundle: a page without frontmatter or `type` is
+    not a concept (OKF §3.2) and warns instead of failing. The write path
+    leaves it False so an agent-authored page without them is refused.
+
+    Returns a dict with 'valid' (bool), 'errors' (list) and 'warnings' (list).
     """
     path = Path(file_path)
 
     # Check extension
     if path.suffix.lower() != ".md":
-        return {
-            "valid": False,
-            "errors": [
+        return _result(
+            [
                 {
                     "field": "file",
                     "message": f"not a markdown file (suffix: "
                     f"'{path.suffix}')",
                 }
-            ],
-        }
+            ]
+        )
 
     filename = path.name
 
@@ -459,79 +618,72 @@ def validate_file(file_path: str) -> dict:
     try:
         content = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return {
-            "valid": False,
-            "errors": [
-                {"field": "file", "message": f"file not found: {file_path}"}
-            ],
-        }
+        return _result(
+            [{"field": "file", "message": f"file not found: {file_path}"}]
+        )
     except UnicodeDecodeError as e:
-        return {
-            "valid": False,
-            "errors": [
-                {
-                    "field": "file",
-                    "message": f"cannot read file as UTF-8: {e}",
-                }
-            ],
-        }
+        return _result(
+            [{"field": "file", "message": f"cannot read file as UTF-8: {e}"}]
+        )
 
-    content_stripped = content.lstrip("\ufeff")
+    reserved = in_set(filename, RESERVED_WIKI_FILES)
 
     # Reserved files (index.md, log.md) may or may not need frontmatter
-    if in_set(filename, RESERVED_WIKI_FILES):
-        if not _has_frontmatter_delimiters(content):
-            return {"valid": True, "errors": []}
+    if reserved and not _has_frontmatter_delimiters(content):
+        return _result([])
 
-        # Has frontmatter delimiters — parse and validate
-        if yaml is None:
-            errors = _detect_frontmatter_no_yaml(content)
-            return {"valid": False, "errors": errors}
-
-        data, parse_err = _parse_frontmatter_yaml(content)
-        if parse_err:
-            return {
-                "valid": False,
-                "errors": [{"field": "yaml", "message": parse_err}],
-            }
-
-        errors = _validate_frontmatter(data, filename, path)
-        return {"valid": len(errors) == 0, "errors": errors}
-
-    # All other .md files MUST have frontmatter
-    if not _has_frontmatter_delimiters(content):
-        return {
-            "valid": False,
-            "errors": [
+    # All other .md files MUST have frontmatter (a non-concept warns instead
+    # when the page already exists in the bundle)
+    if not reserved and not _has_frontmatter_delimiters(content):
+        if existing:
+            return _result(
+                [],
+                [
+                    {
+                        "field": "frontmatter",
+                        "message": "not a concept: no YAML frontmatter (OKF §3.2)",
+                    }
+                ],
+            )
+        return _result(
+            [
                 {
                     "field": "frontmatter",
                     "message": "file must have YAML frontmatter delimited by '---'",
                 }
-            ],
-        }
+            ]
+        )
 
     # Parse frontmatter
     if yaml is None:
-        errors = _detect_frontmatter_no_yaml(content)
-        return {"valid": False, "errors": errors}
+        return _result(_detect_frontmatter_no_yaml(content))
 
     data, parse_err = _parse_frontmatter_yaml(content)
     if parse_err:
-        return {
-            "valid": False,
-            "errors": [{"field": "yaml", "message": parse_err}],
-        }
+        return _result([{"field": "yaml", "message": parse_err}])
 
-    errors = _validate_frontmatter(data, filename, path)
-    return {"valid": len(errors) == 0, "errors": errors}
+    warnings: list[dict[str, str]] | None = [] if existing else None
+    errors = _validate_frontmatter(
+        data,
+        filename,
+        path,
+        _bundle_version(path, Path(wiki_dir) if wiki_dir else None),
+        warnings,
+    )
+    return _result(errors, warnings)
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print(f"usage: {sys.argv[0]} <path-to-.md-file>", file=sys.stderr)
-        return 2
+    parser = argparse.ArgumentParser(description="Validate one OKF wiki page")
+    parser.add_argument("file", help="path to the .md file")
+    parser.add_argument("--wiki", help="bundle root (wiki directory) that "
+                        "declares okf_version; default: nearest enclosing wiki/")
+    parser.add_argument("--existing", action="store_true",
+                        help="the page is already in the bundle: a page "
+                        "without frontmatter or type warns instead of failing")
+    args = parser.parse_args()
 
-    file_path = sys.argv[1]
+    file_path = args.file
 
     if not file_path.lower().endswith(".md"):
         result = {
@@ -546,7 +698,7 @@ def main() -> int:
         print(json.dumps(result), file=sys.stderr)
         return 2
 
-    result = validate_file(file_path)
+    result = validate_file(file_path, args.wiki, args.existing)
     print(json.dumps(result), file=sys.stderr)
 
     if result["valid"]:
