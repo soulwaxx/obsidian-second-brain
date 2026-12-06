@@ -533,6 +533,10 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
     recall["ready"] = recall["enabled"] and bool(retrieval["ready"])
     recall["reason"] = (recall["error"] if not recall["valid"] else
                         None if not recall["enabled"] or recall["ready"] else retrieval["reason"])
+    # The reviewed actions for a not-ready retrieval reason (the build), independent of which stage
+    # is first overall, so session start can say what to run.
+    recall["nextActions"] = (_next_actions(retrieval_reason, vault, config_file)
+                             if recall["enabled"] and not recall["ready"] and vault_ok else [])
     checks["autoRecall"] = recall
     checks["pi"] = pi_tool_settings(config if config_error is None else None)
     checks["connect"] = connect_state(config_file)

@@ -167,7 +167,8 @@ The lifecycle validates changed pages and finalizes a writing batch with
 navigation, logging, and optional retrieval refresh. An invalid changed page
 keeps its batch pending for repair; unrelated historical defects are reported
 without preventing normal repairs. Startup and unrelated read-only shutdown
-perform no vault writes. Keep one wiki writer session at a time; Pi supports
+write no pages, navigation, log or lifecycle state; the one startup write is the
+derived BM25 cache (see below). Keep one wiki writer session at a time; Pi supports
 multiple wiki writes in one parallel tool batch. Navigation reads are blocked
 while captured writes are in flight. After an aborted run, Pi recovers missing
 tool callbacks at agent end without requiring a session restart; changed bytes
@@ -251,7 +252,17 @@ config (reviewed `--configure` preserves the value but does not change it):
 
 Recall uses only the existing BM25 index and the existing read-only search. It
 never builds or refreshes the index, never calls Ollama or any network service,
-and writes nothing to the vault, cache or lifecycle state. It injects nothing when
+and writes nothing to the vault, cache or lifecycle state. (The index itself is
+rebuilt at session start when missing or stale, see
+[Local retrieval](#local-retrieval); the prompt hook never does it.)
+
+When recall is enabled and still not ready after that start-time attempt (for
+example `features.retrievalRefresh: false`, a failed build, or pending lifecycle
+work), the session start says so once: Claude adds a line to the SessionStart
+context and Pi notifies the user. It names the reason (`index missing`, `index is
+stale…`, or a pending refresh) and the reviewed `build` command that `doctor`
+reports (`doctor --json` `autoRecall.nextActions`). With recall disabled nothing
+is printed and the prompt hook's fast exit is unchanged. It injects nothing when
 the index is missing, stale or has a pending refresh, when the search exceeds a
 3-second deadline, or when no result reaches the minimum BM25 score (2.0, about
 one query term found on at most 13% of the pages). The hook is bounded at 5
@@ -274,7 +285,7 @@ each page path, a short excerpt and a hash-bound `readRef` (`page`, `expectedHas
 `view`, `start`, `end`) that `wiki_read` or `obsidian-second-brain read` accepts.
 Pi merges it into the same hidden message as the startup locator when both apply.
 `doctor --json` reports `autoRecall` (`enabled`, `maxResults`, `tokenBudget`,
-`valid`, `ready`, `reason`); the human report adds an `Auto recall:` line only when
+`valid`, `ready`, `reason`, and while enabled but not ready `nextActions`); the human report adds an `Auto recall:` line only when
 recall is enabled or invalid. omp runs the Pi extension; its runtime behavior is
 unverified. Whether recall improves outcomes is unmeasured; the paired evaluation
 (#41) carries an "autoRecall on/off" arm for that question.
@@ -406,10 +417,46 @@ before clearing changed-page state. Failure/timeout or refused acknowledgment
 leaves content/navigation/log published but retrieval pending; Claude and Pi
 expose that distinction. A later permitted writer finalization or an explicit
 BM25 `build` retries without duplicating navigation/log publication. Unrelated
-startup/read-only shutdown, search and doctor do not perform repair.
-`features.retrievalRefresh: false` disables automatic builds, not truthful
-pending/stale diagnostics. External Obsidian/manual/shell edits remain outside
-automatic coverage; use an explicit build after reviewing those changes.
+shutdown, search and doctor do not perform repair. `features.retrievalRefresh:
+false` disables every automatic build below, not truthful pending/stale
+diagnostics.
+
+Two more things keep the cache honest when pages change without a lifecycle
+capture (shell commands, Obsidian, Git sync):
+
+- **Session start self-heal.** The `start` hook (Claude `SessionStart`, Pi
+  `session_start`) rebuilds the BM25 index when it is missing, invalid or stale,
+  within a 4-second deadline, locally. It writes only the derived cache under
+  `.vault-meta/retrieval/` (and clears a pending retrieval retry in the lifecycle
+  state when that build succeeds); never pages, navigation or the log. It leaves
+  the cache alone while lifecycle work is pending, and a failure is silent (the
+  index stays stale, which `doctor` reports).
+- **Out-of-band detection at the end of an agent run.** After the usual capture
+  recovery, Claude `Stop`/`SubagentStop` and Pi `agent_end` compare the wiki's
+  source hashes with the ones recorded in the BM25 index (a full hash pass; about
+  22 ms for 335 pages). Pages that differ were changed, added or removed outside
+  `write`/`edit`. They are validated, then finalized like any batch: generated
+  navigation, `wiki/log.md`, and the BM25 refresh. The index is the baseline, so
+  log entries are attributed from it: a page not in the index is a *Creation*, a
+  page whose hash differs is an *Update*, an indexed page that is gone is a
+  *Deletion*. They carry the date of detection, not of the edit, and cover
+  everything since the last index build (including edits made in Obsidian).
+  Changed pages are also scanned for secrets; a finding cannot be refused after
+  the fact, so it is reported to the user and fed back to the model (Pi: a hidden
+  message at `agent_before_settle`; Claude: `additionalContext`, or only a
+  `systemMessage` on a re-entrant Stop), never with the matched value. An invalid
+  page blocks the batch (nothing is finalized) and is reported until repaired. The
+  user is notified with counts. Detection is skipped, without error, when
+  `features.retrievalRefresh` is `false` (no baseline), when the index is missing,
+  or while another writer's work or a retrieval retry is pending.
+  Python/node/other-program writes are covered only by this detection.
+- **Bash warning.** A Pi `bash` call or Claude `Bash` call (a `PreToolUse` hook)
+  whose command names the selected `wiki/` (absolute path, or a relative `wiki/`
+  from inside the vault) and contains a write (`>`, `>>`, `sed -i`, `tee`, `mv`,
+  `cp`, `rm`, …) gets a warning pointing to `write`/`edit`, where the guard and
+  the secret check apply. It never blocks and never changes a permission decision
+  (Claude gets `additionalContext` only). It is a heuristic and can warn about a
+  quoted `>`.
 Missing/corrupt cache falls back to generated
 navigation. Exact topic-title matches are boosted; ISO-date queries stay lexical
 and prioritize matching dated notes, then relevant dated sections. Additional

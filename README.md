@@ -223,10 +223,16 @@ navigation, logging, and one optional BM25 refresh per validated changed batch.
 A failed refresh leaves a durable retrieval-only retry; content/navigation/log
 publication and search freshness are reported separately. A permitted writer
 finalization or explicit BM25 build can settle it without duplicating the log.
-With `features.retrievalRefresh: false`, no automatic build occurs. Outside-lifecycle
-Obsidian/manual/shell edits are diagnosed as stale, not automatically maintained.
+With `features.retrievalRefresh: false`, no automatic build occurs. Pages changed
+outside `write`/`edit` (shell commands, Obsidian, Git sync) are detected at the end of
+each agent run by comparing source hashes with the BM25 index, then finalized
+(navigation, log, index) and secret-scanned; a bash command that writes under
+`wiki/` gets a non-blocking warning pointing to `write`/`edit`. Session start also
+rebuilds a missing or stale BM25 index (derived cache only) and, with
+`features.autoRecall` on but not ready, says why once. See
+[docs/setup.md](docs/setup.md#local-retrieval).
 Failed changed pages are retained for repair; an unrelated historical defect is not a vault-wide veto.
-Unrelated startup/read-only shutdown does not regenerate the vault. Obsidian
+Unrelated startup/read-only shutdown does not regenerate navigation, the log or pages. Obsidian
 Git handles version control independently, including for legacy configs with
 `autoCommit: true`.
 

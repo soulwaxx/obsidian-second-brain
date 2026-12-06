@@ -25,7 +25,8 @@ fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
 fs.mkdirSync(caller, { recursive: true });
 fs.mkdirSync(path.join(vault, "wiki"), { recursive: true });
 fs.writeFileSync(path.join(vault, "wiki", "coffee.md"), "# Coffee\n\nEspresso notes.\n");
-fs.writeFileSync(config, JSON.stringify({ vaultPath: vault }));
+// The SessionStart hook rebuilds a missing index unless retrievalRefresh is off; keep this fixture read-only.
+fs.writeFileSync(config, JSON.stringify({ vaultPath: vault, features: { retrievalRefresh: false } }));
 
 const scenarios = [
   { skill: "wiki-health", command: "doctor --json", type: "health" },

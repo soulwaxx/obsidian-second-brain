@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import copy
 from datetime import datetime, timezone
 import fcntl
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -481,6 +484,158 @@ def refresh_retrieval(vault: Path, script: str, token: str) -> bool:
     return True
 
 
+def index_baseline(vault: Path, indexer) -> dict[str, str] | None:
+    """Source hashes recorded by the current-scheme BM25 index, or None without a usable baseline."""
+    try:
+        data = indexer.load_index(indexer.safe_output(vault, indexer.DEFAULT_INDEX))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    hashes = data.get("sourceHashes")
+    return hashes if data.get("projectionScheme") == indexer.projection.SCHEME and isinstance(hashes, dict) else None
+
+
+def load_indexer():
+    from module_loading import load_source
+    return load_source("lifecycle_bm25", str(Path(__file__).with_name("bm25-index.py")))
+
+
+def heal_retrieval(vault: Path, script: str, timeout: float) -> str:
+    """Session-start self-heal: rebuild a missing or stale BM25 index within a deadline.
+
+    Writes only the derived cache under .vault-meta/retrieval/ (a build also
+    clears a pending retrieval retry in the lifecycle state). Never touches
+    pages, navigation or the log; unfinalized lifecycle work is left alone.
+    """
+    try:
+        indexer = load_indexer()
+        retry = retrieval_status(vault)
+        if retry.get("error"):
+            return "failed"
+        if not retry.get("pending") and index_baseline(vault, indexer) == indexer.source_manifest(vault):
+            return "current"
+        _, state_path, _ = layout(vault, False)
+        if state_path.exists() and load_state(state_path, vault)["pending"]:
+            return "pending"
+        result = subprocess.run([sys.executable, str(Path(script).resolve(strict=True)), "build", "--vault", str(vault)],
+                                text=True, capture_output=True, timeout=timeout)
+        return "rebuilt" if result.returncode == 0 else "failed"
+    except (OSError, ValueError, subprocess.SubprocessError, LifecycleError):
+        return "failed"
+
+
+OUT_OF_BAND = {"manual": {"out-of-band": "settled"}}
+MAX_LISTED = 10
+
+
+def out_of_band_blocked(state: dict) -> bool:
+    """Another writer's pending work or a retrieval retry owns finalization."""
+    return bool(state.get("retrieval")) or any(entry.get("captures") != OUT_OF_BAND for entry in state["pending"].values())
+
+
+def detect_out_of_band(args: argparse.Namespace) -> dict:
+    """Finalize wiki pages changed outside the write/edit tools (shell, Obsidian, Git sync).
+
+    The BM25 index's recorded source hashes are the baseline: the lifecycle
+    has no earlier snapshot of such pages, and the index records exactly what
+    navigation was last built from. Pages absent from it are Creations, pages
+    whose hash differs are Updates, and indexed pages that vanished are
+    Deletions, so log entries use the normal finalization path with truthful
+    before/after hashes. Changed pages are secret-scanned (reported, never
+    refused: the bytes already exist). Without a usable baseline, with pending
+    lifecycle work, or with an invalid page nothing is finalized.
+    """
+    vault = Path(args.vault).resolve(strict=True)
+    indexer = load_indexer()
+    baseline = index_baseline(vault, indexer)
+    if baseline is None:
+        return {"status": "no-baseline"}
+    try:
+        current = indexer.source_manifest(vault)
+    except (OSError, ValueError) as exc:
+        return {"status": "failed", "error": f"cannot read wiki sources: {exc}"}
+    created = sorted(set(current) - set(baseline))
+    removed = sorted(set(baseline) - set(current))
+    updated = sorted(rel for rel in current.keys() & baseline.keys() if current[rel] != baseline[rel])
+    if not (created or removed or updated):
+        return {"status": "clean"}
+    _, state_path, _ = layout(vault, False)
+    if state_path.exists() and out_of_band_blocked(load_state(state_path, vault)):
+        return {"status": "busy"}
+    middleware = Path(args.middleware).resolve(strict=True)
+    from module_loading import load_source
+    secrets = load_source("lifecycle_secret_scan", str(middleware / "secret_scan.py"))
+    found: dict[str, list[str]] = {}
+    invalid: dict[str, str] = {}
+    try:
+        for rel in created + updated:
+            page = vault / rel
+            text = page.read_text(encoding="utf-8", errors="replace")
+            if not secrets.has_opt_out(text):
+                lines = [f"line {finding.line} ({finding.kind})" for finding in secrets.scan_text(text)]
+                if lines:
+                    found[rel] = list(dict.fromkeys(lines))[:MAX_LISTED]
+            issue = validate(page, middleware / "validate.py")
+            if issue:
+                invalid[rel] = " ".join(issue.split())[:300]
+    except OSError as exc:
+        return {"status": "failed", "error": f"cannot scan changed pages: {exc}"}
+    result: dict = {"created": created, "updated": updated, "removed": removed,
+                    "secrets": found, "invalid": invalid}
+    if invalid:
+        return {**result, "status": "invalid"}
+    life, state_path, lock_path = layout(vault, True)
+    with locked(lock_path):
+        state = load_state(state_path, vault)
+        if out_of_band_blocked(state):
+            # Its own finalization owns that work; the next agent end re-checks.
+            return {"status": "busy"}
+        for rel in created + updated + removed:
+            key = str(vault / rel)
+            state["pending"].setdefault(key, {
+                "existed": rel in baseline, "before": baseline.get(rel), "changed": True,
+                "after": current.get(rel), "path": key, "captures": copy.deepcopy(OUT_OF_BAND),
+            })
+        atomic_json(state_path, state)
+    status = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(status):
+            finalize(argparse.Namespace(vault=str(vault), middleware=str(middleware),
+                                        retrieval_script=args.retrieval_script, owner=None,
+                                        recover_owner=None, recover_children=False))
+    except (LifecycleError, OSError, subprocess.SubprocessError) as exc:
+        return {**result, "status": "failed", "error": str(exc)}
+    return {**result, "status": "synced", "retrievalPending": status.getvalue().strip() == "synced-retrieval-pending"}
+
+
+def out_of_band_report(result: dict) -> dict:
+    """Add the user-visible summary and, when the agent must act, the model-visible notice."""
+    changed = [result.get(key, []) for key in ("updated", "created", "removed")]
+    if result["status"] not in {"synced", "invalid", "failed"} or not any(changed):
+        return result
+    counts = f"{len(changed[0])} updated, {len(changed[1])} created, {len(changed[2])} removed"
+    listed = [rel for rel in result["created"] + result["updated"] + result["removed"]][:MAX_LISTED]
+    more = ", ..." if sum(map(len, changed)) > MAX_LISTED else ""
+    base = f"Obsidian wiki: pages changed outside the write/edit tools ({counts}: {', '.join(listed)}{more})"
+    notice = []
+    if result["status"] == "synced":
+        summary = (f"{base}; navigation and log were updated and the BM25 index "
+                   + ("refresh is pending a retry." if result.get("retrievalPending") else "was refreshed."))
+    elif result["status"] == "invalid":
+        summary = f"{base}; not finalized because a page is invalid."
+        notice.append("These out-of-band wiki pages fail validation, so nothing was finalized and the next agent end retries: "
+                      + "; ".join(f"{rel}: {issue}" for rel, issue in result["invalid"].items())
+                      + ". Repair them with the edit tool.")
+    else:
+        summary = f"{base}; finalization failed and the changes were retained: {result['error']}"
+        notice.append(f"Finalization of out-of-band wiki changes failed and was retained for retry: {result['error']}")
+    if result["secrets"]:
+        listing = "; ".join(f"{rel}: {', '.join(lines)}" for rel, lines in result["secrets"].items())
+        summary += f" Likely secret(s) found in {', '.join(result['secrets'])}."
+        notice.append(f"The secret scan found likely secrets (values not shown) in wiki pages written outside write/edit, so they could not be refused: {listing}. "
+                      "Tell the user, remove the values with the edit tool, and use write/edit for wiki changes so the secret check applies.")
+    return {**result, "summary": summary, "modelNotice": " ".join(notice) or None}
+
+
 def finalize(args: argparse.Namespace) -> None:
     vault = Path(args.vault).resolve(strict=True)
     life, state_path, lock_path = layout(vault, False)
@@ -752,6 +907,14 @@ def main() -> int:
     p.add_argument("--recover-owner", help="explicitly recover this ended writer session's missing tool results")
     p.add_argument("--recover-children", action="store_true",
                    help="with --recover-owner, also recover captures owned by OWNER:<child> subagents")
+    p = sub.add_parser("detect", help="finalize wiki pages changed outside the write/edit tools; prints one JSON result")
+    p.add_argument("--vault", required=True)
+    p.add_argument("--middleware", required=True)
+    p.add_argument("--retrieval-script", required=True)
+    p = sub.add_parser("heal", help="rebuild a missing or stale BM25 index within a deadline")
+    p.add_argument("--vault", required=True)
+    p.add_argument("--retrieval-script", required=True)
+    p.add_argument("--timeout", type=float, default=4.0)
     for name in ("diagnose", "pending"):
         p = sub.add_parser(name)
         p.add_argument("--vault", required=True)
@@ -761,6 +924,8 @@ def main() -> int:
         elif args.command == "record": record(args)
         elif args.command == "finalize": finalize(args)
         elif args.command == "pending": print(pending_status(Path(args.vault)))
+        elif args.command == "detect": print(json.dumps(out_of_band_report(detect_out_of_band(args)), ensure_ascii=False, sort_keys=True))
+        elif args.command == "heal": print(heal_retrieval(Path(args.vault).resolve(strict=True), args.retrieval_script, args.timeout))
         else:
             for message in exclusion_diagnostic(Path(args.vault)):
                 print(message, file=sys.stderr)

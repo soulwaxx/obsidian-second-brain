@@ -4,8 +4,8 @@ set -uo pipefail
 
 cmd="${1:-}"
 shift || true
-# Prompt-time recall must never block a prompt: swallow every failure status.
-[ "$cmd" != recall ] || trap 'exit 0' EXIT
+# Prompt-time recall and the Bash write warning must never block: swallow every failure status.
+case "$cmd" in recall | bash-warning) trap 'exit 0' EXIT ;; esac
 
 # Disabled recall runs on every prompt: exit before any Python or other setup.
 # Only a literal true can pass, as in scripts/config_contract.py, which stays
@@ -14,6 +14,15 @@ if [ "$cmd" = recall ]; then
   early=${OBSIDIAN_AGENT_CONFIG:-$HOME/.config/obsidian-second-brain/properties.json}
   case $early in '~' | '~/'*) early=$HOME${early#'~'} ;; esac
   jq -e '.features.autoRecall.enabled == true' "$early" >/dev/null 2>&1 || exit 0
+fi
+
+# Most Bash commands never name wiki/: leave before any Python or config work.
+# Only the command text is read here; the case-insensitive match mirrors the guard.
+if [ "$cmd" = bash-warning ]; then
+  command -v jq >/dev/null 2>&1 || exit 0
+  bash_input=$(cat)
+  bash_command=$(printf '%s' "$bash_input" | jq -r '.tool_input.command // empty' 2>/dev/null) || exit 0
+  case $bash_command in *[Ww][Ii][Kk][Ii]/*) ;; *) exit 0 ;; esac
 fi
 
 canonical_dir() {
@@ -135,6 +144,36 @@ stop_hook_response() {
   fi
 }
 
+# Session-start self-heal of the derived BM25 cache (features.retrievalRefresh,
+# default on). Bounded, local, and silent: a failure only leaves the index stale.
+heal_retrieval() {
+  [ -z "$config_error" ] || return 0
+  feature_enabled retrievalRefresh || return 0
+  python3 "$script_root/scripts/wiki_lifecycle.py" heal --vault "$vault" \
+    --retrieval-script "$script_root/scripts/bm25-index.py" --timeout 4 >/dev/null 2>&1 || true
+}
+
+# With features.autoRecall on and recall not ready, say why and print the reviewed
+# next action that `doctor` reports. Reads only; prints nothing when ready or off.
+recall_not_ready_notice() {
+  [ -z "$config_error" ] || return 0
+  [ "$(printf '%s' "$auto_recall" | jq -r '.enabled // false')" = true ] || return 0
+  python3 "$script_root/scripts/obsidian-second-brain.py" doctor --vault "$vault" --config "$properties" --json 2>/dev/null | jq -r '
+    select(.autoRecall.enabled == true and .autoRecall.ready == false) |
+    .autoRecall.nextActions[0] as $next |
+    "Obsidian auto recall is enabled but not ready (\(.autoRecall.reason)); prompts get no wiki recall until it is."
+    + (if $next == null then "" else " Next: \($next.summary)" + (if $next.argv == null then "" else " " + ((($next.env // {}) | to_entries | map("\(.key)=\(.value | @sh) ") | join("")) + ($next.argv | @sh)) end) end)' 2>/dev/null || true
+}
+
+# Detect wiki pages changed outside the write/edit tools since the BM25 index was
+# built, finalize them, and print one JSON result (empty when nothing to report).
+out_of_band_result() {
+  [ -z "$config_error" ] || return 0
+  feature_enabled retrievalRefresh || return 0
+  python3 "$script_root/scripts/wiki_lifecycle.py" detect --vault "$vault" --middleware "$(middleware_dir)" \
+    --retrieval-script "$script_root/scripts/bm25-index.py" 2>/dev/null | jq -c 'select(.summary != null)' 2>/dev/null || true
+}
+
 case "$cmd" in
 guard)
   guard_path "${1:-}"
@@ -192,6 +231,8 @@ PY
   ;;
 
 start)
+  no_recall_notice=0
+  [ "${1:-}" != --no-recall-notice ] || no_recall_notice=1
   if [ -n "$config_error" ]; then
     printf 'Obsidian integration configuration needs repair: %s\n' "$config_error"
     printf 'Stop wiki writes. Propose the exact minimal change to the selected integration config, preserve unrelated fields, and obtain explicit approval for those changes. Edit only that config; revalidate it in this session before resuming. Do not reset settings or enable autoCommit.\n'
@@ -199,6 +240,27 @@ start)
   printf 'Configured Obsidian wiki: %s/wiki (OKF v0.2; writes are guarded and validated; sync is Obsidian Git-owned).\n' "$vault"
   printf 'Selected Obsidian integration config: %s (OBSIDIAN_AGENT_CONFIG selects this file; OBSIDIAN_VAULT_PATH overrides vaultPath).\n' "$properties"
   python3 "$script_root/scripts/wiki_lifecycle.py" diagnose --vault "$vault"
+  heal_retrieval
+  if [ "$no_recall_notice" = 0 ]; then recall_not_ready_notice; fi
+  ;;
+
+recall-notice)
+  heal_retrieval
+  recall_not_ready_notice
+  ;;
+
+detect)
+  out_of_band_result
+  ;;
+
+bash-warning)
+  cwd=$(printf '%s' "$bash_input" | jq -r '.cwd // empty')
+  [ -n "$cwd" ] || cwd=$invocation_cwd
+  context=$(printf '%s' "$bash_command" | python3 "$script_root/scripts/bash_wiki_warning.py" \
+    --vault "$vault" --vault-alias "${OBSIDIAN_VAULT_PATH:-}" --cwd "$cwd") || exit 0
+  [ -n "$context" ] || exit 0
+  # additionalContext only: no permissionDecision, so the user's permission flow is untouched.
+  jq -n --arg context "$context" '{hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:$context}}'
   ;;
 
 recall)
@@ -424,7 +486,16 @@ stop)
     [ "$recover_children" = 1 ] && finalize_args+=(--recover-children)
   fi
   if hook_output=$(python3 "$script_root/scripts/wiki_lifecycle.py" finalize "${finalize_args[@]}" 2>&1); then
-    if [ "$hook_invocation" = 1 ] && [ "$hook_output" = synced-retrieval-pending ]; then
+    out_of_band=
+    [ "$hook_invocation" != 1 ] || out_of_band=$(out_of_band_result)
+    if [ -n "$out_of_band" ]; then
+      # Changed pages were found at the end of this run. A secret finding or a
+      # failure is fed back to the model, except on a re-entrant Stop (no loop).
+      printf '%s' "$out_of_band" | jq -c --arg event "$(printf '%s' "$input" | jq -r '.hook_event_name // "Stop"')" --argjson active "$stop_hook_active" '
+        if .modelNotice == null then {systemMessage: .summary}
+        elif $active then {systemMessage: (.summary + " " + .modelNotice)}
+        else {systemMessage: .summary, hookSpecificOutput: {hookEventName: $event, additionalContext: .modelNotice}} end'
+    elif [ "$hook_invocation" = 1 ] && [ "$hook_output" = synced-retrieval-pending ]; then
       jq -n '{systemMessage:"Wiki content/navigation/log were published, but BM25 refresh is pending. A durable retrieval-only retry is retained; do not claim search freshness."}'
     else
       printf '%s\n' "$hook_output"
@@ -439,7 +510,7 @@ stop)
   ;;
 
 *)
-  echo "usage: obsidian-session.sh {start|recall|postwrite|finalize|stop} [touched-page ...]" >&2
+  echo "usage: obsidian-session.sh {start|recall|recall-notice|detect|bash-warning|postwrite|finalize|stop} [touched-page ...]" >&2
   exit 2
   ;;
 esac

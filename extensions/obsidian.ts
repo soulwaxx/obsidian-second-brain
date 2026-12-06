@@ -413,6 +413,12 @@ export default async function (pi: ExtensionAPI) {
 	const diagnosticContinuations = new Set<string>();
 	const ownerVaultKey = (owner: string, vault: string) => JSON.stringify([owner, vault]);
 	let lastConfigDiagnostic: string | null = null;
+	const notifiedRecallNotReady = new Set<string>();
+	// Out-of-band detection: what was last reported per vault (so an unchanged finding is not repeated)
+	// and the model-visible notice waiting for agent_before_settle.
+	const outOfBandReported = new Map<string, string>();
+	const outOfBandNotices = new Map<string, string>();
+	const bashWarnings = new Map<string, string>();
 
 	pi.on("session_start", async (_event, ctx) => {
 		await refreshConfig();
@@ -420,11 +426,21 @@ export default async function (pi: ExtensionAPI) {
 		if (settings?.error) ctx.ui.notify(`obsidian configuration: ${settings.error}`, "warning");
 		if (!knownVault) return;
 		rememberVault(sessionIdentity(ctx), knownVault);
-		if (locatorVault === knownVault) return;
-		const result = await runHook("start", ctx.cwd, [], knownVault);
-		locatorVault = knownVault;
-		toc = result.output.trim();
-		if (result.error) ctx.ui.notify(`obsidian start hook failed: ${result.error}`, "warning");
+		if (locatorVault !== knownVault) {
+			// The start hook also rebuilds a missing or stale BM25 index (retrievalRefresh); its
+			// not-ready recall notice is delivered below as a user notification instead.
+			const result = await runHook("start", ctx.cwd, ["--no-recall-notice"], knownVault);
+			locatorVault = knownVault;
+			toc = result.output.trim();
+			if (result.error) ctx.ui.notify(`obsidian start hook failed: ${result.error}`, "warning");
+		}
+		// Once per session, and only with recall enabled: a disabled recall adds no work here.
+		const owner = sessionIdentity(ctx);
+		if (autoRecallEnabled && !configError && owner && !notifiedRecallNotReady.has(owner)) {
+			notifiedRecallNotReady.add(owner);
+			const notice = await runHook("recall-notice", ctx.cwd, [], knownVault);
+			if (notice.output && !notice.error) ctx.ui.notify(notice.output, "warning");
+		}
 	});
 
 	pi.on("before_agent_start", async (event, ctx) => {
@@ -481,9 +497,23 @@ export default async function (pi: ExtensionAPI) {
 		injectedLocators.delete(owner);
 	});
 
+	// Non-blocking: a shell command that writes under the selected wiki/ bypasses the guard, the secret
+	// check and lifecycle capture. Warn the user now and the model with the tool result; never block.
+	async function warnBashWikiWrite(toolCallId: string, command: unknown, ctx: { cwd: string; ui: { notify(message: string, type: "warning"): void } }, vault: string) {
+		if (typeof command !== "string" || !/wiki\//i.test(command)) return;
+		const result = await runHook("bash-warning", ctx.cwd, [], vault, JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: ctx.cwd }));
+		try {
+			const context = (JSON.parse(result.output) as { hookSpecificOutput?: { additionalContext?: unknown } }).hookSpecificOutput?.additionalContext;
+			if (typeof context !== "string" || !context) return;
+			bashWarnings.set(toolCallId, context);
+			ctx.ui.notify(context, "warning");
+		} catch { /* no warning */ }
+	}
+
 	pi.on("tool_call", async (event, ctx) => {
 		const owner = sessionIdentity(ctx);
 		await refreshConfig();
+		if (event.toolName === "bash" && knownVault) await warnBashWikiWrite(event.toolCallId, event.input.command, ctx, knownVault);
 		const isWrite = event.toolName === "write" || event.toolName === "edit";
 		const isRead = event.toolName === "read";
 		let inputPath = event.input.path;
@@ -587,6 +617,11 @@ export default async function (pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_result", async (event, ctx) => {
+		const bashWarning = bashWarnings.get(event.toolCallId);
+		if (bashWarning !== undefined) {
+			bashWarnings.delete(event.toolCallId);
+			return { content: [...(event.content ?? []), { type: "text", text: `\n\n${bashWarning}` }] };
+		}
 		const currentOwner = sessionIdentity(ctx);
 		const captured = [...pendingWikiWrites.entries()].filter(([, entry]) => entry.toolId === event.toolCallId);
 		const pendingId = captured.length === 1 ? captured[0][0] : pendingKey(currentOwner, event.toolCallId);
@@ -686,16 +721,20 @@ export default async function (pi: ExtensionAPI) {
 		if (!vault) return;
 		const key = ownerVaultKey(owner, vault);
 		const diagnostic = pendingModelDiagnostics.get(key);
-		if (!diagnostic) return;
-		const shouldContinue = !diagnosticContinuations.has(key);
-		diagnosticContinuations.add(key);
+		const outOfBand = outOfBandNotices.get(key);
+		outOfBandNotices.delete(key);
+		if (!diagnostic && !outOfBand) return;
+		const shouldContinue = Boolean(outOfBand) || (diagnostic !== undefined && !diagnosticContinuations.has(key));
+		if (diagnostic) diagnosticContinuations.add(key);
 		return {
-			entries: [...event.entries, {
-				type: "custom_message",
-				customType: "obsidian-finalization-diagnostic",
-				content: `Action required before considering wiki work complete: ${diagnostic}. Inspect/repair the retained page when needed, or explain the unresolved retrieval degradation. Report content publication and retrieval freshness separately.`,
-				display: false,
-			}],
+			entries: [...event.entries,
+				...(outOfBand ? [{ type: "custom_message", customType: "obsidian-out-of-band", content: `Action required: ${outOfBand}`, display: false }] : []),
+				...(diagnostic ? [{
+					type: "custom_message",
+					customType: "obsidian-finalization-diagnostic",
+					content: `Action required before considering wiki work complete: ${diagnostic}. Inspect/repair the retained page when needed, or explain the unresolved retrieval degradation. Report content publication and retrieval freshness separately.`,
+					display: false,
+				}] : [])],
 			...(shouldContinue ? { continue: true } : {}),
 		};
 	});
@@ -731,6 +770,21 @@ export default async function (pi: ExtensionAPI) {
 				touchedByVault.delete(vault);
 			}
 		}
+		// Pages changed without a capture (shell writes, Obsidian, Git sync): finalize them once per agent run.
+		await refreshConfig();
+		if (configError || !knownVault) return;
+		const detected = await runHook("detect", ctx.cwd, [], knownVault);
+		let report: { summary?: string; modelNotice?: string | null } = {};
+		try { report = detected.output ? JSON.parse(detected.output) : {}; } catch { /* unreadable result: nothing to report */ }
+		if (!report.summary) {
+			outOfBandReported.delete(knownVault);
+			return;
+		}
+		const signature = `${report.summary}\n${report.modelNotice ?? ""}`;
+		if (outOfBandReported.get(knownVault) === signature) return;
+		outOfBandReported.set(knownVault, signature);
+		ctx.ui.notify(report.summary, report.modelNotice ? "warning" : "info");
+		if (report.modelNotice) outOfBandNotices.set(ownerVaultKey(owner, knownVault), report.modelNotice);
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {

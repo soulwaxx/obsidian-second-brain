@@ -107,9 +107,11 @@ class CliTests(unittest.TestCase):
         self.assertIn(f"Configured Obsidian wiki: {selected['vault']}/wiki", hook.stdout)
         self.assertIn(f"Selected Obsidian integration config: {self.config}", hook.stdout)
         self.assertNotIn(str(wrong_vault), hook.stdout)
-        self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+        # Startup may only build the derived BM25 cache of the selected vault (retrievalRefresh self-heal).
+        cache = self.vault / ".vault-meta/retrieval"
+        self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file() and cache not in p.parents})
+        self.assertEqual([p.name for p in (self.vault / ".vault-meta").iterdir()], ["retrieval"])
         self.assertFalse((wrong_vault / ".vault-meta").exists())
-        self.assertFalse((self.vault / ".vault-meta").exists())
 
     def test_locator_and_doctor_agree_on_relative_tilde_and_symlink_config_paths(self):
         home = Path(self.env["HOME"])
@@ -136,7 +138,8 @@ class CliTests(unittest.TestCase):
                 )
                 self.assertEqual(hook.returncode, 0, hook.stderr)
                 self.assertIn(f"Selected Obsidian integration config: {selected} (", hook.stdout)
-        self.assertFalse((self.vault / ".vault-meta").exists())
+        # Only the derived BM25 cache may appear (startup self-heal); no lifecycle state.
+        self.assertEqual([p.name for p in (self.vault / ".vault-meta").iterdir()], ["retrieval"])
 
     def test_source_record_prints_a_valid_record_for_a_file_or_hash_and_is_read_only(self):
         source = self.root / "evidence.txt"
