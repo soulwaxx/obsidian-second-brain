@@ -1012,68 +1012,152 @@ ${line}`, `${label}: only the hint line is added, after the unchanged toc`);
   oobConfig(null);
   oobBuild();
 
-  // A page written outside write/edit (simulating bash) is finalized at agent end.
+  // M3: with the retrieval scope not Git-ignored, start writes nothing under .vault-meta/retrieval (the existing
+  // diagnostic reports the missing rule). Edits made between sessions are then not logged at the next agent end either.
+  const unignoredVault = path.join(tmp, "unignored-pi-vault");
+  fs.mkdirSync(path.join(unignoredVault, "wiki"), { recursive: true });
+  execFileSync("git", ["-C", unignoredVault, "init", "-q"]);
+  fs.writeFileSync(path.join(unignoredVault, "wiki/plain.md"), oobNote("Plain"));
+  execFileSync("python3", [path.join(path.resolve(middleware), "sync.py"), unignoredVault], { stdio: "ignore" });
+  process.env.OBSIDIAN_VAULT_PATH = unignoredVault;
+  fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, JSON.stringify({ vaultPath: unignoredVault }));
+  fs.writeFileSync(path.join(unignoredVault, "wiki/between.md"), oobNote("Between", "made while no session was running"));
+  const unignoredNotes = [];
+  const unignoredId = `unignored-session`;
+  const unignoredCtx = { ...ctx, cwd: unignoredVault, sessionManager: { getSessionId: () => unignoredId }, ui: { notify: (message, type) => unignoredNotes.push({ message, type }) } };
+  const unignoredHandlers = new Map();
+  await featureExtension(register(unignoredHandlers));
+  await unignoredHandlers.get("session_start")({}, unignoredCtx);
+  assert.equal(fs.existsSync(path.join(unignoredVault, ".vault-meta")), false, "start writes nothing while the retrieval scope is visible to Git");
+  assert.equal(execFileSync("git", ["-C", unignoredVault, "status", "--porcelain"], { encoding: "utf8" }).includes(".vault-meta"), false);
+  await unignoredHandlers.get("tool_call")({ toolCallId: "unignored-bash", toolName: "bash", input: { command: "true" } }, unignoredCtx);
+  fs.writeFileSync(path.join(unignoredVault, "wiki/in-run.md"), oobNote("In Run", "shell"));
+  await unignoredHandlers.get("agent_end")({}, unignoredCtx);
+  assert.equal(unignoredNotes.length, 1);
+  assert.match(unignoredNotes[0].message, /0 updated, 1 created, 0 removed: wiki\/in-run\.md/);
+  assert.doesNotMatch(unignoredNotes[0].message, /between\.md/);
+  process.env.OBSIDIAN_VAULT_PATH = oobVault;
+  oobConfig(null);
+
+  // Run-scoped detection. A run without a bash command has no snapshot, so a change made behind its back is not attributed.
   const agentNotes = [];
   const { handlers: agent, sessionCtx: agentCtx } = await oobStart(agentNotes);
+  const agentOwner = `pi:${agentCtx.sessionManager.getSessionId()}`;
+  const snapshotOf = (owner) => path.join(oobVault, ".vault-meta/lifecycle", `oob-${owner.replace(/[^A-Za-z0-9._-]/g, "_")}.json`);
   await agent.get("agent_end")({}, agentCtx);
   assert.deepEqual(agentNotes, [], "no change, no report");
+  fs.writeFileSync(path.join(oobVault, "wiki/topic/between.md"), oobNote("Between", "made in the Obsidian app"));
+  await agent.get("agent_end")({}, agentCtx);
+  assert.deepEqual(agentNotes, [], "without a bash command in the run nothing is attributed");
+  assert.equal(fs.existsSync(path.join(oobVault, "wiki/log.md")), false);
+  // The first bash call takes the snapshot; later calls do not retake it; no wiki command spawns the warning hook.
+  assert.equal(fs.existsSync(snapshotOf(agentOwner)), false);
+  const bashEvent = (id, command) => ({ toolCallId: id, toolName: "bash", input: { command } });
+  assert.equal(await agent.get("tool_call")(bashEvent("run-bash-1", "ls -la"), agentCtx), undefined);
+  const snapshotPages = () => JSON.parse(fs.readFileSync(snapshotOf(agentOwner), "utf8")).pages;
+  assert.ok("wiki/topic/between.md" in snapshotPages(), "the snapshot holds every page as the run began");
   fs.writeFileSync(path.join(oobVault, "wiki/topic/shell page.md"), oobNote("Shell Page", "written by cat"));
   fs.appendFileSync(path.join(oobVault, "wiki/topic/known.md"), "\nappended by sed\n");
   fs.rmSync(path.join(oobVault, "wiki/topic/stable.md"));
+  assert.equal(await agent.get("tool_call")(bashEvent("run-bash-2", "echo again"), agentCtx), undefined);
+  assert.equal("wiki/topic/shell page.md" in snapshotPages(), false, "the snapshot is not retaken");
   await agent.get("agent_end")({}, agentCtx);
   assert.equal(agentNotes.length, 1);
   assert.match(agentNotes[0].message, /1 updated, 1 created, 1 removed/);
+  assert.doesNotMatch(agentNotes[0].message, /between/);
   assert.equal(agentNotes[0].type, "info");
+  assert.equal(fs.existsSync(snapshotOf(agentOwner)), false, "the snapshot is consumed at the run end");
   assert.match(fs.readFileSync(path.join(oobVault, "wiki/topic/index.md"), "utf8"), /\[Shell Page\]\(\.\/shell%20page\.md\)/);
   assert.doesNotMatch(fs.readFileSync(path.join(oobVault, "wiki/topic/index.md"), "utf8"), /stable\.md/);
   const oobLog = fs.readFileSync(path.join(oobVault, "wiki/log.md"), "utf8");
   assert.match(oobLog, /\*\*Creation\*\*.*\(\.\/topic\/shell%20page\.md\)/);
   assert.match(oobLog, /\*\*Update\*\*.*\(\.\/topic\/known\.md\)/);
   assert.match(oobLog, /\*\*Deletion\*\*.*stable/);
-  assert.deepEqual(oobIndexed().sort(), ["wiki/topic/known.md", "wiki/topic/shell page.md"], "the BM25 index is fresh again");
+  assert.doesNotMatch(oobLog, /between/);
+  assert.deepEqual(oobIndexed().sort(), ["wiki/topic/between.md", "wiki/topic/known.md", "wiki/topic/shell page.md"], "the BM25 index is fresh again");
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(oobVault, ".vault-meta/lifecycle/state.json"), "utf8")).pending, {});
   assert.equal(await agent.get("agent_before_settle")({ entries: [] }, agentCtx), undefined, "a clean finalization asks nothing of the model");
   const oobLogBefore = fs.readFileSync(path.join(oobVault, "wiki/log.md"), "utf8");
   await agent.get("agent_end")({}, agentCtx);
-  assert.equal(agentNotes.length, 1, "an unchanged vault is not reported again");
+  assert.equal(agentNotes.length, 1, "no new snapshot, nothing to report");
   assert.equal(fs.readFileSync(path.join(oobVault, "wiki/log.md"), "utf8"), oobLogBefore);
 
-  // A secret in such a page cannot be refused; it is reported to the user and the model, without the value.
+  // H1: a write-tool change and a python-written page with a secret in the same run: both are logged, the
+  // secret is reported (to the user and, once, to the model) without its value, and the next agent end is clean.
   const oobSecret = "gh" + "p_aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jK5";
-  fs.writeFileSync(path.join(oobVault, "wiki/topic/leaky.md"), oobNote("Leaky", `key ${oobSecret}`));
-  await agent.get("agent_end")({}, agentCtx);
-  assert.equal(agentNotes.length, 2);
-  assert.equal(agentNotes[1].type, "warning");
-  assert.match(agentNotes[1].message, /Likely secret.*topic\/leaky\.md/);
-  assert.ok(!agentNotes[1].message.includes(oobSecret));
-  const secretSettle = await agent.get("agent_before_settle")({ entries: [] }, agentCtx);
-  assert.equal(secretSettle.continue, true);
-  assert.match(secretSettle.entries.at(-1).content, /could not be refused: wiki\/topic\/leaky\.md: line 7 \(GitHub token\)/);
-  assert.ok(!JSON.stringify(secretSettle).includes(oobSecret));
-  assert.equal(await agent.get("agent_before_settle")({ entries: [] }, agentCtx), undefined, "the notice is delivered once");
-  await agent.get("agent_end")({}, agentCtx);
-  assert.equal(agentNotes.length, 2, "the finalized page is not re-reported");
-  // An invalid page blocks finalization and is reported once per distinct finding (no continuation loop).
+  const piWrite = async (handlers, sessionCtx, id, file, content) => {
+    const event = { toolCallId: id, toolName: "write", input: { path: file, content } };
+    assert.equal(await handlers.get("tool_call")(event, sessionCtx), undefined);
+    fs.writeFileSync(file, content);
+    await handlers.get("tool_result")({ ...event, content: [], isError: false }, sessionCtx);
+  };
+  for (const withTurnEnd of [true, false]) {
+    const h1Notes = [];
+    const { handlers: h1, sessionCtx: h1Ctx } = await oobStart(h1Notes);
+    const suffix = withTurnEnd ? "turn" : "run";
+    await h1.get("tool_call")(bashEvent(`h1-bash-${suffix}`, "python3 generate.py"), h1Ctx);
+    await piWrite(h1, h1Ctx, `h1-write-${suffix}`, path.join(oobVault, `wiki/topic/a-${suffix}.md`), oobNote(`A ${suffix}`, "created with the write tool"));
+    execFileSync("python3", ["-c", "import sys; open(sys.argv[1], 'w').write(sys.argv[2])", path.join(oobVault, `wiki/topic/b-${suffix}.md`),
+      `---\ntype: note\ntitle: B ${suffix}\n---\n# B ${suffix}\n\nkey ${oobSecret}\n`]);
+    if (withTurnEnd) await h1.get("turn_end")({}, h1Ctx);
+    await h1.get("agent_end")({}, h1Ctx);
+    assert.equal(h1Notes.length, 1, suffix);
+    assert.equal(h1Notes[0].type, "warning");
+    assert.match(h1Notes[0].message, new RegExp(`1 created.*b-${suffix}\\.md.*Likely secret`), suffix);
+    assert.ok(!h1Notes[0].message.includes(oobSecret));
+    const h1Log = fs.readFileSync(path.join(oobVault, "wiki/log.md"), "utf8");
+    assert.match(h1Log, new RegExp(`\\*\\*Creation\\*\\*.*\\(\\./topic/a-${suffix}\\.md\\)`), `captured page logged: ${suffix}`);
+    assert.match(h1Log, new RegExp(`\\*\\*Creation\\*\\*.*\\(\\./topic/b-${suffix}\\.md\\)`), `shell page logged: ${suffix}`);
+    assert.ok(oobIndexed().includes(`wiki/topic/b-${suffix}.md`));
+    const h1Settle = await h1.get("agent_before_settle")({ entries: [] }, h1Ctx);
+    assert.equal(h1Settle.continue, true);
+    assert.match(h1Settle.entries.at(-1).content, new RegExp(`could not be refused: wiki/topic/b-${suffix}\\.md: line 7 \\(GitHub token\\)`));
+    assert.ok(!JSON.stringify(h1Settle).includes(oobSecret));
+    assert.equal(await h1.get("agent_before_settle")({ entries: [] }, h1Ctx), undefined, "the notice is delivered once");
+    await h1.get("agent_end")({}, h1Ctx);
+    assert.equal(h1Notes.length, 1, "the next agent end is clean");
+  }
+  // M4: an invalid page is reported to the user only; valid pages in the run are finalized; nothing continues the model.
+  const invalidNotes = [];
+  const { handlers: invalid, sessionCtx: invalidCtx } = await oobStart(invalidNotes);
+  await invalid.get("tool_call")(bashEvent("invalid-bash", "true"), invalidCtx);
   fs.writeFileSync(path.join(oobVault, "wiki/topic/invalid-shell.md"), "# no frontmatter\n");
-  await agent.get("agent_end")({}, agentCtx);
-  assert.equal(agentNotes.length, 3);
-  assert.match((await agent.get("agent_before_settle")({ entries: [] }, agentCtx)).entries.at(-1).content, /invalid-shell\.md/);
-  await agent.get("agent_end")({}, agentCtx);
-  assert.equal(agentNotes.length, 3, "the same unresolved finding is not repeated");
-  assert.equal(await agent.get("agent_before_settle")({ entries: [] }, agentCtx), undefined);
-  fs.writeFileSync(path.join(oobVault, "wiki/topic/invalid-shell.md"), oobNote("Invalid Shell"));
-  await agent.get("agent_end")({}, agentCtx);
-  assert.equal(agentNotes.length, 4);
-  assert.match(agentNotes[3].message, /1 created/);
-  // With retrievalRefresh off there is no baseline, so nothing is detected or finalized.
-  oobConfig({ retrievalRefresh: false });
-  const offLog = fs.readFileSync(path.join(oobVault, "wiki/log.md"), "utf8");
-  fs.writeFileSync(path.join(oobVault, "wiki/topic/quiet.md"), oobNote("Quiet"));
-  await agent.get("agent_end")({}, agentCtx);
-  assert.equal(agentNotes.length, 4);
-  assert.equal(fs.readFileSync(path.join(oobVault, "wiki/log.md"), "utf8"), offLog);
-  fs.rmSync(path.join(oobVault, "wiki/topic/quiet.md"));
+  fs.writeFileSync(path.join(oobVault, "wiki/topic/valid-shell.md"), oobNote("Valid Shell"));
+  await invalid.get("agent_end")({}, invalidCtx);
+  assert.equal(invalidNotes.length, 1);
+  assert.equal(invalidNotes[0].type, "info");
+  assert.match(invalidNotes[0].message, /1 created.*valid-shell\.md.*fail validation.*invalid-shell\.md/);
+  assert.equal(await invalid.get("agent_before_settle")({ entries: [] }, invalidCtx), undefined, "an invalid page never continues the model");
+  assert.match(fs.readFileSync(path.join(oobVault, "wiki/topic/index.md"), "utf8"), /valid-shell\.md/);
+  assert.doesNotMatch(fs.readFileSync(path.join(oobVault, "wiki/log.md"), "utf8"), /invalid-shell/, "the invalid page is not logged");
+  await invalid.get("agent_end")({}, invalidCtx);
+  assert.equal(invalidNotes.length, 1, "not retried");
+  // H2: an edit between sessions is rebuilt into BM25 at start and is not logged; the in-run shell write is.
+  fs.writeFileSync(path.join(oobVault, "wiki/topic/between-two.md"), oobNote("Between Two", "made while no session was running"));
+  const h2Notes = [];
+  const { handlers: h2, sessionCtx: h2Ctx } = await oobStart(h2Notes);
+  assert.ok(oobIndexed().includes("wiki/topic/between-two.md"), "start rebuilt the index");
+  await h2.get("tool_call")(bashEvent("h2-bash", "true"), h2Ctx);
+  fs.writeFileSync(path.join(oobVault, "wiki/topic/in-run.md"), oobNote("In Run", "shell"));
+  await h2.get("agent_end")({}, h2Ctx);
+  assert.equal(h2Notes.length, 1);
+  assert.match(h2Notes[0].message, /0 updated, 1 created, 0 removed: wiki\/topic\/in-run\.md/);
+  assert.doesNotMatch(fs.readFileSync(path.join(oobVault, "wiki/log.md"), "utf8"), /between-two/);
+  // Stale snapshot: a run that never reached agent_end leaves one; the session starting again discards it.
+  const staleRunNotes = [];
+  const staleRunCtx = oobContext(staleRunNotes);
+  const { handlers: staleRun } = await oobStart(staleRunNotes, staleRunCtx);
+  await staleRun.get("tool_call")(bashEvent("stale-bash", "true"), staleRunCtx);
+  const staleOwner = `pi:${staleRunCtx.sessionManager.getSessionId()}`;
+  assert.equal(fs.existsSync(snapshotOf(staleOwner)), true);
+  fs.writeFileSync(path.join(oobVault, "wiki/topic/stale-page.md"), oobNote("Stale Page"));
+  const { handlers: staleRestart } = await oobStart(staleRunNotes, staleRunCtx);
+  assert.equal(fs.existsSync(snapshotOf(staleOwner)), false, "the restarted session dropped the snapshot");
+  await staleRestart.get("agent_end")({}, staleRunCtx);
+  assert.deepEqual(staleRunNotes, []);
+  assert.doesNotMatch(fs.readFileSync(path.join(oobVault, "wiki/log.md"), "utf8"), /stale-page/);
   oobConfig(null);
+  oobBuild();
 
   // Recall enabled but not ready: one notice per session with the reason and the reviewed build action.
   const staleNotes = [];
@@ -1110,20 +1194,22 @@ ${line}`, `${label}: only the hint line is added, after the unchanged toc`);
     return await oob.get("tool_result")({ ...event, content: [{ type: "text", text: "ok" }], isError: false }, bashCtx);
   };
   for (const [i, command] of [`echo hi > ${oobVault}/wiki/topic/x.md`, `sed -i s/a/b/ ${oobVault}/wiki/topic/known.md`, "cat notes >> wiki/topic/known.md",
-    `mv /tmp/a ${oobVault}/wiki/topic/`, `rm ${oobVault}/wiki/topic/known.md`].entries()) {
+    `mv /tmp/a ${oobVault}/wiki/topic/`, `rm ${oobVault}/wiki/topic/known.md`, `rm -rf ${oobVault}/wiki`, `cd ${oobVault}/wiki && sed -i s/a/b/ topic/known.md`,
+    `cat notes | tee ${oobVault}/wiki/topic/known.md`].entries()) {
     const before = bashNotes.length;
     const result = await bashCall(`bash-warn-${i}`, command);
     assert.equal(bashNotes.length, before + 1, `user warned: ${command}`);
     assert.match(result.content.at(-1).text, /write or edit tool.*not blocked/s, `model warned: ${command}`);
     assert.equal(result.content[0].text, "ok");
   }
-  for (const [i, command] of [`grep -rn alpha ${oobVault}/wiki/`, "cat wiki/topic/known.md", "ls wiki 2>&1", "echo hi > /tmp/not-the-wiki.txt", "ls -la"].entries()) {
+  for (const [i, command] of [`grep -rn alpha ${oobVault}/wiki/`, `grep -r foo ${oobVault}/wiki`, "cat wiki/topic/known.md", "ls wiki 2>&1", "echo hi > /tmp/not-the-wiki.txt", "ls -la",
+    `cp ${oobVault}/wiki/topic/a.md /tmp/`, `cat ${oobVault}/wiki/topic/a.md > /tmp/out`, `jq '.x > 1' ${oobVault}/wiki/x.json`].entries()) {
     const before = bashNotes.length;
     assert.equal(await bashCall(`bash-quiet-${i}`, command), undefined, `no warning: ${command}`);
     assert.equal(bashNotes.length, before);
   }
   assert.equal(await oob.get("tool_call")({ toolCallId: "bash-outside", toolName: "bash", input: { command: "echo hi > wiki/topic/x.md" } }, { ...bashCtx, cwd: tmp }), undefined);
-  assert.equal(bashNotes.length, 5, "a relative wiki/ path outside the vault does not warn");
+  assert.equal(bashNotes.length, 8, "a relative wiki/ path outside the vault does not warn");
 
   // Only destinations that may be under wiki/ spawn the secret-check hook. The decision uses filesystem
   // identity of the wiki directory, so aliases (case, Unicode normalization, symlinks) and files that do

@@ -387,6 +387,8 @@ export default async function (pi: ExtensionAPI) {
 	let toc = "";
 	let locatorVault: string | null = null;
 	const injectedLocators = new Map<string, string>();
+	// The run's page-hash snapshot (scripts/wiki_lifecycle.py snapshot_name; the hook uses the same rule).
+	const snapshotPath = (vault: string, owner: string) => path.join(vault, ".vault-meta", "lifecycle", `oob-${owner.replace(/[^A-Za-z0-9._-]/g, "_")}.json`);
 	function reportRetrievalPending(ctx: { ui: { notify(message: string, type: "warning"): void } }, key: string) {
 		const message = "Wiki content/navigation/log were published, but BM25 refresh remains pending. A durable retrieval-only retry is retained; do not claim search freshness. Manual semantic builds remain separate.";
 		pendingModelDiagnostics.set(key, message);
@@ -414,9 +416,7 @@ export default async function (pi: ExtensionAPI) {
 	const ownerVaultKey = (owner: string, vault: string) => JSON.stringify([owner, vault]);
 	let lastConfigDiagnostic: string | null = null;
 	const notifiedRecallNotReady = new Set<string>();
-	// Out-of-band detection: what was last reported per vault (so an unchanged finding is not repeated)
-	// and the model-visible notice waiting for agent_before_settle.
-	const outOfBandReported = new Map<string, string>();
+	// Out-of-band detection (run-scoped): the model-visible secret notice waiting for agent_before_settle.
 	const outOfBandNotices = new Map<string, string>();
 	const bashWarnings = new Map<string, string>();
 
@@ -426,6 +426,9 @@ export default async function (pi: ExtensionAPI) {
 		if (settings?.error) ctx.ui.notify(`obsidian configuration: ${settings.error}`, "warning");
 		if (!knownVault) return;
 		rememberVault(sessionIdentity(ctx), knownVault);
+		// A run that never ended (crash) left its snapshot behind; this session must not report that run's changes.
+		const startOwner = sessionIdentity(ctx);
+		if (startOwner && !configError && fs.existsSync(snapshotPath(knownVault, startOwner))) await runHook("snapshot-discard", ctx.cwd, ["--owner", startOwner], knownVault);
 		if (locatorVault !== knownVault) {
 			// The start hook also rebuilds a missing or stale BM25 index (retrievalRefresh); its
 			// not-ready recall notice is delivered below as a user notification instead.
@@ -500,8 +503,8 @@ export default async function (pi: ExtensionAPI) {
 	// Non-blocking: a shell command that writes under the selected wiki/ bypasses the guard, the secret
 	// check and lifecycle capture. Warn the user now and the model with the tool result; never block.
 	async function warnBashWikiWrite(toolCallId: string, command: unknown, ctx: { cwd: string; ui: { notify(message: string, type: "warning"): void } }, vault: string) {
-		if (typeof command !== "string" || !/wiki\//i.test(command)) return;
-		const result = await runHook("bash-warning", ctx.cwd, [], vault, JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: ctx.cwd }));
+		if (typeof command !== "string" || !/wiki/i.test(command)) return;
+		const result = await runHook("bash-pre", ctx.cwd, [], vault, JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: ctx.cwd }));
 		try {
 			const context = (JSON.parse(result.output) as { hookSpecificOutput?: { additionalContext?: unknown } }).hookSpecificOutput?.additionalContext;
 			if (typeof context !== "string" || !context) return;
@@ -513,7 +516,12 @@ export default async function (pi: ExtensionAPI) {
 	pi.on("tool_call", async (event, ctx) => {
 		const owner = sessionIdentity(ctx);
 		await refreshConfig();
-		if (event.toolName === "bash" && knownVault) await warnBashWikiWrite(event.toolCallId, event.input.command, ctx, knownVault);
+		if (event.toolName === "bash" && knownVault) {
+			// First shell command of this run: remember every page's hash so run-end detection can tell which
+			// pages a shell command changed. Later commands only test for the file.
+			if (owner && !configError && !fs.existsSync(snapshotPath(knownVault, owner))) await runHook("snapshot", ctx.cwd, ["--owner", owner], knownVault);
+			await warnBashWikiWrite(event.toolCallId, event.input.command, ctx, knownVault);
+		}
 		const isWrite = event.toolName === "write" || event.toolName === "edit";
 		const isRead = event.toolName === "read";
 		let inputPath = event.input.path;
@@ -770,21 +778,31 @@ export default async function (pi: ExtensionAPI) {
 				touchedByVault.delete(vault);
 			}
 		}
-		// Pages changed without a capture (shell writes, Obsidian, Git sync): finalize them once per agent run.
+		// Pages a shell command changed during this run (a snapshot exists only if the run used bash): one locked
+		// finalize publishes them with any captured pages, then the snapshot is gone. Edits made between
+		// sessions (Obsidian, Git sync) are never logged here.
 		await refreshConfig();
-		if (configError || !knownVault) return;
-		const detected = await runHook("detect", ctx.cwd, [], knownVault);
-		let report: { summary?: string; modelNotice?: string | null } = {};
-		try { report = detected.output ? JSON.parse(detected.output) : {}; } catch { /* unreadable result: nothing to report */ }
-		if (!report.summary) {
-			outOfBandReported.delete(knownVault);
+		if (configError || !knownVault || !fs.existsSync(snapshotPath(knownVault, owner))) return;
+		const detected = await runHook("detect", ctx.cwd, ["--owner", owner], knownVault);
+		const key = ownerVaultKey(owner, knownVault);
+		let report: { status?: string; summary?: string | null; modelNotice?: string | null } = {};
+		try { report = detected.error ? {} : JSON.parse(detected.output); } catch { /* unreadable result: reported below */ }
+		if (detected.error || (report.status !== "synced" && report.status !== "clean" && report.status !== "synced-retrieval-pending")) {
+			const reason = detected.error ?? `Unexpected detection result: ${detected.output}`;
+			pendingSyncFailures.set(knownVault, reason);
+			pendingModelDiagnostics.set(key, `Agent-end detection of shell-written wiki changes failed; changes were retained: ${reason}`);
+			ctx.ui.notify(`obsidian agent-end detection failed; changes retained: ${reason}`, "warning");
 			return;
 		}
-		const signature = `${report.summary}\n${report.modelNotice ?? ""}`;
-		if (outOfBandReported.get(knownVault) === signature) return;
-		outOfBandReported.set(knownVault, signature);
-		ctx.ui.notify(report.summary, report.modelNotice ? "warning" : "info");
-		if (report.modelNotice) outOfBandNotices.set(ownerVaultKey(owner, knownVault), report.modelNotice);
+		pendingSyncFailures.delete(knownVault);
+		pendingModelDiagnostics.delete(key);
+		diagnosticContinuations.delete(key);
+		touchedByVault.delete(knownVault);
+		if (report.summary) {
+			ctx.ui.notify(report.summary, report.modelNotice ? "warning" : "info");
+			if (report.status === "synced-retrieval-pending") pendingModelDiagnostics.set(key, "Wiki content/navigation/log were published, but BM25 refresh remains pending. A durable retrieval-only retry is retained; do not claim search freshness.");
+		} else if (report.status === "synced-retrieval-pending") reportRetrievalPending(ctx, key);
+		if (report.modelNotice) outOfBandNotices.set(key, report.modelNotice);
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {

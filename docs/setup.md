@@ -166,9 +166,12 @@ unknown formats; do not paste secrets into prompts or notes.
 The lifecycle validates changed pages and finalizes a writing batch with
 navigation, logging, and optional retrieval refresh. An invalid changed page
 keeps its batch pending for repair; unrelated historical defects are reported
-without preventing normal repairs. Startup and unrelated read-only shutdown
-write no pages, navigation, log or lifecycle state; the one startup write is the
-derived BM25 cache (see below). Keep one wiki writer session at a time; Pi supports
+without preventing normal repairs. Startup writes no pages, navigation, log or
+lifecycle state: its only write is the derived BM25 cache under
+`.vault-meta/retrieval/`, and only when Git ignores that directory (see below).
+Unrelated read-only shutdown writes nothing. At the end of an agent run that used
+`bash`, the lifecycle finalize also publishes the pages those shell commands
+changed (see below). Keep one wiki writer session at a time; Pi supports
 multiple wiki writes in one parallel tool batch. Navigation reads are blocked
 while captured writes are in flight. After an aborted run, Pi recovers missing
 tool callbacks at agent end without requiring a session restart; changed bytes
@@ -421,42 +424,67 @@ shutdown, search and doctor do not perform repair. `features.retrievalRefresh:
 false` disables every automatic build below, not truthful pending/stale
 diagnostics.
 
-Two more things keep the cache honest when pages change without a lifecycle
-capture (shell commands, Obsidian, Git sync):
+Three more things keep the cache and navigation honest when pages change without a
+lifecycle capture (shell commands, Obsidian, Git sync):
 
 - **Session start self-heal.** The `start` hook (Claude `SessionStart`, Pi
   `session_start`) rebuilds the BM25 index when it is missing, invalid or stale,
   within a 4-second deadline, locally. It writes only the derived cache under
   `.vault-meta/retrieval/` (and clears a pending retrieval retry in the lifecycle
-  state when that build succeeds); never pages, navigation or the log. It leaves
-  the cache alone while lifecycle work is pending, and a failure is silent (the
-  index stays stale, which `doctor` reports).
-- **Out-of-band detection at the end of an agent run.** After the usual capture
-  recovery, Claude `Stop`/`SubagentStop` and Pi `agent_end` compare the wiki's
-  source hashes with the ones recorded in the BM25 index (a full hash pass; about
-  22 ms for 335 pages). Pages that differ were changed, added or removed outside
-  `write`/`edit`. They are validated, then finalized like any batch: generated
-  navigation, `wiki/log.md`, and the BM25 refresh. The index is the baseline, so
-  log entries are attributed from it: a page not in the index is a *Creation*, a
-  page whose hash differs is an *Update*, an indexed page that is gone is a
-  *Deletion*. They carry the date of detection, not of the edit, and cover
-  everything since the last index build (including edits made in Obsidian).
-  Changed pages are also scanned for secrets; a finding cannot be refused after
-  the fact, so it is reported to the user and fed back to the model (Pi: a hidden
+  state when that build succeeds); never pages, navigation or the log. It writes
+  nothing while the setup diagnostic reports that `.vault-meta/retrieval/` is not
+  Git-ignored (or contains tracked state), because the rebuilt cache would show up
+  as a change for Obsidian Git; fix the ignore rule and the next start heals. It
+  leaves the cache alone while lifecycle work is pending, and a failure is silent
+  (the index stays stale, which `doctor` reports).
+- **Run-scoped detection of shell writes.** Before the first `bash` command of an
+  agent run (Claude `PreToolUse` `Bash`, Pi `tool_call` for `bash`) the lifecycle
+  takes a snapshot of every eligible wiki page's hash and stores it under
+  `.vault-meta/lifecycle/oob-<owner>.json` (under the lifecycle lock, written
+  atomically; later commands of the run only test that the file exists). At the end
+  of the run (Claude `Stop`, Pi `agent_end`) the locked finalize merges the pages
+  that differ from the snapshot and were not captured by `write`/`edit` with the
+  captured batch, before the BM25 rebuild, and deletes the snapshot. They are
+  validated and finalized like any batch: generated navigation, `wiki/log.md`
+  (Creation for a page not in the snapshot, Update when its hash differs, Deletion
+  when it is gone, dated at detection) and the BM25 refresh. A page that `write`/`edit`
+  finalized earlier in the run (per turn, or by a navigation read) is not reported
+  again. A run that never used `bash` has no snapshot and attributes nothing.
+  **Edits made between sessions (Obsidian, Git sync) are not logged**: they only get
+  the start-time BM25 self-heal above, and generated navigation catches up at the
+  next finalize. This keeps a page synced from another machine from being logged
+  twice. Accepted trade-off: an Obsidian edit made *during* a run that used `bash`
+  is attributed to that run. Python/node/other-program writes are covered only by
+  this detection.
+  Changed pages are scanned for secrets; a finding cannot be refused after the
+  fact, so it is reported to the user and fed back to the model (Pi: a hidden
   message at `agent_before_settle`; Claude: `additionalContext`, or only a
   `systemMessage` on a re-entrant Stop), never with the matched value. An invalid
-  page blocks the batch (nothing is finalized) and is reported until repaired. The
-  user is notified with counts. Detection is skipped, without error, when
-  `features.retrievalRefresh` is `false` (no baseline), when the index is missing,
-  or while another writer's work or a retrieval retry is pending.
-  Python/node/other-program writes are covered only by this detection.
-- **Bash warning.** A Pi `bash` call or Claude `Bash` call (a `PreToolUse` hook)
-  whose command names the selected `wiki/` (absolute path, or a relative `wiki/`
-  from inside the vault) and contains a write (`>`, `>>`, `sed -i`, `tee`, `mv`,
-  `cp`, `rm`, …) gets a warning pointing to `write`/`edit`, where the guard and
-  the secret check apply. It never blocks and never changes a permission decision
-  (Claude gets `additionalContext` only). It is a heuristic and can warn about a
-  quoted `>`.
+  page is reported to the user only (`systemMessage`, never `additionalContext`),
+  is not finalized and is not retried; valid pages of the run are still finalized,
+  and repairing the page with `write`/`edit` finalizes it normally. Another
+  writer's pending work defers detection: the snapshot is kept for the session's
+  next run end.
+  *Run boundaries.* Claude's `Stop` ends a run. `SubagentStop` does not: it only
+  recovers that subagent's captures, and a subagent's `bash` shares its parent
+  session's snapshot, so everything is attributed at the parent's `Stop`. A crash
+  before the run end leaves a stale snapshot; it is discarded when that session
+  starts again (Claude `SessionStart` `startup`/`resume`/`clear`, not the mid-run
+  `compact`; Pi `session_start`), is never used once it is 24 hours old, and a
+  snapshot older than that is removed whenever another is taken. The snapshot
+  lives in `.vault-meta/lifecycle/`, which the setup diagnostic expects to be
+  Git-ignored, like the lifecycle state.
+- **Bash warning.** A Pi `bash` call or Claude `Bash` call (a `PreToolUse` hook,
+  which is also where the snapshot above is taken) whose command writes *to* the
+  selected `wiki/` gets a warning pointing to `write`/`edit`, where the guard and
+  the secret check apply. The write target decides: a redirect target, the
+  arguments of `tee`/`rm`/`touch`, `sed -i` files, a `cp`/`install`/`ln`
+  destination, every `mv` operand, `find -delete` paths, `dd of=`, following `cd`
+  and simple `NAME=value` assignments and `bash -c` strings. Reading commands
+  (`cp wiki/a.md /tmp/`, `cat wiki/a.md > /tmp/out`, `grep -r x wiki`, a `>` inside
+  a quoted `jq` filter) do not warn. It never blocks and never changes a permission
+  decision (Claude gets `additionalContext` only). It is a heuristic: variables the
+  command does not define, `xargs`, and python/node writes are not recognised.
 Missing/corrupt cache falls back to generated
 navigation. Exact topic-title matches are boosted; ISO-date queries stay lexical
 and prioritize matching dated notes, then relevant dated sections. Additional

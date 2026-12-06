@@ -4,8 +4,15 @@ set -uo pipefail
 
 cmd="${1:-}"
 shift || true
-# Prompt-time recall and the Bash write warning must never block: swallow every failure status.
-case "$cmd" in recall | bash-warning) trap 'exit 0' EXIT ;; esac
+# Prompt-time recall and the Bash pre-hook must never block: swallow every failure status.
+case "$cmd" in recall | bash-pre) trap 'exit 0' EXIT ;; esac
+
+# File name of a run's page-hash snapshot in .vault-meta/lifecycle/; scripts/wiki_lifecycle.py
+# (snapshot_name) and extensions/obsidian.ts use the same rule.
+snapshot_file() {
+  local LC_ALL=C owner=$1
+  printf 'oob-%s.json' "${owner//[^A-Za-z0-9._-]/_}"
+}
 
 # Disabled recall runs on every prompt: exit before any Python or other setup.
 # Only a literal true can pass, as in scripts/config_contract.py, which stays
@@ -16,13 +23,31 @@ if [ "$cmd" = recall ]; then
   jq -e '.features.autoRecall.enabled == true' "$early" >/dev/null 2>&1 || exit 0
 fi
 
-# Most Bash commands never name wiki/: leave before any Python or config work.
-# Only the command text is read here; the case-insensitive match mirrors the guard.
-if [ "$cmd" = bash-warning ]; then
+# Claude PreToolUse Bash: take the run's page-hash snapshot before its first shell command and
+# warn about shell writes under wiki/. Most commands need neither, so leave before any Python or
+# config work: the snapshot exists (one file test, vault read straight from the config) and the
+# command never names wiki. Only the command text and session id are read here.
+want_warning=0
+want_snapshot=0
+bash_snapshot_owner=
+if [ "$cmd" = bash-pre ]; then
   command -v jq >/dev/null 2>&1 || exit 0
   bash_input=$(cat)
   bash_command=$(printf '%s' "$bash_input" | jq -r '.tool_input.command // empty' 2>/dev/null) || exit 0
-  case $bash_command in *[Ww][Ii][Kk][Ii]/*) ;; *) exit 0 ;; esac
+  bash_session=$(printf '%s' "$bash_input" | jq -r '.session_id // empty' 2>/dev/null) || exit 0
+  case $bash_command in *[Ww][Ii][Kk][Ii]*) want_warning=1 ;; esac
+  if [ -n "$bash_session" ]; then
+    bash_snapshot_owner="claude:$bash_session"
+    guess=${OBSIDIAN_VAULT_PATH:-}
+    if [ -z "$guess" ]; then
+      early=${OBSIDIAN_AGENT_CONFIG:-$HOME/.config/obsidian-second-brain/properties.json}
+      case $early in '~' | '~/'*) early=$HOME${early#'~'} ;; esac
+      guess=$(jq -r 'if (.vaultPath | type) == "string" then .vaultPath else empty end' "$early" 2>/dev/null)
+    fi
+    case $guess in '~' | '~/'*) guess=$HOME${guess#'~'} ;; esac
+    [ -n "$guess" ] && [ -e "$guess/.vault-meta/lifecycle/$(snapshot_file "$bash_snapshot_owner")" ] || want_snapshot=1
+  fi
+  [ "$want_warning" = 1 ] || [ "$want_snapshot" = 1 ] || exit 0
 fi
 
 canonical_dir() {
@@ -165,13 +190,11 @@ recall_not_ready_notice() {
     + (if $next == null then "" else " Next: \($next.summary)" + (if $next.argv == null then "" else " " + ((($next.env // {}) | to_entries | map("\(.key)=\(.value | @sh) ") | join("")) + ($next.argv | @sh)) end) end)' 2>/dev/null || true
 }
 
-# Detect wiki pages changed outside the write/edit tools since the BM25 index was
-# built, finalize them, and print one JSON result (empty when nothing to report).
-out_of_band_result() {
-  [ -z "$config_error" ] || return 0
-  feature_enabled retrievalRefresh || return 0
-  python3 "$script_root/scripts/wiki_lifecycle.py" detect --vault "$vault" --middleware "$(middleware_dir)" \
-    --retrieval-script "$script_root/scripts/bm25-index.py" 2>/dev/null | jq -c 'select(.summary != null)' 2>/dev/null || true
+# Drop the snapshot of a run that never ended (a crash before Stop/agent_end), so a session that
+# starts again cannot report that run's changes. Only a file test unless one exists.
+discard_stale_snapshot() {
+  [ -e "$vault/.vault-meta/lifecycle/$(snapshot_file "$1")" ] || return 0
+  python3 "$script_root/scripts/wiki_lifecycle.py" snapshot-discard --vault "$vault" --owner "$1" >/dev/null 2>&1 || true
 }
 
 case "$cmd" in
@@ -232,7 +255,17 @@ PY
 
 start)
   no_recall_notice=0
-  [ "${1:-}" != --no-recall-notice ] || no_recall_notice=1
+  hook_input=0
+  for arg in "$@"; do
+    case "$arg" in --no-recall-notice) no_recall_notice=1 ;; --hook-input) hook_input=1 ;; esac
+  done
+  if [ "$hook_input" = 1 ] && command -v jq >/dev/null 2>&1; then
+    # Claude SessionStart: startup/resume/clear begin a session's runs afresh; compact happens mid-run.
+    start_input=$(cat)
+    start_session=$(printf '%s' "$start_input" | jq -r '.session_id // empty' 2>/dev/null)
+    start_source=$(printf '%s' "$start_input" | jq -r '.source // empty' 2>/dev/null)
+    if [ -n "$start_session" ] && [ "$start_source" != compact ]; then discard_stale_snapshot "claude:$start_session"; fi
+  fi
   if [ -n "$config_error" ]; then
     printf 'Obsidian integration configuration needs repair: %s\n' "$config_error"
     printf 'Stop wiki writes. Propose the exact minimal change to the selected integration config, preserve unrelated fields, and obtain explicit approval for those changes. Edit only that config; revalidate it in this session before resuming. Do not reset settings or enable autoCommit.\n'
@@ -249,18 +282,36 @@ recall-notice)
   recall_not_ready_notice
   ;;
 
-detect)
-  out_of_band_result
-  ;;
-
-bash-warning)
+bash-pre)
+  if [ "$want_snapshot" = 1 ] && [ -z "$config_error" ]; then
+    python3 "$script_root/scripts/wiki_lifecycle.py" snapshot --vault "$vault" --owner "$bash_snapshot_owner" >/dev/null 2>&1 || true
+  fi
+  [ "$want_warning" = 1 ] || exit 0
   cwd=$(printf '%s' "$bash_input" | jq -r '.cwd // empty')
   [ -n "$cwd" ] || cwd=$invocation_cwd
-  context=$(printf '%s' "$bash_command" | python3 "$script_root/scripts/bash_wiki_warning.py" \
-    --vault "$vault" --vault-alias "${OBSIDIAN_VAULT_PATH:-}" --cwd "$cwd") || exit 0
+  context=$(printf '%s' "$bash_command" | python3 "$script_root/scripts/bash_wiki_warning.py" --vault "$vault" --cwd "$cwd") || exit 0
   [ -n "$context" ] || exit 0
   # additionalContext only: no permissionDecision, so the user's permission flow is untouched.
   jq -n --arg context "$context" '{hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:$context}}'
+  ;;
+
+snapshot | snapshot-discard | detect)
+  # Pi run lifecycle: snapshot before the run's first bash call, discard a stale one at session
+  # start, detect at agent_end. The owner is the Pi session identity.
+  owner=
+  [ "${1:-}" != --owner ] || owner=${2:-}
+  [ -n "$owner" ] || { echo "usage: obsidian-session.sh $cmd --owner OWNER" >&2; exit 2; }
+  [ -z "$config_error" ] || exit 0
+  case "$cmd" in
+  snapshot) python3 "$script_root/scripts/wiki_lifecycle.py" snapshot --vault "$vault" --owner "$owner" ;;
+  snapshot-discard) discard_stale_snapshot "$owner" ;;
+  detect)
+    mw=$(middleware_dir)
+    detect_args=(detect --vault "$vault" --middleware "$mw" --owner "$owner")
+    feature_enabled retrievalRefresh && detect_args+=(--retrieval-script "$script_root/scripts/bm25-index.py")
+    python3 "$script_root/scripts/wiki_lifecycle.py" "${detect_args[@]}"
+    ;;
+  esac
   ;;
 
 recall)
@@ -485,16 +536,41 @@ stop)
     finalize_args+=(--recover-owner "$owner")
     [ "$recover_children" = 1 ] && finalize_args+=(--recover-children)
   fi
-  if hook_output=$(python3 "$script_root/scripts/wiki_lifecycle.py" finalize "${finalize_args[@]}" 2>&1); then
-    out_of_band=
-    [ "$hook_invocation" != 1 ] || out_of_band=$(out_of_band_result)
-    if [ -n "$out_of_band" ]; then
-      # Changed pages were found at the end of this run. A secret finding or a
-      # failure is fed back to the model, except on a re-entrant Stop (no loop).
-      printf '%s' "$out_of_band" | jq -c --arg event "$(printf '%s' "$input" | jq -r '.hook_event_name // "Stop"')" --argjson active "$stop_hook_active" '
-        if .modelNotice == null then {systemMessage: .summary}
-        elif $active then {systemMessage: (.summary + " " + .modelNotice)}
-        else {systemMessage: .summary, hookSpecificOutput: {hookEventName: $event, additionalContext: .modelNotice}} end'
+  # A run ends at Stop, not SubagentStop: a subagent's end must not consume the parent run's
+  # snapshot, so its out-of-band writes are attributed when the parent's Stop arrives.
+  detect_run=0
+  if [ "$hook_invocation" = 1 ] && [ "$recover_children" = 1 ] && [ -n "$owner" ] \
+    && [ "$(printf '%s' "$input" | jq -r '.hook_event_name // "Stop"')" != SubagentStop ] \
+    && [ -e "$vault/.vault-meta/lifecycle/$(snapshot_file "$owner")" ]; then
+    detect_run=1
+  fi
+  if [ "$detect_run" = 1 ]; then
+    detect_args=(--vault "$vault" --middleware "$mw" --owner "$owner" --recover-children)
+    [ -n "$retrieval" ] && detect_args+=(--retrieval-script "$retrieval")
+    hook_output=$(python3 "$script_root/scripts/wiki_lifecycle.py" detect "${detect_args[@]}" 2>&1)
+    hook_status=$?
+  else
+    hook_output=$(python3 "$script_root/scripts/wiki_lifecycle.py" finalize "${finalize_args[@]}" 2>&1)
+    hook_status=$?
+  fi
+  if [ "$hook_status" = 0 ]; then
+    if [ "$detect_run" = 1 ]; then
+      # One JSON line: the finalize status plus, when pages changed outside write/edit, a summary for the
+      # user and, for secrets only, a notice for the model. Invalid pages are only reported to the user:
+      # additionalContext would make Claude continue, and nothing here needs it to. A re-entrant Stop
+      # (stop_hook_active) never continues again.
+      result=$(printf '%s\n' "$hook_output" | tail -n 1)
+      hook_output=$(printf '%s' "$result" | jq -r '.status')
+      if [ "$(printf '%s' "$result" | jq -r '.summary == null')" = false ]; then
+        printf '%s' "$result" | jq -c --argjson active "$stop_hook_active" '
+          if .modelNotice == null then {systemMessage: .summary}
+          elif $active then {systemMessage: (.summary + " " + .modelNotice)}
+          else {systemMessage: .summary, hookSpecificOutput: {hookEventName: "Stop", additionalContext: .modelNotice}} end'
+      elif [ "$hook_output" = synced-retrieval-pending ]; then
+        jq -n '{systemMessage:"Wiki content/navigation/log were published, but BM25 refresh is pending. A durable retrieval-only retry is retained; do not claim search freshness."}'
+      else
+        printf '%s\n' "$hook_output"
+      fi
     elif [ "$hook_invocation" = 1 ] && [ "$hook_output" = synced-retrieval-pending ]; then
       jq -n '{systemMessage:"Wiki content/navigation/log were published, but BM25 refresh is pending. A durable retrieval-only retry is retained; do not claim search freshness."}'
     else
@@ -510,7 +586,7 @@ stop)
   ;;
 
 *)
-  echo "usage: obsidian-session.sh {start|recall|recall-notice|detect|bash-warning|postwrite|finalize|stop} [touched-page ...]" >&2
+  echo "usage: obsidian-session.sh {start|recall|recall-notice|snapshot|snapshot-discard|detect|bash-pre|postwrite|finalize|stop} [touched-page ...]" >&2
   exit 2
   ;;
 esac
