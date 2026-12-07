@@ -166,6 +166,18 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
     return add_okf_upgrade(add_readiness(checks, config_file, config, config_error, vault), vault, okf_upgrade)
 
 
+def add_semantic_probe(output: dict[str, Any], url: str, model: str, timeout: float) -> None:
+    """Opt-in (`doctor --probe-semantic`): one bounded loopback embedding request. Default doctor never calls it."""
+    chunks = load_source("obsidian_cli_semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
+    probe = chunks.probe_model(url, model, timeout)
+    capability = output["capabilities"]["semanticRerank"]
+    capability["probe"] = probe
+    # A refused endpoint says nothing about the model; only an embed or load failure relabels the state.
+    if not probe["loads"] and probe["code"] != "invalid-endpoint" and capability["state"] in {"supported", "stale"}:
+        capability.update({"state": "unavailable", "reason": "model-load-failed",
+                           "detail": f"{model} did not embed ({probe['code']}" + (f": {probe['error']}" if probe["error"] else "") + ")"})
+
+
 OKF_UPGRADE_TARGET = "0.3"
 OKF_UPGRADE_LABELS = {"statusOutOfVocabulary": "status outside draft/stable/deprecated", "legacySources": "legacy string sources",
                       "sourcesWithoutResource": "sources without resource", "naiveTimestamps": "timestamps without an offset",
@@ -226,7 +238,8 @@ def okf_upgrade_line(state: dict[str, Any]) -> str | None:
 
 # Readiness/capability discovery (schema v1). Additive to the legacy doctor keys:
 # it reuses the facts gathered above plus cheap static lstat/read checks, never
-# walks the vault, probes Ollama or the Obsidian app, writes, or runs suggestions.
+# probes Ollama or the Obsidian app, writes, or runs suggestions. Besides the OKF upgrade scan, the
+# semantic coverage hashes the eligible pages a semantic cache lists.
 CAPABILITY_COMMANDS = {
     "lexicalSearch": ["search", "build"],
     "spanReads": ["read --start/--end"],
@@ -236,6 +249,8 @@ CAPABILITY_COMMANDS = {
     "sourceChecks": ["source-check", "source-history"],
     "semanticRerank": ["search --hybrid", "build --semantic-chunks"],
 }
+COVERAGE_UNKNOWN_DETAIL = ("coverage unknown: the cache predates the coverage header; "
+                           "rebuild with `build --semantic-chunks` to report it")
 OBSIDIAN_GIT_CODES = ("obsidian-git-missing", "obsidian-git-invalid", "obsidian-git-incompatible", "obsidian-git-disabled")
 
 
@@ -511,9 +526,20 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
     elif not (vault / SEMANTIC_CACHE).is_file():
         semantic = _capability("unavailable", "semantic-cache-missing", "optional; BM25 search is unaffected", "semanticRerank")
     else:
-        semantic = _capability("supported", "service-not-probed",
-                               "cache present; the loopback embedding service is not probed; --hybrid keeps BM25 results on failure",
-                               "semanticRerank")
+        try:
+            coverage = RETRIEVAL_MODULE.semantic_cache_coverage(vault)
+        except (OSError, ValueError):
+            coverage = None
+        if coverage and coverage["indexed"] < coverage["total"]:
+            semantic = _capability("stale", "semantic-cache-stale",
+                                   f"cache covers {coverage['indexed']}/{coverage['total']} pages ({coverage['stale']} changed since the build, "
+                                   f"{coverage['missing']} not indexed); the rest is BM25-only in --hybrid; rebuild with build --semantic-chunks",
+                                   "semanticRerank", coverage=coverage)
+        else:
+            detail = "cache present; the loopback embedding service is not probed; --hybrid keeps BM25 results on failure"
+            semantic = _capability("supported", "service-not-probed",
+                                   detail if coverage else f"{COVERAGE_UNKNOWN_DETAIL}; {detail}",
+                                   "semanticRerank", coverage=coverage)
     checks["schemaVersion"] = DOCTOR_SCHEMA_VERSION
     checks["capabilities"] = {
         "lexicalSearch": lexical,
@@ -749,9 +775,10 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool = False,
         response["view"] = "historical" if date_match else "current"
         semantic = []
         semantic_error = None
+        coverage: dict[str, int] = {}
         if hybrid and not date_match:
             try:
-                semantic = RETRIEVAL_MODULE.semantic_candidates(query, vault, ollama_url, ollama_model, timeout)
+                semantic = RETRIEVAL_MODULE.semantic_candidates(query, vault, ollama_url, ollama_model, timeout, coverage)
                 if not semantic:
                     semantic_error = "no current compatible semantic evidence (missing/stale cache or unverified installed model identity)"
             except Exception as exc:
@@ -821,6 +848,11 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool = False,
                          "freshness": freshness_state, "reason": None if safe else "no indexed matches; use wiki/index.md navigation"})
         if semantic_error:
             response["semanticError"] = semantic_error
+        if coverage:
+            response["semanticCoverage"] = coverage
+        elif hybrid and not date_match:
+            response["semanticCoverage"] = None
+            response["semanticCoverageReason"] = f"coverage unknown: {semantic_error or 'the eligible pages could not be listed'}"
     except (OSError, UnicodeError, ValueError, KeyError, TypeError, OverflowError, json.JSONDecodeError) as exc:
         response["reason"] = f"retrieval unavailable ({exc}); use wiki/index.md navigation"
     return response
@@ -878,7 +910,10 @@ def main() -> int:
     parser.add_argument("--semantic-chunks", action="store_true", help="manual input-incremental semantic document build; never installs a model; requires build")
     parser.add_argument("--ollama-url", default="http://127.0.0.1:11434", help="loopback Ollama URL (semantic operations only)")
     parser.add_argument("--ollama-model", default="qwen3-embedding:4b", help="already-installed embedding model; no download is attempted")
-    parser.add_argument("--timeout", type=float, default=8.0, help="embedding request timeout in seconds")
+    parser.add_argument("--timeout", type=float, default=8.0, help="query embedding and model-identity timeout in seconds (default: 8)")
+    parser.add_argument("--batch-size", type=int, help="build --semantic-chunks: maximum inputs per /api/embed request (default: 16)")
+    parser.add_argument("--batch-timeout", type=float, help="build --semantic-chunks: timeout in seconds for each embedding batch request (default: 60)")
+    parser.add_argument("--probe-semantic", action="store_true", help="doctor: opt in to one loopback embedding request that reports whether --ollama-model loads (uses --ollama-url and --timeout)")
     parser.add_argument("--as-of", help="fixed ISO date for repeatable evidence-report freshness evaluation")
     parser.add_argument("--bundle", help="versioned batch operation JSON file")
     parser.add_argument("--plan-hash", help="exact reviewed plan hash from batch-inspect")
@@ -898,6 +933,10 @@ def main() -> int:
     parser.add_argument("--confirm", help="setup: exact plan hash shown by the reviewed preview")
     parser.add_argument("--skip-okf-upgrade", action="store_true", help="doctor: skip the OKF 0.3 readiness scan (okfUpgrade.skipped is true)")
     args = parser.parse_args()
+    if args.probe_semantic and args.command != "doctor":
+        parser.error("--probe-semantic requires doctor")
+    if (args.batch_size is not None or args.batch_timeout is not None) and not args.semantic_chunks:
+        parser.error("--batch-size and --batch-timeout require build --semantic-chunks")
     if args.command == "connect":
         parser.error("connect must be the first argument: obsidian-second-brain connect [agent...] [--apply --confirm <planHash>]")
 
@@ -1195,6 +1234,8 @@ def main() -> int:
         parser.error("--skip-okf-upgrade requires doctor")
     if args.command == "doctor":
         output = doctor(config_file, config, error, vault, okf_upgrade=not args.skip_okf_upgrade)
+        if args.probe_semantic:
+            add_semantic_probe(output, args.ollama_url, args.ollama_model, args.timeout)
         status = 0 if output["config"]["valid"] and output["dependencies"]["pythonSupported"] else 1
     elif args.command == "search":
         output = search(vault, args.query, args.limit, args.hybrid, args.ollama_url, args.ollama_model, args.timeout)
@@ -1218,10 +1259,11 @@ def main() -> int:
                 if args.semantic_chunks:
                     try:
                         chunk_module = load_source("obsidian_cli_semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
-                        semantic = chunk_module.build(vault, args.ollama_url, args.ollama_model, timeout=args.timeout)
-                        output["semantic"] = {key: semantic[key] for key in ("indexed", "reused", "deferred", "embeddedInputs", "embeddedChars", "reusedInputs", "buildSeconds", "cacheBytes")}
+                        batching = {key: value for key, value in (("batch_size", args.batch_size), ("batch_timeout", args.batch_timeout)) if value is not None}
+                        semantic = chunk_module.build(vault, args.ollama_url, args.ollama_model, timeout=args.timeout, **batching)
+                        output["semantic"] = {key: semantic[key] for key in ("indexed", "reused", "deferred", "deferredReasons", "embeddedInputs", "embeddedChars", "reusedInputs", "embedRequests", "buildSeconds", "cacheBytes")}
                     except Exception as exc:
-                        output["semantic"] = {"error": str(exc), "deferred": []}
+                        output["semantic"] = {"error": str(exc), "deferred": [], "deferredReasons": {}}
                         output["semanticFallback"] = "page-level BM25 remains available"
     if args.json:
         print(json.dumps(output, ensure_ascii=False, sort_keys=True))
@@ -1248,6 +1290,15 @@ def main() -> int:
             print(f"Stage: {readiness['stage']}" + (f" ({readiness['reason']})" if readiness["reason"] else ""))
             for name, capability in output["capabilities"].items():
                 print(f"Capability {name}: {capability['state']}" + (f" ({capability['reason']})" if capability["reason"] else ""))
+                if capability.get("coverage"):
+                    coverage = capability["coverage"]
+                    print(f"  Semantic coverage: {coverage['indexed']}/{coverage['total']} pages ({coverage['stale']} stale, {coverage['missing']} not indexed)")
+                elif "coverage" in capability:
+                    print("  Semantic coverage: unknown (rebuild with build --semantic-chunks to report it)")
+                if "probe" in capability:
+                    probe = capability["probe"]
+                    print(f"  Semantic probe: {probe['model']} " + (f"loads (dimension {probe['dimension']})" if probe["loads"] else
+                          f"does not load ({probe['code']}" + (f": {probe['error']}" if probe["error"] else "") + ")"))
             print_next_actions(readiness["nextActions"])
             if line := okf_upgrade_line(output["okfUpgrade"]):
                 print(line)
@@ -1272,6 +1323,10 @@ def main() -> int:
             if not output["results"]:
                 print(output.get("reason") or "No indexed matches; use wiki/index.md navigation.")
             print(f"Freshness: {output['freshness']}; fallback: {output['fallback']}", file=sys.stderr)
+            if output.get("semanticCoverage"):
+                print(RETRIEVAL_MODULE.coverage_note(output["semanticCoverage"]), file=sys.stderr)
+            elif output.get("semanticCoverageReason"):
+                print(f"Semantic {output['semanticCoverageReason']}", file=sys.stderr)
         else:
             print(json.dumps(output, ensure_ascii=False, sort_keys=True))
     return status

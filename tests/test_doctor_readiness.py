@@ -143,7 +143,7 @@ class DoctorReadinessTests(unittest.TestCase):
         self.assertEqual(report["schemaVersion"], 1)
         self.assertEqual(sorted(report["capabilities"]), sorted(CAPABILITIES))
         for name, capability in report["capabilities"].items():
-            self.assertIn(capability["state"], {"ready", "supported", "unavailable", "unknown"}, name)
+            self.assertIn(capability["state"], {"ready", "supported", "stale", "unavailable", "unknown"}, name)
             self.assertEqual(capability["reason"] is None, capability["state"] == "ready", (name, capability))
         readiness = report["readiness"]
         self.assertEqual([stage["name"] for stage in readiness["stages"]], STAGES)
