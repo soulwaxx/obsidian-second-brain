@@ -188,7 +188,8 @@ properties=$work/reselected-properties.json
 printf '{"vaultPath":"%s"}\n' "$vault" >"$properties"
 output=$(cd "$caller" && OBSIDIAN_AGENT_CONFIG=$properties WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" start 2>/dev/null)
 printf '%s' "$output" | grep -F "$vault/wiki" >/dev/null
-printf '{"vaultPath":"%s"}\n' "$second_vault" >"$properties"
+# Without the retrievalRefresh self-heal, startup writes nothing at all.
+printf '{"vaultPath":"%s","features":{"retrievalRefresh":false}}\n' "$second_vault" >"$properties"
 output=$(cd "$caller" && OBSIDIAN_AGENT_CONFIG=$properties WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" start 2>/dev/null)
 printf '%s' "$output" | grep -F "$second_vault/wiki" >/dev/null
 [ ! -e "$second_vault/.vault-meta" ]
@@ -278,10 +279,22 @@ printf '%s' "$output" | grep -F 'Selected Obsidian integration config:' >/dev/nu
 plain=$work/plain-vault
 mkdir -p "$plain/wiki"
 printf '# Plain Wiki\n' >"$plain/wiki/page.md"
-(cd "$caller" && OBSIDIAN_VAULT_PATH=$plain WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" start >/dev/null 2>"$work/plain-start-warning")
-(cd "$caller" && OBSIDIAN_VAULT_PATH=$plain WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" stop)
+plain_properties=$work/plain-properties.json
+printf '{"vaultPath":"%s","features":{"retrievalRefresh":false}}\n' "$plain" >"$plain_properties"
+(cd "$caller" && OBSIDIAN_AGENT_CONFIG=$plain_properties WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" start >/dev/null 2>"$work/plain-start-warning")
+(cd "$caller" && OBSIDIAN_AGENT_CONFIG=$plain_properties WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" stop)
 [ ! -e "$plain/.vault-meta" ]
 [ ! -e "$plain/.git" ]
+# With the default self-heal, startup and shutdown write only the derived BM25 cache:
+# no lifecycle state, no navigation, no log, no page change, no Git.
+plain_pages=$(cd "$plain" && find . -path ./.vault-meta -prune -o -type f -exec shasum {} + | sort)
+(cd "$caller" && OBSIDIAN_AGENT_CONFIG=$work/missing.json OBSIDIAN_VAULT_PATH=$plain WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" start >/dev/null 2>"$work/plain-start-warning")
+(cd "$caller" && OBSIDIAN_VAULT_PATH=$plain WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" stop)
+[ -f "$plain/.vault-meta/retrieval/bm25.json" ]
+[ "$(find "$plain/.vault-meta" -type f | grep -vc '/retrieval/')" = 0 ]
+[ "$(cd "$plain" && find . -path ./.vault-meta -prune -o -type f -exec shasum {} + | sort)" = "$plain_pages" ]
+[ ! -e "$plain/.git" ]
+rm -rf "$plain/.vault-meta"
 # Read-only Stop/SubagentStop with tasks or crons must not invent pending work.
 for event in Stop SubagentStop; do
   for activity in background_tasks session_crons; do
@@ -417,5 +430,386 @@ if [ -d "$work/unicode/$nfd_name" ]; then
   printf '%s' "$result" | jq -e '.hookSpecificOutput.permissionDecision == "deny" and (.hookSpecificOutput.permissionDecisionReason | contains("GitHub token"))' >/dev/null
   secret_vault=$alias_vault
 fi
+
+# --- Out-of-band wiki changes (shell commands) -----------------------------------------------
+# Run-scoped detection: before the run's first Bash command a page-hash snapshot is stored under
+# .vault-meta/lifecycle/; at Stop only pages that differ from it and were not captured by
+# write/edit are finalized and logged (inside the locked finalize, before the BM25 rebuild), then
+# the snapshot is deleted. A run without Bash has no snapshot and attributes nothing.
+oob=$work/oob-vault
+mkdir -p "$oob/wiki/topic"
+git -C "$oob" init -q
+printf '/.vault-meta/\n' >"$oob/.gitignore"
+# `! cmd` does not stop a `set -e` script, so negative assertions go through this.
+refute() { if "$@" >/dev/null 2>&1; then echo "unexpected success: $*" >&2; exit 1; fi; }
+oob_note() { printf -- '---\ntype: note\ntitle: %s\n---\n# %s\n\n%s\n' "$1" "$1" "${2:-}"; }
+oob_note Known alpha >"$oob/wiki/topic/known.md"
+oob_note Stable beta >"$oob/wiki/topic/stable.md"
+oob_note A gamma >"$oob/wiki/topic/a.md"
+WIKI_MIDDLEWARE_DIR=$middleware python3 "$middleware/sync.py" "$oob" >/dev/null
+python3 "$hooks_dir/../scripts/bm25-index.py" build --vault "$oob" >/dev/null
+oob_config=$work/oob-properties.json
+printf '{"vaultPath":"%s"}\n' "$oob" >"$oob_config"
+oob_hook() {
+  (cd "$caller" && OBSIDIAN_AGENT_CONFIG=$oob_config WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" "$@")
+}
+# oob_stop [stop_hook_active] [event] [session] [agent]
+oob_stop() {
+  jq -nc --argjson active "${1:-false}" --arg event "${2:-Stop}" --arg session "${3:-oob-session}" --arg agent "${4:-}" \
+    '{session_id:$session,hook_event_name:$event,stop_hook_active:$active,background_tasks:[],session_crons:[]} + (if $agent == "" then {} else {agent_id:$agent} end)' | oob_hook stop
+}
+# oob_bash COMMAND [session] [agent]: the Claude PreToolUse Bash hook
+oob_bash() {
+  jq -nc --arg command "$1" --arg session "${2:-oob-session}" --arg agent "${3:-}" \
+    '{session_id:$session,hook_event_name:"PreToolUse",tool_name:"Bash",cwd:"/tmp",tool_input:{command:$command}} + (if $agent == "" then {} else {agent_id:$agent} end)' | oob_hook bash-pre
+}
+oob_snapshot() { printf '%s/.vault-meta/lifecycle/oob-claude_%s.json' "$oob" "${1:-oob-session}"; }
+# oob_edit SESSION PAGE CONTENT: an Edit-tool change (prewrite capture, write, postwrite record)
+oob_tools=0
+oob_edit() {
+  local session=$1 target=$2 id
+  oob_tools=$((oob_tools + 1))
+  id=oob-tool-$oob_tools
+  jq -nc --arg s "$session" --arg id "$id" --arg p "$target" '{session_id:$s,tool_use_id:$id,tool_name:"Edit",tool_input:{file_path:$p}}' | oob_hook prewrite
+  printf '%s' "$3" >"$target"
+  jq -nc --arg s "$session" --arg id "$id" --arg p "$target" '{session_id:$s,tool_use_id:$id,tool_name:"Edit",tool_input:{file_path:$p}}' | oob_hook postwrite >/dev/null
+}
+oob_pending() { jq '.pending | length' "$oob/.vault-meta/lifecycle/state.json"; }
+no_python=$work/no-python-bin
+mkdir -p "$no_python"
+printf '#!/bin/sh\necho python invoked >>"%s/python-calls"\nexit 1\n' "$work" >"$no_python/python3"
+chmod +x "$no_python/python3"
+
+# A run without a Bash command has no snapshot: nothing is attributed, even if a page changed behind its back.
+[ "$(oob_stop)" = clean ]
+[ ! -e "$oob/.vault-meta/lifecycle/state.json" ]
+oob_note Between "made in the Obsidian app" >"$oob/wiki/topic/between.md"
+[ "$(oob_stop)" = clean ]
+[ ! -e "$oob/wiki/log.md" ] || refute grep -Fq between "$oob/wiki/log.md"
+# The first Bash command takes the snapshot (existing pages only: it includes the edit above); later ones do not retake it.
+[ -z "$(oob_bash 'ls -la')" ]
+snapshot=$(oob_snapshot)
+jq -e '.owner == "claude:oob-session" and (.pages | has("wiki/topic/known.md") and has("wiki/topic/between.md"))' "$snapshot" >/dev/null
+oob_note "Shell Page" "written by cat" >"$oob/wiki/topic/shell page.md"
+printf -- '\nappended by sed\n' >>"$oob/wiki/topic/known.md"
+rm "$oob/wiki/topic/stable.md"
+[ -z "$(oob_bash 'echo again')" ]
+jq -e '(.pages | has("wiki/topic/shell page.md") | not) and (.pages | has("wiki/topic/stable.md"))' "$snapshot" >/dev/null
+# Once a snapshot exists a command that does not name wiki/ spawns no Python at all.
+result=$(jq -nc '{session_id:"oob-session",tool_name:"Bash",tool_input:{command:"ls -la"}}' | PATH=$no_python:$PATH OBSIDIAN_AGENT_CONFIG=$oob_config bash "$hook" bash-pre)
+[ -z "$result" ]
+[ ! -e "$work/python-calls" ]
+# Stop finalizes what the run's shell commands changed, not the earlier edit, and drops the snapshot.
+result=$(oob_stop)
+printf '%s' "$result" | jq -e '(.decision // "") != "block" and (.hookSpecificOutput // null) == null and (.systemMessage | contains("1 updated, 1 created, 1 removed") and contains("topic/shell page.md") and (contains("between") | not))' >/dev/null
+[ ! -e "$snapshot" ]
+grep -Fq '[Shell Page](./shell%20page.md)' "$oob/wiki/topic/index.md"
+refute grep -Fq 'stable.md' "$oob/wiki/topic/index.md"
+grep -F '**Creation**' "$oob/wiki/log.md" | grep -Fq '(./topic/shell%20page.md)'
+grep -F '**Update**' "$oob/wiki/log.md" | grep -Fq '(./topic/known.md)'
+grep -F '**Deletion**' "$oob/wiki/log.md" | grep -Fq 'stable'
+refute grep -Fq between "$oob/wiki/log.md"
+[ "$(oob_pending)" = 0 ]
+jq -e '.sourceHashes | has("wiki/topic/shell page.md") and has("wiki/topic/between.md")' "$oob/.vault-meta/retrieval/bm25.json" >/dev/null
+oob_log_hash=$(shasum "$oob/wiki/log.md")
+[ "$(oob_stop)" = clean ]
+[ "$(shasum "$oob/wiki/log.md")" = "$oob_log_hash" ]
+[ -z "$(git -C "$oob" diff --cached --name-only)" ]
+refute git -C "$oob" rev-parse HEAD >/dev/null 2>&1
+
+# H1: an Edit-tool change and a python-written page with a secret in one run are finalized in one batch
+# (the old flow published the captured page, rebuilt BM25, and lost the other page). The secret is reported
+# without its value, and the next Stop is clean.
+oob_secret="gh""p_aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jK5"
+[ -z "$(oob_bash 'python3 gen.py' h1-session)" ]
+oob_edit h1-session "$oob/wiki/topic/a.md" "$(oob_note A "edited with the Edit tool")"
+python3 - "$oob/wiki/topic/b.md" "$oob_secret" <<'PY'
+import sys
+path, secret = sys.argv[1:]
+open(path, "w", encoding="utf-8").write(f"---\ntype: note\ntitle: B\n---\n# B\n\nkey {secret}\n")
+PY
+result=$(oob_stop false Stop h1-session)
+printf '%s' "$result" | jq -e '(.systemMessage | contains("1 created") and contains("wiki/topic/b.md") and contains("Likely secret")) and (.hookSpecificOutput.hookEventName == "Stop") and (.hookSpecificOutput.additionalContext | contains("topic/b.md") and contains("GitHub token") and contains("could not be refused"))' >/dev/null
+case "$result" in *"$oob_secret"*) echo "secret value echoed by out-of-band report" >&2; exit 1 ;; esac
+grep -F '**Update**' "$oob/wiki/log.md" | grep -Fq '(./topic/a.md)'
+grep -F '**Creation**' "$oob/wiki/log.md" | grep -Fq '(./topic/b.md)'
+grep -Fq '[B](./b.md)' "$oob/wiki/topic/index.md"
+[ "$(oob_pending)" = 0 ]
+jq -e '.sourceHashes | has("wiki/topic/b.md")' "$oob/.vault-meta/retrieval/bm25.json" >/dev/null
+[ "$(oob_stop false Stop h1-session)" = clean ]
+# The same run again with a re-entrant Stop (stop_hook_active): the secret is only shown to the user, so Claude cannot loop.
+[ -z "$(oob_bash 'python3 gen2.py' h1b-session)" ]
+oob_note Leaky2 "key $oob_secret" >"$oob/wiki/topic/leaky2.md"
+result=$(oob_stop true Stop h1b-session)
+printf '%s' "$result" | jq -e '(.hookSpecificOutput // null) == null and (.decision // "") != "block" and (.systemMessage | contains("GitHub token") and contains("Likely secret"))' >/dev/null
+grep -F '**Creation**' "$oob/wiki/log.md" | grep -Fq '(./topic/leaky2.md)'
+# A captured page that was already finalized mid-run (a navigation read finalizes it) is not reported again.
+[ -z "$(oob_bash 'true' mid-session)" ]
+oob_edit mid-session "$oob/wiki/topic/a.md" "$(oob_note A "edited before the navigation read")"
+[ "$(oob_hook finalize --owner claude:mid-session)" = synced ]
+[ "$(oob_stop false Stop mid-session)" = clean ]
+[ ! -e "$(oob_snapshot mid-session)" ]
+
+# M4: invalid out-of-band pages are reported through systemMessage only (additionalContext would make
+# Claude continue); valid pages in the same run are still finalized; nothing is retried or blocked.
+[ -z "$(oob_bash 'true' inv-session)" ]
+oob_note "Valid Shell" >"$oob/wiki/topic/valid-shell.md"
+printf '# no frontmatter\n' >"$oob/wiki/topic/invalid-shell.md"
+result=$(oob_stop false Stop inv-session)
+printf '%s' "$result" | jq -e '(has("hookSpecificOutput") | not) and (has("decision") | not) and (.systemMessage | contains("1 created") and contains("valid-shell.md") and contains("invalid-shell.md") and contains("fail validation"))' >/dev/null
+grep -Fq 'valid-shell.md' "$oob/wiki/topic/index.md"
+refute grep -Fq 'invalid-shell.md' "$oob/wiki/log.md"
+[ "$(oob_stop false Stop inv-session)" = clean ]
+# Repairing it with the edit tool finalizes it through the ordinary captured path.
+oob_edit inv-session "$oob/wiki/topic/invalid-shell.md" "$(oob_note "Invalid Shell")"
+[ "$(oob_stop false Stop inv-session)" = synced ]
+grep -Fq 'invalid-shell.md' "$oob/wiki/topic/index.md"
+
+# SubagentStop ends a subagent, not the run: it must not consume the parent's snapshot or log its pages.
+# Bash inside the subagent snapshots the parent session's run once; the parent's Stop publishes both.
+[ -z "$(oob_bash 'true' sub-session agent-one)" ]
+[ -f "$(oob_snapshot sub-session)" ]
+oob_note "Sub Page" >"$oob/wiki/topic/sub-page.md"
+[ "$(oob_stop false SubagentStop sub-session agent-one)" = clean ]
+[ -f "$(oob_snapshot sub-session)" ]
+refute grep -Fq 'sub-page.md' "$oob/wiki/log.md"
+oob_note "Parent Page" >"$oob/wiki/topic/parent-page.md"
+result=$(oob_stop false Stop sub-session)
+printf '%s' "$result" | jq -e '.systemMessage | contains("2 created") and contains("sub-page.md") and contains("parent-page.md")' >/dev/null
+[ ! -e "$(oob_snapshot sub-session)" ]
+grep -F '**Creation**' "$oob/wiki/log.md" | grep -Fq '(./topic/sub-page.md)'
+
+# Another writer's pending capture is never taken over, and the snapshot waits for the next Stop.
+[ -z "$(oob_bash 'true' busy-session)" ]
+oob_note Busy >"$oob/wiki/topic/busy.md"
+mkdir -p "$oob/.vault-meta/lifecycle"
+jq -nc --arg vault "$(cd "$oob" && pwd -P)" '{version:1,vault:$vault,pending:{"wiki/other.md":{captures:{"claude:other":{tool:"active"}}}}}' >"$oob/.vault-meta/lifecycle/state.json"
+oob_state=$(cat "$oob/.vault-meta/lifecycle/state.json")
+[ "$(oob_stop false Stop busy-session)" = clean ]
+[ "$(cat "$oob/.vault-meta/lifecycle/state.json")" = "$oob_state" ]
+[ -f "$(oob_snapshot busy-session)" ]
+refute grep -Fq 'busy.md' "$oob/wiki/topic/index.md"
+jq -nc --arg vault "$(cd "$oob" && pwd -P)" '{version:1,vault:$vault,pending:{}}' >"$oob/.vault-meta/lifecycle/state.json"
+oob_stop false Stop busy-session | jq -e '.systemMessage | contains("1 created") and contains("busy.md")' >/dev/null
+[ ! -e "$(oob_snapshot busy-session)" ]
+
+# Stale snapshots: a run that never reached Stop leaves one behind. A session that starts again
+# (startup/resume/clear; not the mid-run compact) discards it, and one older than 24 h is never used.
+[ -z "$(oob_bash 'true' stale-session)" ]
+oob_note Stale >"$oob/wiki/topic/stale-page.md"
+printf '{"session_id":"stale-session","source":"compact"}' | oob_hook start --hook-input >/dev/null 2>&1
+[ -f "$(oob_snapshot stale-session)" ]
+printf '{"session_id":"stale-session","source":"resume"}' | oob_hook start --hook-input >/dev/null 2>&1
+[ ! -e "$(oob_snapshot stale-session)" ]
+[ "$(oob_stop false Stop stale-session)" = clean ]
+refute grep -Fq 'stale-page.md' "$oob/wiki/log.md"
+[ -z "$(oob_bash 'true' old-session)" ]
+oob_note Old >"$oob/wiki/topic/old-page.md"
+jq '.created -= 172800' "$(oob_snapshot old-session)" >"$work/old-snapshot" && mv "$work/old-snapshot" "$(oob_snapshot old-session)"
+[ "$(oob_stop false Stop old-session)" = clean ]
+[ ! -e "$(oob_snapshot old-session)" ]
+refute grep -Fq 'old-page.md' "$oob/wiki/log.md"
+
+# H2: an edit made between sessions (Obsidian, Git sync) is rebuilt into BM25 at start and is not
+# logged at the next Stop, while a write made by a shell command during that run is.
+oob_note "Between Two" "made while no session was running" >"$oob/wiki/topic/between-two.md"
+oob_hook start >/dev/null 2>&1
+jq -e '.sourceHashes | has("wiki/topic/between-two.md")' "$oob/.vault-meta/retrieval/bm25.json" >/dev/null
+[ -z "$(oob_bash 'true' h2-session)" ]
+oob_note "In Run" "written by a shell command" >"$oob/wiki/topic/in-run.md"
+result=$(oob_stop false Stop h2-session)
+printf '%s' "$result" | jq -e '.systemMessage | contains("1 created") and contains("in-run.md") and (contains("between-two") | not)' >/dev/null
+grep -F '**Creation**' "$oob/wiki/log.md" | grep -Fq '(./topic/in-run.md)'
+refute grep -Fq 'between-two.md' "$oob/wiki/log.md"
+
+# M3/M1: with the retrieval scope not Git-ignored the start self-heal writes nothing under .vault-meta/retrieval,
+# and with the lifecycle scope not Git-ignored the run's first Bash command writes no snapshot and no lock file
+# (the existing diagnostic reports the missing rule): a session that only runs `ls` leaves `git status` unchanged.
+unignored=$work/unignored-vault
+mkdir -p "$unignored/wiki"
+git -C "$unignored" init -q
+oob_note Plain "plain" >"$unignored/wiki/plain.md"
+WIKI_MIDDLEWARE_DIR=$middleware python3 "$middleware/sync.py" "$unignored" >/dev/null
+unignored_config=$work/unignored-properties.json
+printf '{"vaultPath":"%s"}\n' "$unignored" >"$unignored_config"
+unignored_hook() { (cd "$caller" && OBSIDIAN_AGENT_CONFIG=$unignored_config WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" "$@"); }
+unignored_hook start >/dev/null 2>"$work/unignored-start-warning"
+grep -Fq 'retrieval derived-state scope is not effectively Git-ignored' "$work/unignored-start-warning"
+[ ! -e "$unignored/.vault-meta" ]
+[ -z "$(git -C "$unignored" status --porcelain | grep -F .vault-meta || true)" ]
+oob_note Between "made while no session was running" >"$unignored/wiki/between.md"
+unignored_hook start >/dev/null 2>&1
+[ ! -e "$unignored/.vault-meta/retrieval/bm25.json" ]
+unignored_status=$(git -C "$unignored" status --porcelain --untracked-files=all)
+jq -nc '{session_id:"un-session",tool_input:{command:"ls"}}' | unignored_hook bash-pre
+jq -nc '{session_id:"un-session",hook_event_name:"Stop",background_tasks:[],session_crons:[]}' | unignored_hook stop
+[ "$(git -C "$unignored" status --porcelain --untracked-files=all)" = "$unignored_status" ]
+[ ! -e "$unignored/.vault-meta" ]
+# The snapshot command itself refuses the same way (Pi calls it directly).
+[ "$(unignored_hook snapshot --owner pi:un-session)" = not-ignored ]
+[ ! -e "$unignored/.vault-meta" ]
+# Without a snapshot nothing is detected: the shell-written page is not logged (and nothing is written).
+jq -nc '{session_id:"un2-session",tool_input:{command:"true"}}' | unignored_hook bash-pre
+oob_note InRun "shell" >"$unignored/wiki/in-run.md"
+[ "$(jq -nc '{session_id:"un2-session",hook_event_name:"Stop",background_tasks:[],session_crons:[]}' | unignored_hook stop)" = clean ]
+[ ! -e "$unignored/.vault-meta" ]
+# A partial ignore rule (the state files but not the snapshot name) is not enough either.
+partial=$work/partial-vault
+mkdir -p "$partial/wiki"
+git -C "$partial" init -q
+printf '/.vault-meta/lifecycle/state.json\n/.vault-meta/lifecycle/finalize.lock\n/.vault-meta/lifecycle/.state-diagnostic\n' >"$partial/.gitignore"
+oob_note Partial >"$partial/wiki/partial.md"
+[ "$(python3 "$hooks_dir/../scripts/wiki_lifecycle.py" snapshot --vault "$partial" --owner pi:partial)" = not-ignored ]
+[ ! -e "$partial/.vault-meta" ]
+
+# L4: with no vault configured (vaultPath null) the Bash pre-hook starts no Python, with or without a session.
+no_vault_config=$work/no-vault-properties.json
+printf '{"vaultPath":null}\n' >"$no_vault_config"
+result=$(jq -nc '{session_id:"nv-session",tool_name:"Bash",tool_input:{command:"ls -la"}}' | PATH=$no_python:$PATH OBSIDIAN_AGENT_CONFIG=$no_vault_config bash "$hook" bash-pre)
+[ -z "$result" ]
+[ ! -e "$work/python-calls" ]
+
+# L2: Claude has no hook for a user interrupt, so an interrupted run keeps its snapshot. The session's next
+# prompt (UserPromptSubmit -> recall, enabled or not) discards it, and the edits made between the runs are
+# not logged by the next Stop. With no snapshot the disabled recall path starts no Python.
+oob_prompt() { jq -nc --arg session "${1:-oob-session}" '{session_id:$session,hook_event_name:"UserPromptSubmit",prompt:"what changed"}' | oob_hook recall; }
+[ -z "$(oob_bash 'ls' int-session)" ]
+[ -f "$(oob_snapshot int-session)" ]
+oob_note Interrupted "added between the runs" >"$oob/wiki/topic/interrupted.md"
+[ -z "$(oob_prompt other-session)" ]
+[ -f "$(oob_snapshot int-session)" ]
+[ -z "$(oob_prompt int-session)" ]
+[ ! -e "$(oob_snapshot int-session)" ]
+[ "$(oob_stop false Stop int-session)" = clean ]
+refute grep -Fq 'interrupted.md' "$oob/wiki/log.md"
+# The new run takes a fresh snapshot and still detects its own shell writes.
+[ -z "$(oob_bash 'ls' int-session)" ]
+oob_note "Second Run" >"$oob/wiki/topic/second-run.md"
+oob_stop false Stop int-session | jq -e '.systemMessage | contains("1 created") and contains("second-run.md") and (contains("interrupted") | not)' >/dev/null
+no_python_prompt=$(jq -nc '{session_id:"quiet-session",prompt:"hello"}' | PATH=$no_python:$PATH OBSIDIAN_AGENT_CONFIG=$oob_config bash "$hook" recall)
+[ -z "$no_python_prompt" ]
+[ ! -e "$work/python-calls" ]
+
+# Session start rebuilds a missing or stale BM25 index (retrievalRefresh, default on) and only that cache.
+heal=$work/heal-vault
+mkdir -p "$heal/wiki"
+printf -- '---\ntype: note\ntitle: Heal\n---\n# Heal\n\nheal fixture\n' >"$heal/wiki/heal.md"
+heal_config=$work/heal-properties.json
+printf '{"vaultPath":"%s"}\n' "$heal" >"$heal_config"
+heal_start() { (cd "$caller" && OBSIDIAN_AGENT_CONFIG=$heal_config WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" start 2>/dev/null); }
+heal_pages=$(cd "$heal" && find . -path ./.vault-meta -prune -o -type f -exec shasum {} + | sort)
+heal_start | grep -Fq 'Configured Obsidian wiki:'
+jq -e '.sourceHashes | has("wiki/heal.md")' "$heal/.vault-meta/retrieval/bm25.json" >/dev/null
+[ "$(find "$heal/.vault-meta" -type f | grep -vc '/retrieval/')" = 0 ]
+[ "$(cd "$heal" && find . -path ./.vault-meta -prune -o -type f -exec shasum {} + | sort)" = "$heal_pages" ]
+printf -- '---\ntype: note\ntitle: Heal Two\n---\n# Heal Two\n\nsecond\n' >"$heal/wiki/heal-two.md"
+heal_start >/dev/null
+jq -e '.sourceHashes | has("wiki/heal-two.md")' "$heal/.vault-meta/retrieval/bm25.json" >/dev/null
+[ "$(find "$heal/.vault-meta" -type f | grep -vc '/retrieval/')" = 0 ]
+# A current index is not rebuilt.
+heal_index_before=$(stat -f %m "$heal/.vault-meta/retrieval/bm25.json" 2>/dev/null || stat -c %Y "$heal/.vault-meta/retrieval/bm25.json")
+sleep 1
+heal_start >/dev/null
+[ "$(stat -f %m "$heal/.vault-meta/retrieval/bm25.json" 2>/dev/null || stat -c %Y "$heal/.vault-meta/retrieval/bm25.json")" = "$heal_index_before" ]
+# retrievalRefresh=false: a stale index is left alone.
+printf '{"vaultPath":"%s","features":{"retrievalRefresh":false}}\n' "$heal" >"$heal_config"
+printf -- '---\ntype: note\ntitle: Heal Three\n---\n# Heal Three\n' >"$heal/wiki/heal-three.md"
+heal_start >/dev/null
+refute jq -e '.sourceHashes | has("wiki/heal-three.md")' "$heal/.vault-meta/retrieval/bm25.json" >/dev/null
+# Pending lifecycle work is not touched by the self-heal either.
+printf '{"vaultPath":"%s"}\n' "$heal" >"$heal_config"
+mkdir -p "$heal/.vault-meta/lifecycle"
+jq -nc --arg vault "$(cd "$heal" && pwd -P)" '{version:1,vault:$vault,pending:{"wiki/x.md":{captures:{"claude:other":{tool:"active"}}}}}' >"$heal/.vault-meta/lifecycle/state.json"
+heal_start >/dev/null
+refute jq -e '.sourceHashes | has("wiki/heal-three.md")' "$heal/.vault-meta/retrieval/bm25.json" >/dev/null
+rm "$heal/.vault-meta/lifecycle/state.json"
+
+# Recall enabled but not ready: say why and give the reviewed build action. Recall off: silent.
+notice_vault=$work/notice-vault
+mkdir -p "$notice_vault/wiki"
+printf -- '---\ntype: note\ntitle: Notice\n---\n# Notice\n\nnotice fixture\n' >"$notice_vault/wiki/notice.md"
+notice_config=$work/notice-properties.json
+notice_start() { (cd "$caller" && OBSIDIAN_AGENT_CONFIG=$notice_config WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" start 2>/dev/null); }
+# Not healable (self-heal off): missing index.
+printf '{"vaultPath":"%s","features":{"retrievalRefresh":false,"autoRecall":{"enabled":true}}}\n' "$notice_vault" >"$notice_config"
+output=$(notice_start)
+printf '%s' "$output" | grep -F 'Obsidian auto recall is enabled but not ready (index missing)' >/dev/null
+printf '%s' "$output" | grep -F "Next: Rebuild the derived BM25 cache" | grep -Fq "'build' '--vault' '"
+[ ! -e "$notice_vault/.vault-meta" ]
+# Stale index: the notice says stale.
+python3 "$hooks_dir/../scripts/bm25-index.py" build --vault "$notice_vault" >/dev/null
+printf -- '---\ntype: note\ntitle: Notice Two\n---\n# Notice Two\n' >"$notice_vault/wiki/notice-two.md"
+output=$(notice_start)
+printf '%s' "$output" | grep -F 'not ready (index is stale' >/dev/null
+# The default self-heal repairs the same staleness before the notice is computed.
+printf '{"vaultPath":"%s","features":{"autoRecall":{"enabled":true}}}\n' "$notice_vault" >"$notice_config"
+output=$(notice_start)
+if printf '%s' "$output" | grep -Fq 'auto recall'; then echo "unexpected auto recall notice" >&2; exit 1; fi
+# Enabled and current: no notice. Disabled (or absent): no notice even with a stale index.
+printf '{"vaultPath":"%s","features":{"retrievalRefresh":false,"autoRecall":{"enabled":false}}}\n' "$notice_vault" >"$notice_config"
+printf -- '---\ntype: note\ntitle: Notice Three\n---\n# Notice Three\n' >"$notice_vault/wiki/notice-three.md"
+output=$(notice_start)
+if printf '%s' "$output" | grep -Fq 'auto recall'; then echo "unexpected auto recall notice" >&2; exit 1; fi
+# The Pi entry point (recall-notice) shares the text and is silent when disabled.
+[ -z "$(cd "$caller" && OBSIDIAN_AGENT_CONFIG=$notice_config WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" recall-notice 2>/dev/null)" ]
+printf '{"vaultPath":"%s","features":{"retrievalRefresh":false,"autoRecall":{"enabled":true}}}\n' "$notice_vault" >"$notice_config"
+(cd "$caller" && OBSIDIAN_AGENT_CONFIG=$notice_config WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" recall-notice 2>/dev/null) | grep -Fq 'not ready (index is stale'
+# The notice keeps doctor's OKF readiness scan (seconds on large vaults) out of the start budget.
+logging_python=$work/logging-python
+mkdir -p "$logging_python"
+real_python3=$(command -v python3)
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\nexec "%s" "$@"\n' "$work/python3-calls.log" "$real_python3" >"$logging_python/python3"
+chmod +x "$logging_python/python3"
+(cd "$caller" && PATH=$logging_python:$PATH OBSIDIAN_AGENT_CONFIG=$notice_config WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" recall-notice >/dev/null 2>&1)
+grep ' doctor ' "$work/python3-calls.log" | grep -Fq -- '--skip-okf-upgrade'
+# Disabled recall keeps the prompt-time fast exit: no vault read, no output, no Python.
+printf '{"vaultPath":"%s","features":{"autoRecall":{"enabled":false}}}\n' "$notice_vault" >"$notice_config"
+result=$(cd "$caller" && printf '{"prompt":"anything about notice"}' | PATH=$no_python:$PATH OBSIDIAN_AGENT_CONFIG=$notice_config bash "$hook" recall)
+[ -z "$result" ]
+[ ! -e "$work/python-calls" ]
+
+# Non-blocking bash warning (Claude PreToolUse Bash): the WRITE TARGET decides, nothing blocks.
+jq -e '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command | endswith("obsidian-session.sh\" bash-pre")] == [true]' "$hooks_dir/hooks.json" >/dev/null
+jq -e '[.hooks.SessionStart[].hooks[].command | endswith("obsidian-session.sh\" start --hook-input")] == [true]' "$hooks_dir/hooks.json" >/dev/null
+export V=$oob
+bash_warning() {
+  jq -nc --arg command "$1" --arg cwd "${2:-$caller}" '{hook_event_name:"PreToolUse",tool_name:"Bash",cwd:$cwd,tool_input:{command:$command}}' \
+    | (cd "${2:-$caller}" && HOME=$work OBSIDIAN_AGENT_CONFIG=$oob_config WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" bash-pre)
+}
+heredoc_write="cat <<EOF > $oob/wiki/topic/doc.md
+body
+EOF"
+heredoc_text="cat <<EOF > /tmp/doc.md
+rm -rf $oob/wiki
+EOF"
+# oob-vault is also reachable as ~/oob-vault because HOME is the temporary directory here.
+for command in "echo hi > $oob/wiki/topic/x.md" "sed -i s/a/b/ $oob/wiki/topic/known.md" "cat notes | tee -a $oob/wiki/topic/known.md" \
+  "mv /tmp/x $oob/wiki/topic/known.md" "mv $oob/wiki/topic/known.md /tmp/" "cp /tmp/x $oob/wiki/topic/" "rm $oob/wiki/topic/known.md" \
+  'rm -rf ~/oob-vault/wiki' "rm -rf $oob/wiki" 'cd $V/wiki && sed -i s/a/b/ topic/known.md' 'cd $V && echo hi >> wiki/topic/known.md' \
+  'W=$V/wiki; touch $W/topic/new.md' "bash -c 'rm -f \$V/wiki/topic/known.md'" "find $oob/wiki -name '*.md' -delete" "$heredoc_write"; do
+  result=$(bash_warning "$command")
+  printf '%s' "$result" | jq -e '.hookSpecificOutput.hookEventName == "PreToolUse" and (.hookSpecificOutput.additionalContext | contains("write or edit tool") and contains("not blocked"))' >/dev/null \
+    || { echo "missing bash warning: $command" >&2; exit 1; }
+  # Never a permission decision: the user's own permission prompts stay in force.
+  printf '%s' "$result" | jq -e '(.hookSpecificOutput | has("permissionDecision") | not) and (has("decision") | not) and (has("continue") | not)' >/dev/null
+done
+for command in "grep -rn alpha $oob/wiki/" 'grep -r foo $V/wiki' "cat $oob/wiki/topic/known.md" "ls $oob/wiki 2>&1" "sed -n 1,3p $oob/wiki/topic/known.md" \
+  "echo hi > $work/elsewhere.txt" "git -C $oob log -- wiki/topic/known.md" "cp $oob/wiki/topic/known.md /tmp/" 'cp $V/wiki/a.md /tmp/' \
+  'cat $V/wiki/a.md > /tmp/out' "cat $oob/wiki/topic/known.md > /tmp/out 2>/dev/null" "jq '.x > 1' \$V/wiki/x.json" 'cd $V/wiki && grep -n alpha topic/known.md' \
+  "find $oob/wiki -name '*.md'" "echo 'rm -rf $oob/wiki'" "$heredoc_text" 'cd /tmp && echo hi > wiki.txt'; do
+  [ -z "$(bash_warning "$command")" ] || { echo "unexpected bash warning: $command" >&2; exit 1; }
+done
+# A relative wiki/ path counts only where it resolves to the selected wiki.
+[ -n "$(bash_warning 'echo hi > wiki/topic/rel.md' "$oob")" ]
+[ -z "$(bash_warning 'echo hi > wiki/topic/rel.md' "$caller")" ]
+[ -z "$(bash_warning 'grep -rn alpha wiki/' "$oob")" ]
+# Commands that never mention wiki, with no snapshot to take, leave before any Python or config work.
+rm -f "$work/python-calls"
+result=$(jq -nc '{tool_name:"Bash",tool_input:{command:"ls -la"}}' | PATH=$no_python:$PATH OBSIDIAN_AGENT_CONFIG=$oob_config bash "$hook" bash-pre)
+[ -z "$result" ]
+[ ! -e "$work/python-calls" ]
+# Bad input and a missing vault are silent, never an error.
+printf 'not json' | OBSIDIAN_AGENT_CONFIG=$oob_config bash "$hook" bash-pre
+jq -nc '{tool_input:{command:"echo > wiki/a.md"}}' | OBSIDIAN_VAULT_PATH=$work/no-such-vault OBSIDIAN_AGENT_CONFIG=$work/missing.json bash "$hook" bash-pre
 
 printf 'vault lifecycle checks PASS\n'

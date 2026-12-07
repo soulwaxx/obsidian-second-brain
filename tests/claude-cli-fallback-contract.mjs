@@ -25,7 +25,8 @@ fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
 fs.mkdirSync(caller, { recursive: true });
 fs.mkdirSync(path.join(vault, "wiki"), { recursive: true });
 fs.writeFileSync(path.join(vault, "wiki", "coffee.md"), "# Coffee\n\nEspresso notes.\n");
-fs.writeFileSync(config, JSON.stringify({ vaultPath: vault }));
+// The SessionStart hook rebuilds a missing index unless retrievalRefresh is off; keep this fixture read-only.
+fs.writeFileSync(config, JSON.stringify({ vaultPath: vault, features: { retrievalRefresh: false } }));
 
 const scenarios = [
   { skill: "wiki-health", command: "doctor --json", type: "health" },
@@ -157,7 +158,13 @@ try {
     assert.ok(requestCount >= 2 && requestCount <= 3, `bounded ${scenario.skill} provider requests: ${requestCount}`);
     assert.ok(stdout.includes(`Completed read-only ${scenario.type}`), `Claude did not complete ${scenario.type}: ${stdout}`);
     assert.deepEqual(initialFiles(), before, `${scenario.skill} must not write to the vault`);
-    assert.equal(fs.existsSync(path.join(vault, ".vault-meta")), false, `${scenario.skill} must not create cache/lifecycle state`);
+    // The run's first Bash command takes the run-scoped page-hash snapshot (this vault is not a Git repository, so
+    // nothing needs ignoring), which creates the lifecycle lock file. docs/setup.md documents that finalize.lock may
+    // remain after such a run; the snapshot itself is deleted at Stop. No cache, state or snapshot may remain.
+    const left = fs.existsSync(path.join(vault, ".vault-meta"))
+      ? fs.readdirSync(path.join(vault, ".vault-meta"), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name).sort()
+      : [];
+    assert.deepEqual(left, left.length ? ["finalize.lock"] : [], `${scenario.skill} must not create cache/lifecycle state`);
   }
   assert.ok(seenReports.has("wiki-health") && seenReports.has("wiki-query"));
   console.log(`Claude CLI skill fallback PASS: real health/query skill dispatch and Bash execution with CLAUDE_PLUGIN_ROOT unset; ${scenarios.length} isolated local-provider sessions; no paid prompt.`);
