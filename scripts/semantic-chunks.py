@@ -13,6 +13,15 @@ Each chunk contains context-prefixed ``text``, original-page ``start``/``end`` c
 semantic evidence; callers must fall back to page BM25. Builds are explicit and
 never install/download models. ``text_units``, ``semantic_chunks`` and
 ``heading_chunks`` are also stable focused-test/benchmark interfaces.
+
+Builds send each page's missing units to ``/api/embed`` in bounded batches (at most
+``batch_size`` inputs and ``batch_chars`` characters each) with a per-batch
+``batch_timeout`` that is separate from the query ``timeout``. A page is indexed only
+when all its batches succeed; otherwise the whole page is deferred and the build result
+names a reason per page in ``deferredReasons`` (``deferred`` stays the list of paths).
+The cache's top-level ``coverage`` map (page path -> ``contentHash``) is written ahead
+of the large ``inputVectors``/``pages`` maps (``sort_keys``), so ``read_coverage`` can
+report coverage without parsing vectors.
 """
 import hashlib
 import ipaddress
@@ -35,6 +44,15 @@ INPUT_SCHEME = "current-strike-mask-raw-unit-pooled-v1"
 _UNSET = object()
 # v2: a chunk boundary never directly follows a heading unit (see _cut_allowed).
 ALGORITHM = "semantic-adjacent-cosine-v2"
+# Build batching. 16 inputs matches the measured Ollama batch in issue #97. The character cap
+# bounds a batch of long units (units are <= max_chars, 1800 by default, so 16 can reach ~29k
+# characters): 16,000 characters is ~14 s at the slowest measured throughput (qwen3-embedding:4b,
+# ~1,100 chars/s), a 4x margin under the 60 s per-batch timeout; faster models use far less.
+DEFAULT_BATCH_SIZE = 16
+DEFAULT_BATCH_CHARS = 16000
+DEFAULT_BATCH_TIMEOUT = 60.0
+MAX_DETAIL_CHARS = 300
+PROBE_INPUT = "obsidian-second-brain model probe"
 DEFAULT_CACHE = Path(".vault-meta/retrieval/chunks.json")
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 FENCE = re.compile(r"^\s{0,3}(```+|~~~+)")
@@ -71,6 +89,30 @@ def local_endpoint(value):
     return _validate_request_url(value).rstrip("/")
 
 
+class ServiceError(OSError):
+    """HTTP error from the loopback embedding service, with its own message (bounded, never page text)."""
+
+    def __init__(self, status, detail):
+        super().__init__(f"HTTP {status}" + (f": {detail}" if detail else ""))
+        self.status = status
+        self.detail = detail
+
+
+def _bounded(value, limit=MAX_DETAIL_CHARS):
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value)).strip()
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _service_detail(error):
+    """Ollama reports failures as {"error": "..."}; anything else is ignored."""
+    try:
+        body = json.loads(error.read(4096).decode("utf-8", errors="replace"))
+        message = body.get("error") if isinstance(body, dict) else None
+    except (OSError, ValueError):
+        return ""
+    return _bounded(message) if isinstance(message, str) else ""
+
+
 def _request(endpoint, route, payload=None, timeout=8.0):
     url = _validate_request_url(endpoint + route)
     data = None if payload is None else json.dumps(payload).encode("utf-8")
@@ -80,8 +122,11 @@ def _request(endpoint, route, payload=None, timeout=8.0):
     try:
         response = opener.open(request, timeout=timeout)
     except urllib.error.HTTPError as error:
-        error.close()
-        raise
+        try:
+            detail = _service_detail(error)
+        finally:
+            error.close()
+        raise ServiceError(error.code, detail) from None
     with response:
         return json.loads(response.read().decode("utf-8"))
 
@@ -131,6 +176,85 @@ def embeddings(inputs, endpoint, model, timeout=8.0):
         if len(vector) != dimension or any(not isinstance(x, (int, float)) or isinstance(x, bool) or not math.isfinite(x) for x in vector):
             raise ValueError("embedding service returned malformed vector values")
         result.append([float(x) for x in vector])
+    return result
+
+
+def failure(exc):
+    """Classify an embedding failure as (code, detail); detail never contains page text."""
+    if isinstance(exc, ServiceError):
+        return f"http-{exc.status}", exc.detail
+    if isinstance(exc, TimeoutError) or (isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, TimeoutError)):
+        return "timeout", ""
+    if isinstance(exc, OSError):
+        return "unavailable", _bounded(exc.reason if isinstance(exc, urllib.error.URLError) else exc)
+    # json.JSONDecodeError, a missing "embeddings" key, or a malformed vector from our own checks.
+    return "invalid-response", _bounded(exc if isinstance(exc, ValueError) else type(exc).__name__)
+
+
+class Deferral(Exception):
+    """A page that cannot be indexed now; ``reason`` is ``code`` or ``code: detail``."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _batches(values, size, max_chars):
+    batch, chars = [], 0
+    for value in values:
+        if batch and (len(batch) >= size or chars + len(value) > max_chars):
+            yield batch
+            batch, chars = [], 0
+        batch.append(value)
+        chars += len(value)
+    if batch:
+        yield batch
+
+
+def embed_in_batches(values, endpoint, model, batch_size, batch_chars, batch_timeout, dimension=None,
+                     on_batch=None):
+    """Embed ``values`` in bounded requests, each with its own timeout; all-or-nothing.
+
+    Raises ``Deferral`` naming the first failing batch. ``on_batch(count, chars)`` runs after each
+    successful request. Returns (vectors, dimension)."""
+    groups = list(_batches(values, batch_size, batch_chars))
+    vectors = []
+    for number, group in enumerate(groups, 1):
+        where = f"batch {number}/{len(groups)}"
+        try:
+            got = embeddings(group, endpoint, model, batch_timeout)
+            if len(got) != len(group):
+                raise ValueError("invalid embedding count")
+            if dimension is None and got:
+                dimension = len(got[0])
+            if any(not valid_vector(vector, dimension) for vector in got):
+                raise ValueError("incompatible embedding dimensions or values")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            code, detail = failure(exc)
+            if code == "timeout":
+                detail = f"no response within {batch_timeout:g}s"
+            raise Deferral(f"{code}: {detail} ({where})" if detail else f"{code} ({where})") from None
+        vectors.extend(got)
+        if on_batch:
+            on_batch(len(group), sum(map(len, group)))
+    return vectors, dimension
+
+
+def probe_model(endpoint, model, timeout=8.0):
+    """Embed one short fixed string; report whether the model loads and Ollama's own error if not."""
+    result = {"model": model, "loads": False, "code": None, "error": None, "dimension": None}
+    started = time.perf_counter()
+    try:
+        url = local_endpoint(endpoint)
+    except ValueError as exc:
+        return {**result, "code": "invalid-endpoint", "error": _bounded(exc), "seconds": 0.0}
+    try:
+        result.update({"loads": True, "dimension": len(embeddings([PROBE_INPUT], url, model, timeout)[0])})
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        code, detail = failure(exc)
+        result.update({"loads": False, "code": code,
+                       "error": f"no response within {timeout:g}s" if code == "timeout" else detail or None})
+    result["seconds"] = round(time.perf_counter() - started, 3)
     return result
 
 
@@ -494,15 +618,60 @@ def input_vector_cache(cache):
     return entry
 
 
+COVERAGE_HEAD_BYTES = 4 << 20
+COVERAGE_FULL_PARSE_BYTES = 256 << 20
+_HASH = re.compile(r"[0-9a-f]{64}")
+
+
+def read_coverage(path):
+    """Return {page: contentHash} for the cached pages, or None when the cache is unreadable.
+
+    Current caches carry a ``coverage`` map that sorts ahead of every vector map, so a bounded
+    prefix read suffices. Caches written before it need one full parse (size-capped) until the
+    next build. Never validates vectors or contacts any service."""
+    def valid(value):
+        return (isinstance(value, dict)
+                and all(isinstance(rel, str) and isinstance(h, str) and _HASH.fullmatch(h) for rel, h in value.items()))
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        with path.open("rb") as stream:
+            head = stream.read(COVERAGE_HEAD_BYTES).decode("utf-8", errors="ignore")
+        marker = head.find('"coverage":') if head.startswith('{"buildStats":') else -1
+        if marker >= 0:
+            try:
+                value, _ = json.JSONDecoder().raw_decode(head, marker + len('"coverage":'))
+            except ValueError:
+                value = None
+            if valid(value):
+                return value
+        if path.stat().st_size > COVERAGE_FULL_PARSE_BYTES:
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        pages = data.get("pages") if isinstance(data, dict) and data.get("version") == CACHE_VERSION else None
+        if not isinstance(pages, dict):
+            return None
+        value = {rel: entry.get("contentHash") for rel, entry in pages.items() if isinstance(entry, dict)}
+        return value if valid(value) and len(value) == len(pages) else None
+    except (OSError, ValueError):
+        return None
+
+
 def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000,
-          output=DEFAULT_CACHE):
-    """Build explicitly; missing service removes stale changed entries and defers them."""
+          output=DEFAULT_CACHE, batch_size=DEFAULT_BATCH_SIZE, batch_timeout=DEFAULT_BATCH_TIMEOUT,
+          batch_chars=DEFAULT_BATCH_CHARS):
+    """Build explicitly; missing service removes stale changed entries and defers them.
+
+    ``timeout`` bounds the model-identity checks; each embedding request has ``batch_timeout``.
+    ``deferred`` lists the deferred paths; ``deferredReasons`` maps each to its reason."""
     vault = Path(vault).resolve()
     endpoint = local_endpoint(endpoint)
     if not isinstance(model, str) or not model.strip():
         raise ValueError("an explicit installed model name is required")
     if max_chars < 64 or target_chars < 1 or target_chars > max_chars:
         raise ValueError("invalid chunk size settings")
+    if batch_size < 1 or batch_chars < 1 or not batch_timeout > 0:
+        raise ValueError("invalid embedding batch settings")
     output = _INDEX.safe_output(vault, output)
     started = time.perf_counter()
     initial_identity = _INDEX.output_identity(output)
@@ -519,7 +688,7 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
                       and previous_inputs.get("options") == {})
     pool = dict(previous_inputs["vectors"]) if compatible else {}
     dimension = previous_inputs["dimension"] if compatible else None
-    embedded_inputs = embedded_chars = reused_inputs = 0
+    embedded_inputs = embedded_chars = reused_inputs = embed_requests = 0
     existing = old["pages"]
     pages = {}
     changed = []
@@ -550,31 +719,35 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
                 reused_inputs += len(hashes)
         else:
             changed.append(rel)
-    deferred = []
+    deferred = {}
+
+    def counted(count, chars):
+        nonlocal embedded_inputs, embedded_chars, embed_requests
+        embedded_inputs += count
+        embedded_chars += chars
+        embed_requests += 1
+
     for rel in changed:
         try:
             units = text_units(projection.current(source_text[rel]), max_chars)
             inputs = [unit["text"] for unit in units]
             hashes = [sha256(value) for value in inputs]
             if not digest:
-                raise ValueError("installed model identity is unverified; no document inference")
+                raise Deferral("unverified-model: installed model identity could not be verified")
             missing = {sha256(value): value for value in inputs if sha256(value) not in pool}
             reused_inputs += len(hashes) - len(missing)
             if missing:
-                embedded_inputs += len(missing)
-                embedded_chars += sum(map(len, missing.values()))
-                new_vectors = embeddings(list(missing.values()), endpoint, model, timeout)
-                if len(new_vectors) != len(missing):
-                    raise ValueError("invalid embedding count")
-                if dimension is None and new_vectors:
-                    dimension = len(new_vectors[0])
-                if any(not valid_vector(v, dimension) for v in new_vectors):
-                    raise ValueError("incompatible embedding dimensions or values")
+                new_vectors, dimension = embed_in_batches(
+                    list(missing.values()), endpoint, model, batch_size, batch_chars, batch_timeout,
+                    dimension, counted)
                 pool.update(zip(missing, new_vectors))
             vectors = [pool[key] for key in hashes]
             items = document_chunks(rel, source_text[rel], vectors, max_chars, target_chars)
-        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
-            deferred.append(rel)
+        except Deferral as exc:
+            deferred[rel] = exc.reason
+            continue
+        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+            deferred[rel] = f"page-error: {type(exc).__name__}"
             continue
         pages[rel] = {"contentHash": sha256(source_text[rel]), "model": model,
                       "modelDigest": digest, "settings": settings, "chunks": items,
@@ -594,8 +767,10 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
                 raise OSError("source page changed during semantic build")
         except OSError:
             pages.pop(rel, None)
-            deferred.append(rel)
-    deferred = sorted(set(deferred) | (set(current_paths) - set(source_text)))
+            deferred[rel] = "source-changed"
+    for rel in set(current_paths) - set(source_text):
+        deferred[rel] = "source-changed"
+    deferred = dict(sorted(deferred.items()))
     # Omitted pages are deleted; failed or racing changed pages are intentionally absent.
     if digest and model_digest(endpoint, model, timeout) != digest:
         raise ValueError("installed model identity changed during build; refusing publication")
@@ -612,9 +787,11 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
     stats = {"embeddedInputs": embedded_inputs, "embeddedChars": embedded_chars,
              "reusedInputs": reused_inputs, "prepublishSeconds": time.perf_counter() - started}
     result = {"version": CACHE_VERSION, "pages": pages, "inputScheme": INPUT_SCHEME,
+              "coverage": {rel: entry["contentHash"] for rel, entry in pages.items()},
               "inputVectors": vector_cache, "settings": settings, "buildStats": stats}
     publish_cache(vault, result, output, expected_identity=initial_identity, verify_sources=True)
     surviving_pages = set(pages)
     return {"indexed": len(indexed_pages & surviving_pages), "reused": len(reused_pages & surviving_pages),
-            "deferred": deferred, "modelDigest": digest, "cache": output, "cacheBytes": output.stat().st_size,
+            "deferred": list(deferred), "deferredReasons": deferred, "embedRequests": embed_requests,
+            "modelDigest": digest, "cache": output, "cacheBytes": output.stat().st_size,
             "buildSeconds": time.perf_counter() - started, **stats}

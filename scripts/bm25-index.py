@@ -363,7 +363,9 @@ def main():
     parser.add_argument("--semantic-chunks", action="store_true", help="also explicitly build optional local semantic chunk cache")
     parser.add_argument("--ollama-url", default="http://127.0.0.1:11434", help="loopback Ollama URL for explicit semantic chunk builds")
     parser.add_argument("--ollama-model", default="qwen3-embedding:4b", help="already-installed embedding model; no download is attempted")
-    parser.add_argument("--timeout", type=float, default=8.0, help="embedding request timeout in seconds")
+    parser.add_argument("--timeout", type=float, default=8.0, help="model-identity timeout in seconds (default: 8)")
+    parser.add_argument("--batch-size", type=int, help="maximum inputs per embedding request (default: 16)")
+    parser.add_argument("--batch-timeout", type=float, help="timeout in seconds for each embedding batch request (default: 60)")
     parser.add_argument("--chunk-max-chars", type=int, default=1800, help="maximum source characters per semantic chunk")
     parser.add_argument("--chunk-target-chars", type=int, default=1000, help="target source characters per semantic chunk")
     args = parser.parse_args()
@@ -381,12 +383,17 @@ def main():
         try:
             from module_loading import load_source
             module = load_source("semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
+            batching = {key: value for key, value in (("batch_size", args.batch_size), ("batch_timeout", args.batch_timeout)) if value is not None}
             result = module.build(args.vault, args.ollama_url, args.ollama_model,
                                   timeout=args.timeout, max_chars=args.chunk_max_chars,
-                                  target_chars=args.chunk_target_chars)
+                                  target_chars=args.chunk_target_chars, **batching)
             print(f"Semantic chunks: indexed {result['indexed']}, reused {result['reused']}, deferred {len(result['deferred'])}; "
                   f"embedded {result['embeddedInputs']} inputs/{result['embeddedChars']} chars, reused {result['reusedInputs']} inputs; "
                   f"{result['buildSeconds']:.3f}s, {result['cacheBytes']} cache bytes")
+            for rel, reason in list(result["deferredReasons"].items())[:20]:
+                print(f"Deferred {rel}: {reason}")
+            if len(result["deferredReasons"]) > 20:
+                print(f"... and {len(result['deferredReasons']) - 20} more deferred pages")
         except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
             print(f"Semantic chunks unavailable ({exc}); page-level BM25 remains available", file=__import__("sys").stderr)
 

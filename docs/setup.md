@@ -317,8 +317,9 @@ still exits 0 with a valid config and supported Python.
   prerequisite was verified now; `supported` means local prerequisites exist
   but readiness depends on a service doctor deliberately does not probe (the
   loopback embedding service for `semanticRerank`); `unavailable` names a
-  missing or invalid local prerequisite; `unknown` means a check could not
-  decide. A missing optional parser, semantic cache, or Ollama never marks
+  missing or invalid local prerequisite; `stale` (`semanticRerank` only)
+  means the semantic cache exists but does not cover the current pages;
+  `unknown` means a check could not decide. A missing optional parser, semantic cache, or Ollama never marks
   local Markdown reads or BM25 search as broken; a stale or missing index
   makes `lexicalSearch` (and the BM25-fused `semanticRerank`) unavailable,
   and search still falls back to generated navigation. An invalid selected
@@ -562,6 +563,49 @@ vectors are not live model-quality evidence. The separate
 [read-only evaluation command](retrieval-evaluation.md) uses reviewed paired
 EN/IT intents and temporal evidence on prepared private snapshots. Live runs are
 explicit, never CI dependencies, and do not install models or refresh caches.
+
+#### Batching, deferral reasons, coverage and the model probe
+
+A build sends each page's missing inputs to `/api/embed` in bounded batches: at
+most `--batch-size` inputs (default 16) and 16,000 characters per request. The
+character cap keeps a batch of long units well inside the per-batch timeout: it
+is about 14 s at the slowest throughput measured so far (`qwen3-embedding:4b`,
+about 1,100 characters/s), against `--batch-timeout` (default 60 s). That timeout
+applies to each embedding request only; `--timeout` (default 8 s) covers the
+model-identity checks of a build and every query-time request. A page whose
+batches all succeed is indexed; if any batch fails the whole page is deferred
+(its vectors are discarded, never mixed into the cache). Each deferred page gets a
+reason, never page text. `build --json` keeps `semantic.deferred` as the list of
+paths and adds `semantic.deferredReasons` (path to reason) and `embedRequests`;
+the `bm25-index.py` build prints one `Deferred <path>: <reason>` line per page
+(first 20). Reasons are `timeout: …`, `http-<status>: <Ollama error message>`
+(message bounded to 300 characters; omitted when the body is not Ollama's JSON
+`{"error": …}`), `unavailable: …` (service unreachable), `invalid-response: …`,
+`unverified-model: …` (installed identity could not be verified) and
+`source-changed` (the page changed or vanished during the build), each with a
+`(batch n/m)` suffix when a batch failed.
+
+`search --hybrid` (CLI, Pi `wiki_search`, MCP) returns `semanticCoverage`:
+`indexed` pages whose cached vectors are current for the selected model,
+`total` eligible pages, `stale` pages cached but not usable now (changed since the
+build, another model, identity or settings) and `missing` pages with no cache
+entry (new, or deferred by the last build). Without `--json` the CLI prints a
+`Semantic coverage:` line on stderr. `doctor` computes the same counts offline
+from page content hashes (model identity is not checked):
+`capabilities.semanticRerank` becomes state `stale` (reason
+`semantic-cache-stale`) when pages are not covered, and carries `coverage` when
+it is complete too. A cache built by this version lists page hashes in a small
+leading `coverage` map that doctor reads without parsing vectors; a cache from an
+older version is parsed in full once (up to 256 MiB) until the next build
+rewrites it.
+
+`doctor --probe-semantic [--ollama-url …] [--ollama-model …] [--timeout …]` is an
+explicit opt-in: it sends one fixed short string to the loopback endpoint and
+adds `capabilities.semanticRerank.probe` (`loads`, `code`, `error`, `dimension`,
+`seconds`). A model that does not load, for example HTTP 500 `wrong number of
+tensors`, shows Ollama's message (bounded, control characters removed) and moves
+a `supported` or `stale` capability to `unavailable` (`model-load-failed`). Default
+`doctor`, Pi `wiki_doctor` and the MCP tool never touch the network.
 
 Embedding operations default to `qwen3-embedding:4b`. Use `--ollama-model` to
 select another already-installed model. Old-model semantic vectors are excluded

@@ -368,6 +368,16 @@ first explicit compatible build populates the input cache. Builds report real
 input/character counts, duration and cache size. Cached semantic searches embed
 only the query, never missing documents or the legacy page-head shortlist.
 
+Builds send missing inputs in bounded `/api/embed` batches (default 16 inputs and
+16,000 characters; `--batch-size`) with a per-batch timeout (default 60 s;
+`--batch-timeout`) that is separate from the 8 s query/identity `--timeout`. A
+page is indexed only when every batch succeeds; otherwise it is deferred and the
+build names a reason for it (`deferredReasons`). `search --hybrid` reports
+`semanticCoverage` (indexed, total, stale and missing pages), `doctor` reports the
+same for the cache with a `stale` `semanticRerank` state, and `doctor
+--probe-semantic` (opt-in, loopback only) checks that the model loads and shows
+Ollama's error if it does not. See [the setup guide](docs/setup.md#local-retrieval).
+
 The [read-only evaluator](docs/retrieval-evaluation.md) uses privately reviewed
 paired EN/IT gold and prepared disposable snapshots. Its live quality results
 are separate from deterministic CI and do not authorize a model/fusion change.

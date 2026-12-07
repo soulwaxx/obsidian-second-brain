@@ -154,12 +154,54 @@ def _safe_cache_path(vault):
     return path
 
 
-def _valid_semantic_pages(vault, model, endpoint, timeout):
-    """Load only well-formed vectors whose page and exact source spans are current."""
-    chunk_module = load_source("retrieve_semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
+def _chunk_module():
+    return load_source("retrieve_semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
+
+
+def _coverage(vault, chunk_module, usable, cached):
+    """Count eligible pages: indexed (usable now), stale (cached but not usable), missing (not cached)."""
+    eligible = [path.relative_to(vault).as_posix() for path in chunk_module._page_list(vault)]
+    indexed = sum(1 for page in eligible if page in usable)
+    stale = sum(1 for page in eligible if page not in usable and page in cached)
+    return {"indexed": indexed, "total": len(eligible), "stale": stale, "missing": len(eligible) - indexed - stale}
+
+
+def semantic_cache_coverage(vault):
+    """Offline, read-only coverage for doctor: page content hashes against the cache; None if unknown.
+
+    The installed model identity is not checked (that needs the service); search reports it."""
+    chunk_module = _chunk_module()
+    vault = Path(vault)
+    cached = chunk_module.read_coverage(_safe_cache_path(vault))
+    if cached is None:
+        return None
+    usable = set()
+    for relative, content_hash in cached.items():
+        try:
+            source = _index_module.projection.read_source(vault / relative)
+        except OSError:
+            continue
+        if hashlib.sha256(source.encode("utf-8")).hexdigest() == content_hash:
+            usable.add(relative)
+    return _coverage(vault, chunk_module, usable, cached)
+
+
+def _valid_semantic_pages(vault, model, endpoint, timeout, coverage=None):
+    """Load only well-formed vectors whose page and exact source spans are current.
+
+    When ``coverage`` is a dict it is filled with the page counts of ``_coverage``."""
+    chunk_module = _chunk_module()
     path = _safe_cache_path(vault)
+
+    def report(pages, cached):
+        if coverage is not None:
+            try:
+                coverage.update(_coverage(vault, chunk_module, pages, cached))
+            except OSError:
+                pass
+        return chunk_module, pages
     if not path.is_file():
-        return chunk_module, {}
+        return report({}, {})
     cache = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(cache, dict) or cache.get("version") != chunk_module.CACHE_VERSION or not isinstance(cache.get("pages"), dict):
         raise ValueError("unsupported or malformed semantic cache")
@@ -171,7 +213,7 @@ def _valid_semantic_pages(vault, model, endpoint, timeout):
     if model_digest is None:
         # Unverified identity cannot establish that cached document vectors still
         # match the installed model, even if a query embedding can be obtained.
-        return chunk_module, {}
+        return report({}, cache["pages"])
     pages = {}
     for relative, entry in sorted(cache["pages"].items()):
         rel = Path(relative)
@@ -217,7 +259,7 @@ def _valid_semantic_pages(vault, model, endpoint, timeout):
                                 "pageHash": digest, "displaySource": _index_module.projection.current(source)})
         if good_chunks:
             pages[relative] = good_chunks
-    return chunk_module, pages
+    return report(pages, cache["pages"])
 
 
 def _cosine(left, right):
@@ -230,9 +272,11 @@ def _cosine(left, right):
     return sum(a * b for a, b in zip(left, right)) / (left_norm * right_norm)
 
 
-def semantic_candidates(query, vault, endpoint, model, timeout):
-    """Return deterministic semantic chunk ranks; all failures are handled by caller."""
-    chunk_module, pages = _valid_semantic_pages(vault, model, endpoint, timeout)
+def semantic_candidates(query, vault, endpoint, model, timeout, coverage=None):
+    """Return deterministic semantic chunk ranks; all failures are handled by caller.
+
+    A ``coverage`` dict is filled from the cache before any query embedding is requested."""
+    chunk_module, pages = _valid_semantic_pages(vault, model, endpoint, timeout, coverage)
     if not pages:
         return []
     url = chunk_module.local_endpoint(endpoint)
@@ -293,6 +337,13 @@ def fuse_ranks(lexical, semantic):
         page_chunks[page][1][0] if page_chunks[page][1] else MAX_SEMANTIC_CANDIDATES + 1,
         lexical_rank.get(page, MAX_SEMANTIC_CANDIDATES + 1), page))
     return ranked, page_chunks
+
+
+def coverage_note(coverage):
+    note = f"Semantic coverage: {coverage['indexed']}/{coverage['total']} pages"
+    if coverage["indexed"] < coverage["total"]:
+        note += f" ({coverage['stale']} stale, {coverage['missing']} not indexed); rebuild with build --semantic-chunks"
+    return note
 
 
 def hybrid_results(query, data, vault, lexical, endpoint, model, timeout, limit, *, semantic=None):
@@ -360,7 +411,13 @@ def main():
         if (args.hybrid or args.rerank) and not date:
             try:
                 if args.hybrid:
-                    semantic = semantic_candidates(args.query, vault, args.ollama_url, args.ollama_model, args.timeout)
+                    coverage = {}
+                    try:
+                        semantic = semantic_candidates(args.query, vault, args.ollama_url, args.ollama_model,
+                                                       args.timeout, coverage)
+                    finally:
+                        if coverage and coverage["indexed"] < coverage["total"]:
+                            print(coverage_note(coverage), file=__import__("sys").stderr)
                     if not semantic:
                         raise ValueError("no current compatible semantic evidence; explicit rebuild/identity verification required")
                     hybrid = hybrid_results(args.query, data, vault, results, args.ollama_url,
