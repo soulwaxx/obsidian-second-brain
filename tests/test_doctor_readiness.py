@@ -136,10 +136,14 @@ class DoctorReadinessTests(unittest.TestCase):
         if okf["counts"] is not None:
             self.assertEqual(set(okf["counts"]), OKF_BLOCKING)
             self.assertEqual(set(okf["informational"]), {"unprefixedExtensionKeys", "nonConceptMarkdown", "unresolvedPaths"})
-        for action in okf["nextActions"]:  # a planned command: manual, never an argv
-            self.assertTrue(action["manual"] and action["argv"] is None and not action["mutates"], action)
-            self.assertIn("Planned, not yet available", action["summary"])
-            self.assertIn("okf-upgrade", action["summary"])
+        for action in okf["nextActions"]:  # the read-only okf-upgrade report or plan: an argv, never an apply
+            self.assertIn(action["code"], {"okf-upgrade-report", "okf-upgrade-plan"})
+            self.assertEqual(action["argv"][0], sys.executable)
+            self.assertEqual(Path(action["argv"][1]), ROOT / "scripts/obsidian-second-brain.py")
+            self.assertEqual(action["argv"][2:7], ["okf-upgrade", "--vault", report["vault"], "--to", "0.3"])
+            self.assertFalse(FORBIDDEN_TOKENS & set(action["argv"]), action)  # never --apply or --confirm
+            self.assertFalse(action["manual"] or action["mutates"] or action["requiresReview"], action)
+            self.assertTrue((ROOT / action["doc"].split("#")[0]).is_file(), action)
         self.assertEqual(report["schemaVersion"], 1)
         self.assertEqual(sorted(report["capabilities"]), sorted(CAPABILITIES))
         for name, capability in report["capabilities"].items():
@@ -569,8 +573,9 @@ class DoctorReadinessTests(unittest.TestCase):
         self.assertEqual([action["code"] for action in okf["nextActions"]], ["okf-upgrade-report"])
         self.assertIn(f"okf-upgrade --vault {self.vault}", okf["nextActions"][0]["summary"].replace("'", ""))
         # No extra flag: `okf-upgrade --vault V --to 0.3` is itself the read-only report (#86 A1, choice 4).
+        self.assertEqual(okf["nextActions"][0]["argv"][7:], [])
         self.assertNotIn("--report", okf["nextActions"][0]["summary"])
-        self.assertTrue(okf["nextActions"][0]["summary"].endswith("--to 0.3` lists every page behind the blocking counts."))
+        self.assertNotIn("planned", okf["nextActions"][0]["summary"].lower())
         human = self.run_cli("doctor").stdout
         self.assertIn("OKF upgrade: declared 0.2, not ready for 0.3 (2 status outside draft/stable/deprecated, 1 legacy string sources", human)
         self.assertEqual(tree_snapshot(self.vault, self.config.parent), before)  # read-only
@@ -589,6 +594,8 @@ class DoctorReadinessTests(unittest.TestCase):
         self.assertEqual((okf["ready"], okf["declared"], set(okf["counts"].values())), (True, "0.2", {0}))
         self.assertEqual(okf["informational"]["unprefixedExtensionKeys"], 1)  # informational: never blocks
         self.assertEqual([action["code"] for action in okf["nextActions"]], ["okf-upgrade-plan"])
+        self.assertEqual(okf["nextActions"][0]["argv"][7:], ["--plan", "--steps", "version"])  # the version bump, read-only
+        self.assertEqual(okf["nextActions"][0]["env"], {"OBSIDIAN_AGENT_CONFIG": str(self.config)})
         self.assertNotIn("OKF upgrade:", self.run_cli("doctor").stdout)
 
     def test_okf_upgrade_with_declared_target_and_no_findings_has_no_action(self):

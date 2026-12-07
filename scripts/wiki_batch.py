@@ -26,7 +26,11 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 MIDDLEWARE = PACKAGE_ROOT / "skills/wiki/scripts/okf_mw"
 SECRETS = load_source("wiki_batch_secret_scan", str(MIDDLEWARE / "secret_scan.py"))
 BM25_SCRIPT = PACKAGE_ROOT / "scripts/bm25-index.py"
-AUTHORITIES = {"wiki-page", "source-capture", "wiki-ledger"}
+# `okf-upgrade` is CLI-only (never an MCP or Pi tool): wiki-page rules plus the root `wiki/index.md`, whose
+# `okf_version` only that command changes (`scripts/okf_upgrade.py`).
+AUTHORITIES = {"wiki-page", "okf-upgrade", "source-capture", "wiki-ledger"}
+PAGE_AUTHORITIES = {"wiki-page", "okf-upgrade"}
+ROOT_INDEX = "wiki/index.md"
 REVIEW_DIFF_CHARS = 1500  # per-path excerpt in review(); keeps the MCP inspect summary far below the 64 KiB result cap
 
 
@@ -84,13 +88,14 @@ def validate_bundle(bundle: Any) -> dict:
 
 def _authority_path(authority: str, rel: PurePosixPath) -> None:
     parts = rel.parts
-    if authority == "wiki-page":
+    if authority in PAGE_AUTHORITIES:
         if len(parts) < 2 or parts[0] != "wiki" or not rel.name.lower().endswith(".md"):
-            raise BatchError("wiki-page authority is limited to Markdown under wiki/")
-        if rel.name.casefold() in {"index.md", "log.md", "_plan.md"}:
-            raise BatchError("index.md, log.md, and _plan.md are lifecycle/middleware-owned")
-        if any(part.startswith(".") for part in parts[1:]):
-            raise BatchError("hidden wiki paths are not batch destinations")
+            raise BatchError(f"{authority} authority is limited to Markdown under wiki/")
+        if not (authority == "okf-upgrade" and rel.as_posix() == ROOT_INDEX):
+            if rel.name.casefold() in {"index.md", "log.md", "_plan.md"}:
+                raise BatchError("index.md, log.md, and _plan.md are lifecycle/middleware-owned")
+            if any(part.startswith(".") for part in parts[1:]):
+                raise BatchError("hidden wiki paths are not batch destinations")
     elif authority == "source-capture":
         if len(parts) < 3 or parts[:2] != (".raw", "agent-captures") or rel.suffix.casefold() not in {".md", ".txt"}:
             raise BatchError("source-capture authority is limited to Markdown/text beneath .raw/agent-captures/")
@@ -215,12 +220,12 @@ def _current_bytes(vault: Path, op: dict, authority: str) -> bytes | None:
 def _validate_draft(vault: Path, op: dict, authority: str, preimage: bytes | None | object = _CURRENT) -> None:
     """Validate a draft. `preimage` is the destination's text before the batch (default: read it now)."""
     content = op["content"]
-    if authority in {"wiki-page", "wiki-ledger"}:
+    if authority in PAGE_AUTHORITIES | {"wiki-ledger"}:
         # Refuse before approval and again before publication/recovery; apply,
         # recover, and every client wrapper reach this function. Only findings new
         # relative to the current destination are refused, so migrating or
         # re-baselining a legacy page that already matches is not blocked.
-        page = authority == "wiki-page"
+        page = authority in PAGE_AUTHORITIES
         if SECRETS.refusal_for_content(op["path"], content, page=page):
             if preimage is _CURRENT:
                 preimage = _current_bytes(vault, op, authority)
@@ -228,9 +233,20 @@ def _validate_draft(vault: Path, op: dict, authority: str, preimage: bytes | Non
             refusal = SECRETS.refusal_for_content(op["path"], content, page=page, baseline=baseline)
             if refusal:
                 raise BatchError(refusal)
-    if authority == "wiki-page":
+    if authority in PAGE_AUTHORITIES:
         if not (vault / "wiki").is_dir() or (vault / "wiki").is_symlink():
             raise BatchError("wiki directory is missing or symlinked")
+        if op["path"] == ROOT_INDEX:
+            # The bundle's own root index: validate it where it would live (named index.md under a `wiki` directory).
+            with tempfile.TemporaryDirectory() as staging:
+                draft = Path(staging) / ROOT_INDEX
+                draft.parent.mkdir()
+                draft.write_text(content, encoding="utf-8", newline="")
+                result = subprocess.run([sys.executable, str(MIDDLEWARE / "validate.py"), str(draft), "--wiki", str(draft.parent)],
+                                        text=True, capture_output=True)
+            if result.returncode:
+                raise BatchError("draft root index failed OKF validation: " + (result.stdout + result.stderr).strip())
+            return
         fd, temp = tempfile.mkstemp(suffix=".md")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
@@ -829,8 +845,12 @@ def batch_status(vault: Path, limit: int = 20) -> dict:
         os.close(dir_fd)
 
 
-def batch_for_plan(vault: Path, plan_hash: str) -> str:
-    """Batch ID of the unique unfinished wiki-page journal for an approved plan hash (else its completed one), for MCP recovery."""
+def batch_for_plan(vault: Path, plan_hash: str, *, field: str = "planHash", authority: str = "wiki-page") -> str:
+    """Batch ID of the unique unfinished journal of `authority` for an approved plan hash (else its completed one), for MCP recovery.
+
+    `field` names the journal key holding the hash: `planHash`, or `cliPlanHash` for the CLI approval hash of
+    a batch applied with a CLI binding (`okf-upgrade`).
+    """
     vault = Path(vault).resolve(strict=True)
     try:
         dir_fd = LIFECYCLE.secure_dir(vault / ".vault-meta/lifecycle/batches", create=False)
@@ -846,7 +866,7 @@ def batch_for_plan(vault: Path, plan_hash: str) -> str:
             journal = _load_journal(vault, name[:-5])
         except (OSError, ValueError, TypeError, BatchError):
             continue
-        if journal["planHash"] == plan_hash and journal["authority"] == "wiki-page":
+        if journal.get(field) == plan_hash and journal["authority"] == authority:
             matches.append(journal)
     unfinished = [item for item in matches if item["phase"] not in {"complete", "rolled-back"}]
     if len(unfinished) > 1:
@@ -991,7 +1011,7 @@ def _record_lifecycle(vault: Path, journal: dict, entry: dict) -> None:
 
 
 def _prepare_lifecycle(vault: Path, journal: dict, config: Path) -> None:
-    if journal["authority"] != "wiki-page":
+    if journal["authority"] not in PAGE_AUTHORITIES:
         return
     for i, entry in enumerate(journal["entries"]):
         _require_approved_config(journal, config)
@@ -1082,7 +1102,7 @@ def _publish(vault: Path, journal: dict, finalize: bool = True,
         finally:
             os.close(parent)
 
-    if authority == "wiki-page" and finalize:
+    if authority in PAGE_AUTHORITIES and finalize:
         for entry in journal["entries"]:
             if not entry["recorded"]:
                 _require_approved_config(journal, config)
@@ -1258,7 +1278,7 @@ def rollback(vault: Path, batch_id: str, config: Path | None = None) -> dict:
             journal["phase"] = "rollback-conflict"
             _save_journal(vault, journal)
             return {"batchId": batch_id, "phase": journal["phase"], "rolledBack": False, "conflicts": conflicts}
-        if journal["authority"] == "wiki-page":
+        if journal["authority"] in PAGE_AUTHORITIES:
             for entry in journal["entries"]:
                 if entry["captured"] and not entry["recorded"]:
                     _record_lifecycle(vault, journal, entry)

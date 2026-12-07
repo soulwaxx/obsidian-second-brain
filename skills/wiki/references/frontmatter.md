@@ -68,7 +68,7 @@ leniently.
   keyed to a source `id` (see `markdown-standards.md`), not a body
   `# Citations` list. Legacy scalar and string-list `sources` remain accepted
   under v0.2 only; a v0.3 bundle rejects them with a message that names
-  `okf-upgrade`, the planned migration command. New bundles use mappings rather
+  `okf-upgrade`, the package migration command. New bundles use mappings rather
   than a fabricated singleton URL.
 
   ```yaml
@@ -102,7 +102,7 @@ leniently.
   on other values (one entry per page; its Markdown report groups them by
   value), and `doctor` counts the pages in `okfUpgrade`. Write only the three values on new pages; a legacy value
   (`active`, `developing`, `historical`, …) stays valid under v0.2 and is
-  reviewed in a migration, never guessed.
+  migrated with `okf-upgrade` from a mapping file the user reviews, never guessed.
 - `superseded_by` (string) — one path (see **Path fields**) to the concept
   that replaces a `status: deprecated` concept (type-checked under a v0.3
   bundle). To retire a page, keep the file, set `status: deprecated`, and add

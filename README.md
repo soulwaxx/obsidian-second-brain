@@ -266,10 +266,16 @@ obsidian-second-brain doctor --json
 obsidian-second-brain evidence-report --json
 obsidian-second-brain source-check --root-id research-notes --source-root "/absolute/path/to/selected sources" --json
 obsidian-second-brain source-record --locator https://example.test/report --source /absolute/path/to/report.pdf
+obsidian-second-brain okf-upgrade --vault "/absolute/path/to/vault" --to 0.3 --json
 ```
 
 `source-record` prints a valid source record (its ID is derived from the locator
 and content hash; see [source record identity](docs/source-baselines.md#source-record-identity)).
+`okf-upgrade` is the reviewed way to move a vault to OKF 0.3: that command is a
+read-only readiness report, and `--plan`, `--apply --confirm <planHash>` and
+`--recover --confirm <planHash>` follow the usual preview, confirm and recover
+flow through the batch engine. It is CLI-only (no MCP or Pi tool) and never runs
+implicitly; see [the upgrade guide](docs/setup.md#upgrade-a-vault-to-okf-v03-okf-upgrade).
 
 Pi and Claude plugin installation does not necessarily put that npm bin on
 shell `PATH`. If `command -v obsidian-second-brain` fails, do not install a

@@ -404,10 +404,88 @@ command does): the section stays present, with `skipped: true`,
 `reason: "skipped"`, `counts: null` and no `nextActions`, and the human report
 prints nothing for it. Pi and MCP `wiki_doctor` always run the full scan. The
 human report adds one `OKF upgrade:` line only when the bundle is not ready, or
-is ready but unresolved paths would become dead links. The next action names
-the planned `obsidian-second-brain okf-upgrade --vault <vault> --to 0.3`
-command, which without further flags is the read-only report; it is manual
-with no `argv` because the command does not exist yet (#100 part c).
+is ready but unresolved paths would become dead links. The next action is an
+`argv` for the read-only `okf-upgrade --vault <vault> --to 0.3` report (which
+lists the pages behind the counts), or, when the bundle is ready, for
+`--plan --steps version`, which only previews the version bump. Doctor never
+suggests `--apply`; see [the upgrade guide](#upgrade-a-vault-to-okf-v03-okf-upgrade).
+
+### Upgrade a vault to OKF v0.3 (`okf-upgrade`)
+
+`obsidian-second-brain okf-upgrade` (`scripts/okf_upgrade.py`) changes the
+frontmatter of many pages deterministically, so agents do not hand-edit it. It
+is a package-script operation: CLI only, not an MCP or Pi tool, never implicit
+on finalize or sync, and not available to an MCP-only agent. `--to` names the
+target version; only `0.3` exists, and a later version adds a step list rather
+than a new command.
+
+```sh
+V=/absolute/path/to/vault
+obsidian-second-brain okf-upgrade --vault "$V" --to 0.3 [--json]            # read-only report
+obsidian-second-brain okf-upgrade --vault "$V" --to 0.3 --plan [--mapping m.json] [--steps status,sources,timestamps] [--assume-offset Z]
+obsidian-second-brain okf-upgrade --vault "$V" --to 0.3 <same arguments> --apply --confirm <planHash>
+obsidian-second-brain okf-upgrade --vault "$V" --to 0.3 --recover --confirm <planHash>
+```
+
+- **Report** counts every blocking and informational finding of
+  [the readiness section](#okf-v03-upgrade-readiness) and, with `--json`, lists
+  each page behind them (`findings`), plus the root `index.md` metadata and the
+  non-concept `.md` files. Without `--json` it prints counts and a few paths.
+- **Plan** prints, per page, the exact before and after lines of every edit and a
+  `planHash`; it writes nothing. A plan stops (exit 1, `planHash: null`) when a
+  `status` value has no mapping or a `superseded_by` target does not resolve, or
+  when the `version` step is refused; the findings it lists stay in the output.
+- **Apply** recomputes the whole plan and refuses (`stale-plan`) unless its hash
+  equals `--confirm`. The hash covers the vault, config identity, options,
+  mapping and the bytes of every page, so any source change since `--plan` makes
+  it stale; no plan file is stored. An unchanged repeat of a completed apply is
+  a no-op. All edits are one batch (authority `okf-upgrade`, journal under
+  `.vault-meta/lifecycle/batches`), finalized once: navigation, one `Update`
+  log bullet per changed page and the BM25 refresh. The batch engine has no page
+  or size cap on this path (the 20-page and 48 KiB limits are MCP-only); a
+  synthetic 300-page vault plans in about 13 s and applies in about 80 s.
+- **Recover** resumes an interrupted apply by the same `planHash` (the engine
+  recovers by batch ID; the journal maps the hash to it). Doctor lists an
+  unfinished batch as `cliOnly`.
+- **Re-plan** after a successful apply is empty: every step is idempotent.
+
+Steps (`--steps`, default `status,sources,timestamps`; `x-keys` and `version` are
+always explicit):
+
+| Step | Edit | Not edited, listed instead |
+|---|---|---|
+| `status` | `status` to one of `draft`, `stable`, `deprecated` from the mapping; the original value is kept under `keepOriginalAs` | values without a mapping (they stop the plan); `superseded` pages without a `supersededBy` entry |
+| `sources` | each legacy string or scalar entry becomes `{ resource, title }` | pages with an entry that is plain text, a dead link, or in a flow-style list (the whole page is skipped); mappings without `resource` (never synthesized) |
+| `timestamps` | appends `--assume-offset` (`Z` or `±hh:mm`) to date-times without an offset; date-only values stay | every naive value, while `--assume-offset` is absent |
+| `x-keys` | renames the top-level keys named in `renameKeys` to `x-osb-<name>` | keys already prefixed, OKF keys, nested keys |
+| `version` | sets `okf_version: "0.3"` in the root `wiki/index.md`, the rest of its frontmatter byte for byte | refused until the bundle, as this plan would leave it, has no blocking count |
+
+The mapping file (`--mapping`) is JSON; `status` is required whenever a page has
+a value outside the vocabulary, and nothing is guessed:
+
+```json
+{ "status": { "historical": "deprecated", "developing": "draft", "active": "stable" },
+  "keepOriginalAs": "x-osb-status",
+  "supersededBy": { "concepts/old.md": "../concepts/new.md", "concepts/gone.md": null },
+  "renameKeys": ["related"] }
+```
+
+Decisions: a `superseded` page (status mapped to `deprecated`) is held back,
+without blocking other pages, until `supersededBy` names its replacement (a path
+that resolves from the page's directory under the v0.3 rule) or `null` for
+none. `id` is never added to a converted source: it joins a body footnote
+label, and a derived one would promise an attribution that does not exist. A
+Markdown link keeps its destination as `resource` when it resolves from the
+page's directory; when it resolves only from the bundle root (the §12.1
+fallback), `resource` is the path from the page's directory.
+
+Edits are minimal text edits inside the frontmatter block, computed with the
+YAML parser's node positions: unchanged values are never re-serialized, so
+comments, quoting, flow mappings, key order, nested unknown keys, CRLF and a BOM
+survive. A page that cannot be edited that way (YAML anchors, a flow-style
+`sources` list, a multi-line value, a key that already exists) is listed under
+`manualEdit` and left unchanged, and every edited page must re-parse to exactly
+the intended structure and validate under the current and the target version.
 
 ## Local retrieval
 
