@@ -172,7 +172,8 @@ def add_semantic_probe(output: dict[str, Any], url: str, model: str, timeout: fl
     probe = chunks.probe_model(url, model, timeout)
     capability = output["capabilities"]["semanticRerank"]
     capability["probe"] = probe
-    if not probe["loads"] and capability["state"] in {"supported", "stale"}:
+    # A refused endpoint says nothing about the model; only an embed or load failure relabels the state.
+    if not probe["loads"] and probe["code"] != "invalid-endpoint" and capability["state"] in {"supported", "stale"}:
         capability.update({"state": "unavailable", "reason": "model-load-failed",
                            "detail": f"{model} did not embed ({probe['code']}" + (f": {probe['error']}" if probe["error"] else "") + ")"})
 
@@ -237,7 +238,8 @@ def okf_upgrade_line(state: dict[str, Any]) -> str | None:
 
 # Readiness/capability discovery (schema v1). Additive to the legacy doctor keys:
 # it reuses the facts gathered above plus cheap static lstat/read checks, never
-# walks the vault, probes Ollama or the Obsidian app, writes, or runs suggestions.
+# probes Ollama or the Obsidian app, writes, or runs suggestions. Besides the OKF upgrade scan, the
+# semantic coverage hashes the eligible pages a semantic cache lists.
 CAPABILITY_COMMANDS = {
     "lexicalSearch": ["search", "build"],
     "spanReads": ["read --start/--end"],
@@ -247,6 +249,8 @@ CAPABILITY_COMMANDS = {
     "sourceChecks": ["source-check", "source-history"],
     "semanticRerank": ["search --hybrid", "build --semantic-chunks"],
 }
+COVERAGE_UNKNOWN_DETAIL = ("coverage unknown: the cache predates the coverage header; "
+                           "rebuild with `build --semantic-chunks` to report it")
 OBSIDIAN_GIT_CODES = ("obsidian-git-missing", "obsidian-git-invalid", "obsidian-git-incompatible", "obsidian-git-disabled")
 
 
@@ -532,9 +536,10 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
                                    f"{coverage['missing']} not indexed); the rest is BM25-only in --hybrid; rebuild with build --semantic-chunks",
                                    "semanticRerank", coverage=coverage)
         else:
+            detail = "cache present; the loopback embedding service is not probed; --hybrid keeps BM25 results on failure"
             semantic = _capability("supported", "service-not-probed",
-                                   "cache present; the loopback embedding service is not probed; --hybrid keeps BM25 results on failure",
-                                   "semanticRerank", **({"coverage": coverage} if coverage else {}))
+                                   detail if coverage else f"{COVERAGE_UNKNOWN_DETAIL}; {detail}",
+                                   "semanticRerank", coverage=coverage)
     checks["schemaVersion"] = DOCTOR_SCHEMA_VERSION
     checks["capabilities"] = {
         "lexicalSearch": lexical,
@@ -845,6 +850,9 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool = False,
             response["semanticError"] = semantic_error
         if coverage:
             response["semanticCoverage"] = coverage
+        elif hybrid and not date_match:
+            response["semanticCoverage"] = None
+            response["semanticCoverageReason"] = f"coverage unknown: {semantic_error or 'the eligible pages could not be listed'}"
     except (OSError, UnicodeError, ValueError, KeyError, TypeError, OverflowError, json.JSONDecodeError) as exc:
         response["reason"] = f"retrieval unavailable ({exc}); use wiki/index.md navigation"
     return response
@@ -1282,9 +1290,11 @@ def main() -> int:
             print(f"Stage: {readiness['stage']}" + (f" ({readiness['reason']})" if readiness["reason"] else ""))
             for name, capability in output["capabilities"].items():
                 print(f"Capability {name}: {capability['state']}" + (f" ({capability['reason']})" if capability["reason"] else ""))
-                if "coverage" in capability:
+                if capability.get("coverage"):
                     coverage = capability["coverage"]
                     print(f"  Semantic coverage: {coverage['indexed']}/{coverage['total']} pages ({coverage['stale']} stale, {coverage['missing']} not indexed)")
+                elif "coverage" in capability:
+                    print("  Semantic coverage: unknown (rebuild with build --semantic-chunks to report it)")
                 if "probe" in capability:
                     probe = capability["probe"]
                     print(f"  Semantic probe: {probe['model']} " + (f"loads (dimension {probe['dimension']})" if probe["loads"] else
@@ -1313,8 +1323,10 @@ def main() -> int:
             if not output["results"]:
                 print(output.get("reason") or "No indexed matches; use wiki/index.md navigation.")
             print(f"Freshness: {output['freshness']}; fallback: {output['fallback']}", file=sys.stderr)
-            if "semanticCoverage" in output:
+            if output.get("semanticCoverage"):
                 print(RETRIEVAL_MODULE.coverage_note(output["semanticCoverage"]), file=sys.stderr)
+            elif output.get("semanticCoverageReason"):
+                print(f"Semantic {output['semanticCoverageReason']}", file=sys.stderr)
         else:
             print(json.dumps(output, ensure_ascii=False, sort_keys=True))
     return status

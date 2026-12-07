@@ -619,42 +619,30 @@ def input_vector_cache(cache):
 
 
 COVERAGE_HEAD_BYTES = 4 << 20
-COVERAGE_FULL_PARSE_BYTES = 256 << 20
 _HASH = re.compile(r"[0-9a-f]{64}")
 
 
 def read_coverage(path):
-    """Return {page: contentHash} for the cached pages, or None when the cache is unreadable.
+    """Return {page: contentHash} for the cached pages, or None when coverage is unknown.
 
     Current caches carry a ``coverage`` map that sorts ahead of every vector map, so a bounded
-    prefix read suffices. Caches written before it need one full parse (size-capped) until the
-    next build. Never validates vectors or contacts any service."""
-    def valid(value):
-        return (isinstance(value, dict)
-                and all(isinstance(rel, str) and isinstance(h, str) and _HASH.fullmatch(h) for rel, h in value.items()))
+    prefix read suffices. A cache without it (written before the header, or damaged) is never
+    parsed in full: doctor runs this on every call, including session start under a short
+    deadline, and a legacy cache can be hundreds of MiB. Its coverage stays unknown until the
+    next build rewrites it. Never validates vectors or contacts any service."""
     try:
         if path.is_symlink() or not path.is_file():
             return None
         with path.open("rb") as stream:
             head = stream.read(COVERAGE_HEAD_BYTES).decode("utf-8", errors="ignore")
         marker = head.find('"coverage":') if head.startswith('{"buildStats":') else -1
-        if marker >= 0:
-            try:
-                value, _ = json.JSONDecoder().raw_decode(head, marker + len('"coverage":'))
-            except ValueError:
-                value = None
-            if valid(value):
-                return value
-        if path.stat().st_size > COVERAGE_FULL_PARSE_BYTES:
+        if marker < 0:
             return None
-        data = json.loads(path.read_text(encoding="utf-8"))
-        pages = data.get("pages") if isinstance(data, dict) and data.get("version") == CACHE_VERSION else None
-        if not isinstance(pages, dict):
-            return None
-        value = {rel: entry.get("contentHash") for rel, entry in pages.items() if isinstance(entry, dict)}
-        return value if valid(value) and len(value) == len(pages) else None
+        value, _ = json.JSONDecoder().raw_decode(head, marker + len('"coverage":'))
     except (OSError, ValueError):
         return None
+    return value if (isinstance(value, dict) and all(
+        isinstance(rel, str) and isinstance(h, str) and _HASH.fullmatch(h) for rel, h in value.items())) else None
 
 
 def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000,

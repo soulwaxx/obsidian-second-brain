@@ -360,7 +360,8 @@ still exits 0 with a valid config and supported Python.
 Discovery reads the existing doctor facts plus a few static files (Obsidian Git
 manifest and enabled list, cache presence). Apart from the
 [OKF v0.3 upgrade readiness](#okf-v03-upgrade-readiness) scan it adds no vault walk beyond the
-existing retrieval freshness check, and it does not write vault/config/cache
+existing retrieval freshness check and the semantic coverage count (which lists the eligible
+pages and hashes those the semantic cache names), and it does not write vault/config/cache
 files or contact the network or the Obsidian app. For absolute selections,
 caller cwd does not affect it (relative selections keep the existing resolver's
 caller-cwd behavior): the vault comes from `--vault`, `OBSIDIAN_VAULT_PATH`,
@@ -582,8 +583,9 @@ the `bm25-index.py` build prints one `Deferred <path>: <reason>` line per page
 (message bounded to 300 characters; omitted when the body is not Ollama's JSON
 `{"error": …}`), `unavailable: …` (service unreachable), `invalid-response: …`,
 `unverified-model: …` (installed identity could not be verified) and
-`source-changed` (the page changed or vanished during the build), each with a
-`(batch n/m)` suffix when a batch failed.
+`source-changed` (the page changed or vanished during the build) and
+`page-error: <Type>` (an unexpected error while processing the page, named by its
+exception type only), each with a `(batch n/m)` suffix when a batch failed.
 
 `search --hybrid` (CLI, Pi `wiki_search`, MCP) returns `semanticCoverage`:
 `indexed` pages whose cached vectors are current for the selected model,
@@ -593,11 +595,18 @@ entry (new, or deferred by the last build). Without `--json` the CLI prints a
 `Semantic coverage:` line on stderr. `doctor` computes the same counts offline
 from page content hashes (model identity is not checked):
 `capabilities.semanticRerank` becomes state `stale` (reason
-`semantic-cache-stale`) when pages are not covered, and carries `coverage` when
-it is complete too. A cache built by this version lists page hashes in a small
-leading `coverage` map that doctor reads without parsing vectors; a cache from an
-older version is parsed in full once (up to 256 MiB) until the next build
-rewrites it.
+`semantic-cache-stale`) when pages are not covered, and always carries `coverage`
+(the counts, or `null` when unknown). Doctor lists the eligible pages and hashes
+only those the cache names; a cache key that is not an eligible page (absolute,
+`..`, symlink, FIFO) is never opened. A cache built by this version lists page
+hashes in a small leading `coverage` map that doctor reads from a 4 MiB prefix
+without parsing vectors. A cache without that header (written by an older
+version) is never parsed in full, because doctor runs on every session start
+under a short deadline and a legacy cache can be hundreds of MiB: its coverage is
+`null` with the detail "coverage unknown: the cache predates the coverage
+header; rebuild with `build --semantic-chunks` to report it". `search --hybrid`
+likewise returns `semanticCoverage: null` with `semanticCoverageReason` when it
+cannot count.
 
 `doctor --probe-semantic [--ollama-url …] [--ollama-model …] [--timeout …]` is an
 explicit opt-in: it sends one fixed short string to the loopback endpoint and

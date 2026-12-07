@@ -3,6 +3,8 @@
 Every endpoint is a fake loopback HTTP server; no Ollama is needed.
 """
 import json
+import os
+import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import subprocess
@@ -27,6 +29,7 @@ OLLAMA_ERROR = "llama runner process has terminated: wrong number of tensors; ex
 class Handler(BaseHTTPRequestHandler):
     """Class attributes configure one scenario; the server is rebuilt for each test."""
     requests = []          # input count of every /api/embed request
+    sizes = []             # (input count, total characters) of the same requests
     tag_requests = 0
     max_inputs = None      # a request with more inputs than this stalls (like a slow model)
     stall = 2.0
@@ -46,6 +49,7 @@ class Handler(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         inputs = payload["input"]
         cls.requests.append(len(inputs))
+        cls.sizes.append((len(inputs), sum(map(len, inputs))))
         try:
             if cls.max_inputs is not None and len(inputs) > cls.max_inputs:
                 time.sleep(cls.stall)
@@ -68,6 +72,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def reset_handler():
     Handler.requests = []
+    Handler.sizes = []
     Handler.tag_requests = 0
     Handler.max_inputs = None
     Handler.stall = 2.0
@@ -128,6 +133,16 @@ class SemanticBatchingTests(unittest.TestCase):
         for bad in ({"batch_size": 0}, {"batch_chars": 0}, {"batch_timeout": 0}):
             with self.assertRaisesRegex(ValueError, "batch settings"):
                 self.build(**bad)
+
+    def test_a_single_unit_larger_than_the_character_cap_is_sent_alone_and_succeeds(self):
+        (self.vault / "wiki" / "long.md").write_text("# Long\n\n" + "word " * 100 + "\n\nshort one\n\nshort two\n", encoding="utf-8")
+        result = self.build(batch_chars=100)
+        self.assertEqual((result["indexed"], result["deferred"], result["deferredReasons"]), (1, [], {}))
+        alone = [chars for count, chars in Handler.sizes if count == 1 and chars > 100]
+        self.assertEqual(len(alone), 1, Handler.sizes)
+        self.assertTrue(all(chars <= 100 or count == 1 for count, chars in Handler.sizes), "only a lone unit may exceed the cap")
+        self.assertEqual(sum(Handler.requests), 4)
+        self.assertIn("wiki/long.md", self.cache()["pages"])
 
     def test_batch_timeout_is_separate_from_the_query_timeout(self):
         self.page("slow.md", 3)
@@ -245,23 +260,114 @@ class SemanticBatchingTests(unittest.TestCase):
         self.assertIn("1/3 pages", capability["detail"])
         self.assertEqual((len(Handler.requests), Handler.tag_requests), requests_before, "doctor coverage makes no request")
 
-    def test_doctor_coverage_of_a_current_cache_is_supported_and_legacy_caches_still_count(self):
+    def doctor(self):
+        return CLI.doctor(self.vault / "absent.json", None, None, self.vault, okf_upgrade=False)["capabilities"]["semanticRerank"]
+
+    def test_doctor_coverage_of_a_current_cache_is_supported_and_a_rewrite_updates_it(self):
         self.page("a.md", 2)
         subprocess.run([sys.executable, str(INDEXER), "build", "--vault", str(self.vault)], check=True, capture_output=True)
         self.build()
-        doctor = lambda: CLI.doctor(self.vault / "absent.json", None, None, self.vault, okf_upgrade=False)["capabilities"]["semanticRerank"]
-        self.assertEqual((doctor()["state"], doctor()["coverage"]), ("supported", {"indexed": 1, "total": 1, "stale": 0, "missing": 0}))
-        path = self.vault / CHUNKS.DEFAULT_CACHE
-        head = path.read_text()
+        self.assertEqual((self.doctor()["state"], self.doctor()["coverage"]), ("supported", {"indexed": 1, "total": 1, "stale": 0, "missing": 0}))
+        head = (self.vault / CHUNKS.DEFAULT_CACHE).read_text()
         self.assertTrue(head.startswith('{"buildStats":'))
         self.assertLess(head.index('"coverage":'), head.index('"inputVectors":'), "the manifest precedes every vector map")
-        legacy = json.loads(head)
-        legacy.pop("coverage")
-        path.write_text(json.dumps(legacy))
-        self.assertEqual(doctor()["coverage"], {"indexed": 1, "total": 1, "stale": 0, "missing": 0})
         self.page("a.md", 2, marker="changed")
         subprocess.run([sys.executable, str(INDEXER), "build", "--vault", str(self.vault)], check=True, capture_output=True)
-        self.assertEqual(doctor()["coverage"], {"indexed": 0, "total": 1, "stale": 1, "missing": 0})
+        self.assertEqual(self.doctor()["coverage"], {"indexed": 0, "total": 1, "stale": 1, "missing": 0})
+
+    def test_doctor_never_parses_a_cache_without_the_coverage_header_and_reports_unknown(self):
+        self.page("a.md", 2)
+        subprocess.run([sys.executable, str(INDEXER), "build", "--vault", str(self.vault)], check=True, capture_output=True)
+        self.build()
+        path = self.vault / CHUNKS.DEFAULT_CACHE
+        legacy = self.cache()
+        legacy.pop("coverage")
+        legacy["padding"] = "x" * (9 << 20)   # far beyond the 4 MiB header read
+        path.write_text(json.dumps(legacy))
+        self.assertGreater(path.stat().st_size, 2 * CHUNKS.COVERAGE_HEAD_BYTES)
+        parsed = []
+        real_loads = json.loads
+
+        def spy(text, *args, **kwargs):
+            parsed.append(len(text))
+            return real_loads(text, *args, **kwargs)
+        started = time.monotonic()
+        with mock.patch.object(json, "loads", side_effect=spy):
+            capability = self.doctor()
+        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertEqual([size for size in parsed if size > 1 << 20], [], "doctor must not parse the cache")
+        self.assertIn("coverage", capability)
+        self.assertIsNone(capability["coverage"])
+        self.assertEqual((capability["state"], capability["reason"]), ("supported", "service-not-probed"))
+        self.assertIn("coverage unknown: the cache predates the coverage header; rebuild with `build --semantic-chunks` to report it",
+                      capability["detail"])
+        human = subprocess.run([sys.executable, str(CLI_PATH), "doctor", "--vault", str(self.vault),
+                                "--config", str(self.vault / "absent.json")], capture_output=True, text=True)
+        self.assertIn("Semantic coverage: unknown", human.stdout)
+
+    def test_doctor_coverage_never_opens_a_cache_key_that_is_not_an_eligible_page(self):
+        page = self.page("a.md", 2)
+        subprocess.run([sys.executable, str(INDEXER), "build", "--vault", str(self.vault)], check=True, capture_output=True)
+        self.build()
+        fifo, dotted = self.vault / "wiki" / "pipe.md", self.vault / "outside.fifo"
+        os.mkfifo(fifo)
+        os.mkfifo(dotted)
+        (self.vault / "wiki" / "link.md").symlink_to(page)
+        path = self.vault / CHUNKS.DEFAULT_CACHE
+        cache = self.cache()
+        digest = cache["coverage"]["wiki/a.md"]
+        cache["coverage"].update({str(dotted): digest, "wiki/../outside.fifo": digest, "wiki/pipe.md": digest,
+                                  "wiki/link.md": digest, "../outside.fifo": digest})
+        path.write_text(json.dumps(cache, sort_keys=True, separators=(",", ":")))
+        opened = []
+        projection = CLI.RETRIEVAL_MODULE._index_module.projection
+        real_read = projection.read_source
+
+        def spy(source):
+            opened.append(Path(source).relative_to(self.vault).as_posix() if Path(source).is_relative_to(self.vault) else str(source))
+            if not Path(source).is_file() or Path(source).is_symlink():
+                raise OSError("never open a non-regular file")
+            return real_read(source)
+        with mock.patch.object(projection, "read_source", side_effect=spy):
+            capability = self.doctor()
+        self.assertEqual(opened, ["wiki/a.md"])
+        self.assertEqual(capability["coverage"], {"indexed": 1, "total": 1, "stale": 0, "missing": 0})
+
+    def test_hybrid_search_reports_null_coverage_with_a_reason_when_the_cache_is_unusable(self):
+        self.page("a.md", 2)
+        subprocess.run([sys.executable, str(INDEXER), "build", "--vault", str(self.vault)], check=True, capture_output=True)
+        (self.vault / CHUNKS.DEFAULT_CACHE).write_text("{not json")
+        search = subprocess.run([sys.executable, str(CLI_PATH), "search", "alpha information", "--vault", str(self.vault),
+                                 "--hybrid", "--json", "--ollama-url", self.url, "--ollama-model", "fixture",
+                                 "--config", str(self.vault / "absent.json")], capture_output=True, text=True)
+        response = json.loads(search.stdout)
+        self.assertIn("semanticCoverage", response)
+        self.assertIsNone(response["semanticCoverage"])
+        self.assertTrue(response["semanticCoverageReason"].startswith("coverage unknown: "), response)
+        self.assertIn("semanticError", response)
+
+    def test_pi_bridge_doctor_makes_no_network_request(self):
+        self.page("a.md", 2)
+        subprocess.run([sys.executable, str(INDEXER), "build", "--vault", str(self.vault)], check=True, capture_output=True)
+        self.build()
+        config = self.vault / "properties.json"
+        config.write_text(json.dumps({"vaultPath": str(self.vault)}), encoding="utf-8")
+        bridge = load_source("batching_pi_bridge", str(ROOT / "scripts/pi_wiki_tools.py"))
+        reset_handler()
+        connects = []
+        real_connect = socket.socket.connect
+
+        def spy(sock, address):
+            connects.append(address)
+            return real_connect(sock, address)
+        with mock.patch.dict(os.environ, {"OBSIDIAN_AGENT_CONFIG": str(config), "OBSIDIAN_VAULT_PATH": ""}), \
+                mock.patch.object(socket.socket, "connect", spy):
+            result = bridge.run("doctor", {})
+        capability = result["payload"]["capabilities"]["semanticRerank"]
+        self.assertEqual(capability["coverage"], {"indexed": 1, "total": 1, "stale": 0, "missing": 0})
+        self.assertNotIn("probe", capability)
+        self.assertEqual((Handler.requests, Handler.tag_requests), ([], 0))
+        self.assertEqual(connects, [])
 
     # -- model-load probe -------------------------------------------------
     def test_doctor_probe_surfaces_the_model_load_error_and_is_off_by_default(self):
@@ -294,6 +400,20 @@ class SemanticBatchingTests(unittest.TestCase):
         reset_handler()
         loads = CHUNKS.probe_model(self.url, "fixture", 2.0)
         self.assertEqual((loads["loads"], loads["dimension"], loads["error"]), (True, 2, None))
+
+    def test_probe_of_a_non_loopback_url_keeps_invalid_endpoint_and_does_not_blame_the_model(self):
+        self.page("a.md", 2)
+        subprocess.run([sys.executable, str(INDEXER), "build", "--vault", str(self.vault)], check=True, capture_output=True)
+        self.build()
+        reset_handler()
+        probed = subprocess.run([sys.executable, str(CLI_PATH), "doctor", "--json", "--vault", str(self.vault),
+                                 "--config", str(self.vault / "absent.json"), "--probe-semantic",
+                                 "--ollama-url", "http://example.com:11434", "--ollama-model", "fixture"],
+                                capture_output=True, text=True)
+        capability = json.loads(probed.stdout)["capabilities"]["semanticRerank"]
+        self.assertEqual((capability["probe"]["loads"], capability["probe"]["code"]), (False, "invalid-endpoint"))
+        self.assertEqual((capability["state"], capability["reason"]), ("supported", "service-not-probed"))
+        self.assertEqual((Handler.requests, Handler.tag_requests), ([], 0))
 
     def test_probe_is_loopback_only_bounded_and_timed(self):
         refused = CHUNKS.probe_model("http://example.com:11434", "fixture", 1.0)

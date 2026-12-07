@@ -160,7 +160,10 @@ def _chunk_module():
 
 def _coverage(vault, chunk_module, usable, cached):
     """Count eligible pages: indexed (usable now), stale (cached but not usable), missing (not cached)."""
-    eligible = [path.relative_to(vault).as_posix() for path in chunk_module._page_list(vault)]
+    return _coverage_counts([path.relative_to(vault).as_posix() for path in chunk_module._page_list(vault)], usable, cached)
+
+
+def _coverage_counts(eligible, usable, cached):
     indexed = sum(1 for page in eligible if page in usable)
     stale = sum(1 for page in eligible if page not in usable and page in cached)
     return {"indexed": indexed, "total": len(eligible), "stale": stale, "missing": len(eligible) - indexed - stale}
@@ -175,15 +178,22 @@ def semantic_cache_coverage(vault):
     cached = chunk_module.read_coverage(_safe_cache_path(vault))
     if cached is None:
         return None
+    # Only eligible pages are opened (the checks of _page_list: under wiki/, no symlink, regular file);
+    # a cache key that is not one (absolute, "..", FIFO, symlink, vanished) is never opened.
+    eligible = []
     usable = set()
-    for relative, content_hash in cached.items():
+    for path in chunk_module._page_list(vault):
+        relative = path.relative_to(vault).as_posix()
+        eligible.append(relative)
+        if relative not in cached:
+            continue
         try:
-            source = _index_module.projection.read_source(vault / relative)
+            source = _index_module.projection.read_source(path)
         except OSError:
             continue
-        if hashlib.sha256(source.encode("utf-8")).hexdigest() == content_hash:
+        if hashlib.sha256(source.encode("utf-8")).hexdigest() == cached[relative]:
             usable.add(relative)
-    return _coverage(vault, chunk_module, usable, cached)
+    return _coverage_counts(eligible, usable, cached)
 
 
 def _valid_semantic_pages(vault, model, endpoint, timeout, coverage=None):
