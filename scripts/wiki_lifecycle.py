@@ -703,7 +703,7 @@ def merge_out_of_band(vault: Path, middleware: Path, owner: str, in_group, repor
             if any(not in_group(capture_owner) for entry in state["pending"].values()
                    for capture_owner in (entry.get("captures") or {"manual": {}})):
                 report["busy"] = True
-                return
+                return {}
             before = snapshot["pages"]
             current = indexer.source_manifest(vault)
             changed = sorted(rel for rel in before.keys() | current.keys()

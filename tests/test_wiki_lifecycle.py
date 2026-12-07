@@ -1007,4 +1007,21 @@ with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-large-batch-") as tmp:
     assert elapsed < 10, f"300 out-of-band pages took {elapsed:.1f}s"
     assert (vault / "wiki/bulk/index.md").read_text().count("](./page-") == 300
 
+# Another writer's pending work defers the merge: it keeps the snapshot and returns an empty
+# validation map (never None), so the finalize that follows cannot crash on it.
+with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-busy-merge-") as tmp:
+    vault, _ = setup(Path(tmp))
+    vault = vault.resolve()
+    owner = "claude:busy-merge"
+    assert run(HELPER, "snapshot", "--vault", vault, "--owner", owner).stdout.strip() == "taken"
+    (vault / "wiki/shell.md").write_text(page("Shell"))
+    _, state_path, _ = wiki_lifecycle.layout(vault, False)
+    state = json.loads(state_path.read_text()) if state_path.exists() else {"version": 1, "vault": str(vault), "pending": {}}
+    state["pending"][str(vault / "wiki/other.md")] = {"captures": {"claude:other": {"tool": "active"}}}
+    state_path.write_text(json.dumps(state))
+    busy_report: dict = {}
+    merged = wiki_lifecycle.merge_out_of_band(vault, MIDDLEWARE, owner, lambda capture_owner: capture_owner == owner, busy_report)
+    assert merged == {} and busy_report.get("busy") is True, (merged, busy_report)
+    assert (vault / ".vault-meta/lifecycle" / wiki_lifecycle.snapshot_name(owner)).exists(), "busy merge keeps the snapshot"
+
 print("wiki lifecycle durable-state regressions PASS")

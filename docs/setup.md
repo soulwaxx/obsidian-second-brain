@@ -173,7 +173,12 @@ Unrelated read-only shutdown writes nothing. A run that uses `bash` writes a
 temporary page-hash snapshot under `.vault-meta/lifecycle/` before its first shell
 command, only when Git ignores that directory (nothing is written otherwise, not even
 the lock file), and the empty `finalize.lock` there may remain after the run; the
-snapshot is deleted at the run's end. At the end of an agent run that used `bash`,
+snapshot is deleted at the run's end. Known limitations: while that directory is
+not ignored, every shell command pays a short check (about 0.1 s) because no snapshot
+exists to short-circuit it; and Claude's next prompt discards an interrupted run's
+snapshot, so if a client fires the prompt hook for a message queued during a run,
+that run's earlier shell changes are not detected (revisit if this is observed).
+At the end of an agent run that used `bash`,
 the lifecycle finalize also publishes the pages those shell commands changed (see
 below). Keep one wiki writer session at a time; Pi supports
 multiple wiki writes in one parallel tool batch. Navigation reads are blocked
