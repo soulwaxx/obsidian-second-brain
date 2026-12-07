@@ -754,6 +754,14 @@ if printf '%s' "$output" | grep -Fq 'auto recall'; then echo "unexpected auto re
 [ -z "$(cd "$caller" && OBSIDIAN_AGENT_CONFIG=$notice_config WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" recall-notice 2>/dev/null)" ]
 printf '{"vaultPath":"%s","features":{"retrievalRefresh":false,"autoRecall":{"enabled":true}}}\n' "$notice_vault" >"$notice_config"
 (cd "$caller" && OBSIDIAN_AGENT_CONFIG=$notice_config WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" recall-notice 2>/dev/null) | grep -Fq 'not ready (index is stale'
+# The notice keeps doctor's OKF readiness scan (seconds on large vaults) out of the start budget.
+logging_python=$work/logging-python
+mkdir -p "$logging_python"
+real_python3=$(command -v python3)
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\nexec "%s" "$@"\n' "$work/python3-calls.log" "$real_python3" >"$logging_python/python3"
+chmod +x "$logging_python/python3"
+(cd "$caller" && PATH=$logging_python:$PATH OBSIDIAN_AGENT_CONFIG=$notice_config WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" recall-notice >/dev/null 2>&1)
+grep ' doctor ' "$work/python3-calls.log" | grep -Fq -- '--skip-okf-upgrade'
 # Disabled recall keeps the prompt-time fast exit: no vault read, no output, no Python.
 printf '{"vaultPath":"%s","features":{"autoRecall":{"enabled":false}}}\n' "$notice_vault" >"$notice_config"
 result=$(cd "$caller" && printf '{"prompt":"anything about notice"}' | PATH=$no_python:$PATH OBSIDIAN_AGENT_CONFIG=$notice_config bash "$hook" recall)

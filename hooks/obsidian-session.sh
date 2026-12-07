@@ -201,10 +201,11 @@ heal_retrieval() {
 
 # With features.autoRecall on and recall not ready, say why and print the reviewed
 # next action that `doctor` reports. Reads only; prints nothing when ready or off.
+# --skip-okf-upgrade keeps the OKF readiness scan (seconds on large vaults) out of the start budget.
 recall_not_ready_notice() {
   [ -z "$config_error" ] || return 0
   [ "$(printf '%s' "$auto_recall" | jq -r '.enabled // false')" = true ] || return 0
-  python3 "$script_root/scripts/obsidian-second-brain.py" doctor --vault "$vault" --config "$properties" --json 2>/dev/null | jq -r '
+  python3 "$script_root/scripts/obsidian-second-brain.py" doctor --vault "$vault" --config "$properties" --json --skip-okf-upgrade 2>/dev/null | jq -r '
     select(.autoRecall.enabled == true and .autoRecall.ready == false) |
     .autoRecall.nextActions[0] as $next |
     "Obsidian auto recall is enabled but not ready (\(.autoRecall.reason)); prompts get no wiki recall until it is."
