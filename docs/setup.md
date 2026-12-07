@@ -442,8 +442,19 @@ obsidian-second-brain okf-upgrade --vault "$V" --to 0.3 --recover --confirm <pla
   a no-op. All edits are one batch (authority `okf-upgrade`, journal under
   `.vault-meta/lifecycle/batches`), finalized once: navigation, one `Update`
   log bullet per changed page and the BM25 refresh. The batch engine has no page
-  or size cap on this path (the 20-page and 48 KiB limits are MCP-only); a
-  synthetic 300-page vault plans in about 13 s and applies in about 80 s.
+  or size cap on this path (the 20-page and 48 KiB limits are MCP-only). Drafts
+  are validated and pages captured in process, so a synthetic 300-page vault
+  plans in about 1 s and applies in about 7 s (it took 14 s and 80 s with a
+  subprocess per check). A real vault with larger pages, a slower disk or a
+  BM25 refresh takes longer: run `--apply` in a terminal, not through an agent's
+  shell tool, whose timeout (Claude Code's Bash tool defaults to 2 minutes) can
+  kill it. A killed apply is safe: the journal is saved before the first write,
+  so `--recover` below finishes it.
+- **Root index**: the version step's write to the root `wiki/index.md` is
+  recorded in the generated-index ownership journal like any `sync.py` write,
+  and is refused, with the batch kept for `--recover`, when that file has
+  uncommitted changes that are not journaled (commit or review them, then
+  recover), so a later sync, which regenerates the root listing, keeps working.
 - **Recover** resumes an interrupted apply by the same `planHash` (the engine
   recovers by batch ID; the journal maps the hash to it). Doctor lists an
   unfinished batch as `cliOnly`.
@@ -467,8 +478,20 @@ a value outside the vocabulary, and nothing is guessed:
 { "status": { "historical": "deprecated", "developing": "draft", "active": "stable" },
   "keepOriginalAs": "x-osb-status",
   "supersededBy": { "concepts/old.md": "../concepts/new.md", "concepts/gone.md": null },
-  "renameKeys": ["related"] }
+  "renameKeys": ["domain"] }
 ```
+
+A mapping is refused, with the reason, when it: remaps a value already in the
+vocabulary (`draft`, `stable`, `deprecated` stay as they are); sets
+`keepOriginalAs` to a key `renameKeys` would create (`x-osb-<name>`, which would
+give a page two keys with that name); or lists in `renameKeys` an OKF key, an
+`x-` key, or a key the package or Obsidian reads unprefixed (`last_updated`,
+`updated`, `source_url`, `secretScan`, `claims`, `related`, `link`, `links`,
+`descriptions`, `navigation_description`, `aliases`, `cssclasses`,
+`recall_triggers`, `created`, `created_date`, `timestamp`): renaming those would
+break the reader, so rename them by hand if you accept that. A page that already
+has the `keepOriginalAs` key with a different value is listed under
+`manualEdit`.
 
 Decisions: a `superseded` page (status mapped to `deprecated`) is held back,
 without blocking other pages, until `supersededBy` names its replacement (a path
@@ -477,7 +500,11 @@ none. `id` is never added to a converted source: it joins a body footnote
 label, and a derived one would promise an attribution that does not exist. A
 Markdown link keeps its destination as `resource` when it resolves from the
 page's directory; when it resolves only from the bundle root (the §12.1
-fallback), `resource` is the path from the page's directory.
+fallback), `resource` is the path from the page's directory, with its
+`#fragment` kept. A bare string is a `resource` only when it is a URI written
+`scheme://…` or with `mailto:`, `urn:` or `doi:`; any other `word:text`
+(`Interview:alice`, `github:org/repo`) is a label, not an address, so the page
+is listed under unconvertible sources.
 
 Edits are minimal text edits inside the frontmatter block, computed with the
 YAML parser's node positions: unchanged values are never re-serialized, so

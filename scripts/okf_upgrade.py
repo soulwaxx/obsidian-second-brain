@@ -142,6 +142,12 @@ def load_mapping(path: str | None) -> dict[str, Any]:
     for name in renames:
         if name in LINT.OKF_KEYS or name.startswith("x-"):
             raise bad(f"renameKeys: {name!r} is an OKF key or already an x- extension key")
+        if name in EDITS.PACKAGE_READ_KEYS:
+            raise bad(f"renameKeys: {name!r} is read unprefixed ({EDITS.PACKAGE_READ_KEYS[name]}); renaming it would "
+                      "break that reader, so rename it by hand if you accept that")
+    if isinstance(keep, str) and keep in {EDITS.PREFIX + name for name in renames}:
+        raise bad(f"keepOriginalAs {keep!r} is the key renameKeys would create ({keep[len(EDITS.PREFIX):]!r} -> {keep!r}); "
+                  "the page would get two keys with that name")
     return {"status": dict(sorted(status.items())), "keepOriginalAs": keep, "supersededBy": dict(sorted(successors.items())),
             "renameKeys": sorted(set(renames))}
 

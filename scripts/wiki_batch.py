@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import difflib
 import fcntl
 import hashlib
+import io
 import json
 import os
 import re
@@ -25,6 +27,7 @@ CONFIG = load_source("wiki_batch_config", str(Path(__file__).with_name("config_c
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 MIDDLEWARE = PACKAGE_ROOT / "skills/wiki/scripts/okf_mw"
 SECRETS = load_source("wiki_batch_secret_scan", str(MIDDLEWARE / "secret_scan.py"))
+OWNERSHIP = load_source("wiki_batch_ownership", str(MIDDLEWARE / "ownership.py"))
 BM25_SCRIPT = PACKAGE_ROOT / "scripts/bm25-index.py"
 # `okf-upgrade` is CLI-only (never an MCP or Pi tool): wiki-page rules plus the root `wiki/index.md`, whose
 # `okf_version` only that command changes (`scripts/okf_upgrade.py`).
@@ -205,6 +208,18 @@ def _read_at(parent: int, name: str) -> bytes | None:
             os.close(fd)
 
 
+def _validator_problem(draft: Path, wiki: Path) -> str | None:
+    """What `validate.py DRAFT --wiki WIKI` would print for an invalid page, or None when it is valid.
+
+    In process, like the lifecycle's own page validation: a subprocess per page and per approval pass made large
+    batches (the 300-page `okf-upgrade`) slow. The result and its text are the CLI's (`json.dumps(result)`)."""
+    try:
+        result = LIFECYCLE.validator_module(MIDDLEWARE / "validate.py").validate_file(str(draft), str(wiki))
+    except Exception as exc:  # a validator crash refuses that draft, as a failing validate.py process did
+        return f"validator failed: {exc}"
+    return None if result["valid"] else json.dumps(result)
+
+
 _CURRENT = object()  # _validate_draft: read the destination's current bytes on demand
 
 
@@ -242,20 +257,18 @@ def _validate_draft(vault: Path, op: dict, authority: str, preimage: bytes | Non
                 draft = Path(staging) / ROOT_INDEX
                 draft.parent.mkdir()
                 draft.write_text(content, encoding="utf-8", newline="")
-                result = subprocess.run([sys.executable, str(MIDDLEWARE / "validate.py"), str(draft), "--wiki", str(draft.parent)],
-                                        text=True, capture_output=True)
-            if result.returncode:
-                raise BatchError("draft root index failed OKF validation: " + (result.stdout + result.stderr).strip())
+                problem = _validator_problem(draft, draft.parent)
+            if problem:
+                raise BatchError("draft root index failed OKF validation: " + problem)
             return
         fd, temp = tempfile.mkstemp(suffix=".md")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 stream.write(content)
             # The draft lives in a temp file, so name the bundle whose okf_version selects the rules.
-            result = subprocess.run([sys.executable, str(MIDDLEWARE / "validate.py"), temp, "--wiki", str(vault / "wiki")],
-                                    text=True, capture_output=True)
-            if result.returncode:
-                raise BatchError("draft page failed OKF validation: " + (result.stdout + result.stderr).strip())
+            problem = _validator_problem(Path(temp), vault / "wiki")
+            if problem:
+                raise BatchError("draft page failed OKF validation: " + problem)
         finally:
             os.unlink(temp)
     elif authority == "wiki-ledger":
@@ -917,17 +930,25 @@ def _retrieval_refresh_enabled(config: Path) -> bool:
 def _call_lifecycle(vault: Path, path: Path, batch_id: str, action: str,
                     config: Path | None = None, expected_config: dict | None = None) -> None:
     owner = f"batch-{batch_id}"
-    if action == "capture":
-        command = ["capture", "--vault", str(vault), "--cwd", str(vault), "--path", str(path), "--owner", owner, "--tool", "batch"]
-    elif action == "record":
-        command = ["record", "--vault", str(vault), "--cwd", str(vault), "--path", str(path), "--owner", owner, "--tool", "batch", "--validator", str(MIDDLEWARE / "validate.py")]
-    else:
-        command = ["finalize", "--vault", str(vault), "--middleware", str(MIDDLEWARE), "--owner", owner]
-        if config is not None:
-            if expected_config is not None and config_identity(config) != expected_config:
-                raise BatchError("selected integration config identity changed before lifecycle finalization")
-            if _retrieval_refresh_enabled(config):
-                command.extend(("--retrieval-script", str(BM25_SCRIPT)))
+    if action in ("capture", "record"):
+        # In process (same functions `wiki_lifecycle.py capture|record` runs): two subprocesses per page made large
+        # batches slow. The messages it would have printed are kept in the failure text.
+        args = argparse.Namespace(vault=str(vault), cwd=str(vault), path=str(path), owner=owner, tool="batch",
+                                  validator=str(MIDDLEWARE / "validate.py"))
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                (LIFECYCLE.capture if action == "capture" else LIFECYCLE.record)(args)
+        except (LIFECYCLE.LifecycleError, OSError, subprocess.SubprocessError) as exc:
+            raise BatchError("lifecycle " + action + " failed: "
+                             + (out.getvalue() + err.getvalue() + f"obsidian lifecycle: {exc}").strip()) from exc
+        return
+    command = ["finalize", "--vault", str(vault), "--middleware", str(MIDDLEWARE), "--owner", owner]
+    if config is not None:
+        if expected_config is not None and config_identity(config) != expected_config:
+            raise BatchError("selected integration config identity changed before lifecycle finalization")
+        if _retrieval_refresh_enabled(config):
+            command.extend(("--retrieval-script", str(BM25_SCRIPT)))
     result = subprocess.run([sys.executable, str(Path(__file__).with_name("wiki_lifecycle.py")), *command], text=True, capture_output=True)
     if result.returncode:
         raise BatchError("lifecycle " + action + " failed: " + (result.stdout + result.stderr).strip())
@@ -1047,12 +1068,22 @@ def _publish(vault: Path, journal: dict, finalize: bool = True,
         try:
             current = _read_at(parent, name)
             current_hash = sha(current) if current is not None else None
+            # The root index is a generated-index path: its write is journaled like sync.py's, so a later sync owns it.
+            owned_index = authority == "okf-upgrade" and entry["path"] == ROOT_INDEX
             if current_hash == entry["afterHash"]:
+                if owned_index and entry["state"] == "publishing":
+                    # Stopped after the replace but before the ownership record. "publishing" is only saved after the
+                    # preimage was validated, so the bytes are this batch's; the baseline flag is not kept, and an
+                    # earlier entry for the same preimage keeps its origin.
+                    OWNERSHIP.record_sync(vault, entry["path"], entry["beforeHash"], current, baseline_clean=False)
                 entry["state"] = "published"
                 _save_journal(vault, journal)
                 continue
             if current_hash != entry["beforeHash"]:
                 raise BatchError(f"target differs from approved preimage/result; preserving concurrent edit: {entry['path']}")
+            if owned_index:
+                # Same rule as sync.py: dirty preimage bytes must be owned (journaled) or equal to the committed ones.
+                index_before, index_clean = OWNERSHIP.validate_before_sync(vault, entry["path"], current)
             temp_name = f".batch-{journal['batchId']}-{uuid.uuid4().hex}.tmp"
             fd = os.open(temp_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=parent)
             identity = os.fstat(fd)
@@ -1090,6 +1121,10 @@ def _publish(vault: Path, journal: dict, finalize: bool = True,
                 else:
                     os.replace(temp_name, name, src_dir_fd=parent, dst_dir_fd=parent)
                 os.fsync(parent)
+                if owned_index:
+                    OWNERSHIP.record_sync(vault, entry["path"], index_before,
+                                          journal["bundle"]["operations"][entry["index"]]["content"].encode("utf-8"),
+                                          baseline_clean=index_clean)
             finally:
                 if fd >= 0:
                     os.close(fd)

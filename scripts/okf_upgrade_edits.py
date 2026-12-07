@@ -34,8 +34,31 @@ KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 LINK_RE = re.compile(
     r"\[(?P<title>[^\[\]\\]*)\]\((?P<dest><[^<>]*>|[^()\s<>]*)(?:\s+(?:\"[^\"]*\"|'[^']*'))?\)"
 )
-URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+:\S+")
+# A bare `sources` string is a resource only when it is plainly a URI: any `scheme://` (https, http, ftp, file, ...)
+# or one of the few registered or conventional schemes written without `//`. Any other `word:text` (`Interview:alice`,
+# `github:org/repo`, `Smith:2020`) is a label or citation, not an address, so it stays plain text and is listed.
+URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+|(?:mailto|urn|doi):\S+", re.IGNORECASE)
 PREFIX = "x-osb-"
+# Top-level keys the package or Obsidian reads unprefixed (found by grepping scripts/ and skills/wiki/scripts/okf_mw/
+# and the vault-extension list in skills/wiki/references/frontmatter.md): `x-keys` must not rename them.
+PACKAGE_READ_KEYS = {
+    "last_updated": "validate.py checks its format and staleness reports use it",
+    "updated": "validate.py checks its format (legacy spelling of last_updated)",
+    "source_url": "validate.py reads it (legacy v0.1)",
+    "secretScan": "secret_scan.py reads `secretScan: allow`",
+    "claims": "evidence_reports.py and source_drift.py read it",
+    "related": "obsidian_compat.py reads its links",
+    "link": "obsidian_compat.py reads its links",
+    "links": "obsidian_compat.py reads its links",
+    "descriptions": "obsidian_compat.py reads it",
+    "navigation_description": "obsidian_compat.py reads it",
+    "aliases": "Obsidian reads it for link resolution, and the vault relies on it",
+    "cssclasses": "Obsidian reads it",
+    "recall_triggers": "a documented vault extension the vault relies on",
+    "created": "a documented vault extension (freshness baseline)",
+    "created_date": "a documented vault extension (freshness baseline)",
+    "timestamp": "a documented vault extension (legacy)",
+}
 
 
 @dataclass
@@ -252,13 +275,16 @@ def convert_source(text: str, page: Page, ctx: Any) -> tuple[dict[str, str] | No
     destination = destination.replace(" ", "%20")
     if not destination:
         return None, "the link has no destination"
+    # The resolver ignores a `#fragment`; a rewritten path must keep it. (A `?query` is part of the file name to the
+    # v0.3 rule, so a link with one resolves only if such a file exists, and then `hit` already carries it.)
+    fragment = destination[destination.index("#"):] if "#" in destination else ""
     outcome, hit = ctx.paths.resolve(destination, False, page.rel, ctx.fallback)
     if outcome == "broken":
         return None, f"the link target does not resolve: {destination}"
     if outcome == "fallback" and hit is not None:
         # Resolves only from the bundle root: write the path the v0.3 rule resolves from this file's directory.
         relative = posixpath.relpath(hit, posixpath.dirname(page.rel) or ".")
-        destination = urllib.parse.quote(relative if relative.startswith(".") else "./" + relative, safe="/-._~")
+        destination = urllib.parse.quote(relative if relative.startswith(".") else "./" + relative, safe="/-._~") + fragment
     source = {"resource": destination}
     if link["title"].strip():
         source["title"] = link["title"].strip()
@@ -400,6 +426,10 @@ def finish(page: Page, draft: Draft, ctx: Any) -> tuple[str | None, str | None]:
         text = apply_edits(page.text, draft.edits)
     except ValueError as exc:
         return None, str(exc)
+    # Parsed dicts hide a duplicate top-level key (the last one wins), so check the edited text itself.
+    edited = Page(page.rel, text)
+    if edited.error is not None or edited.unsafe is not None:
+        return None, f"the edited frontmatter is not safe to write: {edited.error or edited.unsafe}"
     new_data, error = VALIDATE._parse_frontmatter_yaml(text)
     expected = copy.deepcopy(page.data)
     for _, patch in draft.patches:
