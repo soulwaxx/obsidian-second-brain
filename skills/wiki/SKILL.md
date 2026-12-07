@@ -360,7 +360,11 @@ validate as before. Validation takes the bundle from the vault's `wiki/`
 
 Path fields, `status`, `x-osb-*` keys and timestamps follow
 `references/frontmatter.md`. Do not hand-edit pages for a spec upgrade: `doctor`
-reports `okfUpgrade` readiness and names the planned `okf-upgrade` command.
+reports `okfUpgrade` readiness, and the `okf-upgrade` command (a read-only
+report, then a reviewed plan with a plan hash, apply and recover) makes the
+change. It is a package-script operation run through the package-relative CLI
+launcher, not available to an MCP-only agent; run `--apply` only with the
+user's confirmation of the plan hash.
 
 ---
 

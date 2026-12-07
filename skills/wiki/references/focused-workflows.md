@@ -315,7 +315,9 @@ declaring OKF 0.3 (status outside `draft | stable | deprecated`, legacy or
 resource-less `sources`, timestamps without an offset, incomplete `verified`
 events, path fields that resolve only from the bundle root); it does not repair
 them. Report `ready` and the counts; do not hand-edit pages to clear them, and
-name the planned `okf-upgrade` command only as planned. Review any reported
+name `okf-upgrade` (its read-only report lists the pages behind them; a
+package-script operation, not available to an MCP-only agent) as the way to
+fix them. Do not run its `--apply` unless the user confirmed the plan hash. Review any reported
 paths and errors without exposing secrets. For content/link structure, run the existing
 read-only middleware lint described in [the wiki skill](../SKILL.md) when the
 user asks for that audit (Claude, Pi, or the CLI; not available here for an

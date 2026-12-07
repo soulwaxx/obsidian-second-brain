@@ -972,6 +972,12 @@ def _declared_version(wiki_dir: Path) -> str | None:
     )
 
 
+# The pieces scripts/okf_upgrade.py shares with this module, so the readiness
+# scan and the migration use one implementation.
+OKF_KEYS = _OKF_KEYS
+validator_module = _validator
+
+
 def _path_fields(data: Mapping[str, Any]) -> list[tuple[str, str, bool]]:
     """``(field, value, may_be_descriptor)`` for each path field (OKF §6.2).
 
@@ -1095,6 +1101,10 @@ def _status_outside_vocabulary(data: Mapping[str, Any]) -> str | None:
     return None
 
 
+status_outside_vocabulary = _status_outside_vocabulary
+declared_version = _declared_version
+
+
 def _frontmatter_line(page: _Page, value: str, *, key: str | None = None) -> int:
     """First frontmatter line holding ``value``, or starting with ``key:``."""
 
@@ -1134,39 +1144,114 @@ _UPGRADE_BLOCKING = (
 )
 
 
-def _count_provenance(data: Mapping[str, Any], counts: dict[str, int]) -> None:
-    """Add one concept's provenance and timestamp findings to ``counts``."""
+def _dotted(path: Sequence[Any]) -> str:
+    """``("sources", 0, "last_modified")`` as ``sources[0].last_modified``."""
 
-    blank = _validator()._blank
+    text = ""
+    for part in path:
+        text += f"[{part}]" if isinstance(part, int) else f".{part}" if text else str(part)
+    return text
 
-    def naive(container: Any, *keys: str) -> None:
+
+def naive_timestamp_paths(data: Mapping[str, Any]) -> list[tuple[Any, ...]]:
+    """Key/index paths into ``data`` of timestamps v0.2 accepts and v0.3 rejects.
+
+    The single list of v0.3 timestamp keys (§5): ``generated.at``,
+    ``verified[].at``, ``stale_after``, ``sources[].last_modified`` and the
+    ``usage_window`` ``from``/``to`` of the page and of each source.
+    """
+
+    found: list[tuple[Any, ...]] = []
+
+    def naive(container: Any, path: tuple[Any, ...], *keys: str) -> None:
         if isinstance(container, Mapping):
-            counts["naiveTimestamps"] += sum(_rejected_by_v03(container, key) for key in keys)
+            found.extend(path + (key,) for key in keys if _rejected_by_v03(container, key))
 
     sources = data.get("sources")
+    if isinstance(sources, list):
+        for index, entry in enumerate(sources):
+            if isinstance(entry, Mapping):
+                naive(entry, ("sources", index), "last_modified")
+                naive(entry.get("usage_window"), ("sources", index, "usage_window"), "from", "to")
+    verified = data.get("verified")
+    if isinstance(verified, list):
+        for index, entry in enumerate(verified):
+            naive(entry, ("verified", index), "at")
+    elif not _validator()._blank(verified):
+        naive(verified, ("verified",), "at")
+    naive(data.get("generated"), ("generated",), "at")
+    naive(data, (), "stale_after")
+    naive(data.get("usage_window"), ("usage_window",), "from", "to")
+    return found
+
+
+def _provenance_findings(data: Mapping[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """One concept's provenance and timestamp findings as ``(count key, detail)``."""
+
+    blank = _validator()._blank
+    found: list[tuple[str, dict[str, Any]]] = []
+    sources = data.get("sources")
     if isinstance(sources, str):
-        counts["legacySources"] += 1
+        found.append(("legacySources", {"index": None, "entry": sources}))
     elif isinstance(sources, list):
-        for entry in sources:
+        for index, entry in enumerate(sources):
             if isinstance(entry, str):
-                counts["legacySources"] += 1
-            elif isinstance(entry, Mapping):
-                counts["sourcesWithoutResource"] += bool(blank(entry.get("resource")))
-                naive(entry, "last_modified")
-                naive(entry.get("usage_window"), "from", "to")
+                found.append(("legacySources", {"index": index, "entry": entry}))
+            elif isinstance(entry, Mapping) and blank(entry.get("resource")):
+                found.append(("sourcesWithoutResource", {"index": index}))
     verified = data.get("verified")
     entries = [] if blank(verified) else verified if isinstance(verified, list) else [verified]
-    for entry in entries:
+    for index, entry in enumerate(entries):
         if not isinstance(entry, Mapping) or blank(entry.get("by")) or blank(entry.get("at")):
-            counts["verifiedMissingByAt"] += 1
-        naive(entry, "at")
-    naive(data.get("generated"), "at")
-    naive(data, "stale_after")
-    naive(data.get("usage_window"), "from", "to")
+            found.append(("verifiedMissingByAt", {"index": index if isinstance(verified, list) else None}))
+    found.extend(("naiveTimestamps", {"field": _dotted(path)}) for path in naive_timestamp_paths(data))
+    return found
+
+
+class BundlePaths:
+    """OKF §6 path-field resolution against the files of one bundle.
+
+    ``relatives`` are the bundle-relative paths of its files. ``resolve`` is
+    ``_resolve_path_field`` with the bundle-relative tables built once; the
+    readiness scan and ``okf-upgrade`` share it.
+    """
+
+    def __init__(self, relatives: Iterable[str]) -> None:
+        self.known = {relative.casefold(): relative for relative in relatives}
+        self.directories = _directory_keys(self.known, ".")
+
+    def resolve(
+        self, value: str, may_describe: bool, source_rel: str, fallback: bool
+    ) -> tuple[str, str | None]:
+        return _resolve_path_field(
+            value, may_describe, source_rel, self.known, self.directories, ".", fallback
+        )
+
+
+def okf_upgrade_pages(root: str | os.PathLike[str]) -> tuple[Path, list[tuple[Path, str]]]:
+    """``(wiki directory, [(path, bundle-relative path), ...])`` of every file
+    in the bundle under ``root`` (the vault or its ``wiki`` directory), in the
+    order the readiness scan walks them. Raises ``ValueError`` without a wiki."""
+
+    wiki_dir, _ = _wiki_location(Path(root).expanduser().resolve())
+    if not wiki_dir.is_dir() or wiki_dir.is_symlink():
+        raise ValueError(f"no wiki directory under {root}")
+    return wiki_dir, [(path, path.relative_to(wiki_dir).as_posix()) for path in _walk_files(wiki_dir)]
+
+
+def is_upgrade_candidate(relative: str) -> bool:
+    """Whether a bundle file is a page the readiness scan and okf-upgrade read."""
+
+    name = posixpath.basename(relative).casefold()
+    return name.endswith(".md") and name not in _OKF_GENERATED_NAMES
 
 
 def okf_upgrade_readiness(
-    root: str | os.PathLike[str], *, deadline: float = 10.0
+    root: str | os.PathLike[str],
+    *,
+    deadline: float = 10.0,
+    texts: Mapping[str, str] | None = None,
+    findings: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Count what blocks declaring OKF v0.3 in the bundle under ``root``.
 
@@ -1175,59 +1260,70 @@ def okf_upgrade_readiness(
     and reports ``complete: false``. ``ready`` means a complete scan with no
     blocking count; ``informational`` counts never block. Raises ``ValueError``
     when there is no wiki directory or PyYAML is missing.
+
+    ``texts`` maps bundle-relative paths to the text to scan instead of the
+    file (what ``okf-upgrade`` would write). A dict passed as ``findings`` is
+    filled with one ``{"path", ...}`` entry per counted finding, by count key.
     """
 
-    wiki_dir, _ = _wiki_location(Path(root).expanduser().resolve())
-    if not wiki_dir.is_dir() or wiki_dir.is_symlink():
-        raise ValueError(f"no wiki directory under {root}")
+    wiki_dir, entries = okf_upgrade_pages(root)
     validator = _validator()
     if validator.yaml is None:
         raise ValueError("PyYAML is required to read frontmatter")
     declared = _declared_version(wiki_dir)
     fallback = declared != UPGRADE_TARGET
-    files = _walk_files(wiki_dir)
-    relatives = [path.relative_to(wiki_dir).as_posix() for path in files]
-    known = {relative.casefold(): relative for relative in relatives}
+    paths = BundlePaths(relative for _, relative in entries)
     counts = dict.fromkeys(_UPGRADE_BLOCKING, 0)
-    directories = _directory_keys(known, ".")
     informational = {"unprefixedExtensionKeys": 0, "nonConceptMarkdown": 0, "unresolvedPaths": 0}
     scanned = 0
     complete = True
     started = time.monotonic()
-    for path, relative in zip(files, relatives):
-        if path.suffix.casefold() != ".md" or path.name.casefold() in _OKF_GENERATED_NAMES:
+
+    def found(category: str, relative: str, detail: Mapping[str, Any]) -> None:
+        counts_or_info = counts if category in counts else informational
+        counts_or_info[category] += len(detail["keys"]) if category == "unprefixedExtensionKeys" else 1
+        if findings is not None:
+            findings.setdefault(category, []).append({"path": relative, **detail})
+
+    for path, relative in entries:
+        if not is_upgrade_candidate(relative):
             continue
         if time.monotonic() - started > deadline:
             complete = False
             break
         try:
-            text = path.read_text(encoding="utf-8-sig")
+            text = texts[relative] if texts and relative in texts else path.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeError):
             continue
         scanned += 1
         if not validator._has_frontmatter_delimiters(text):
-            informational["nonConceptMarkdown"] += 1
+            found("nonConceptMarkdown", relative, {})
             continue
         data, error = validator._parse_frontmatter_yaml(text)
         if error is not None or not isinstance(data, dict):
             continue  # validate.py already reports it, under every version
         page_type = data.get("type")
         if page_type is None or (isinstance(page_type, str) and not page_type.strip()):
-            informational["nonConceptMarkdown"] += 1
+            found("nonConceptMarkdown", relative, {})
             continue
-        counts["statusOutOfVocabulary"] += _status_outside_vocabulary(data) is not None
+        status = _status_outside_vocabulary(data)
+        if status is not None:
+            found("statusOutOfVocabulary", relative, {"status": status})
         for field, value, may_describe in _path_fields(data):
-            outcome, _ = _resolve_path_field(
-                value, may_describe, relative, known, directories, ".", fallback
-            )
-            counts["fallbackOnlyPaths"] += outcome == "fallback"
-            informational["unresolvedPaths"] += outcome == "broken"
-        _count_provenance(data, counts)
-        informational["unprefixedExtensionKeys"] += sum(
-            1
+            outcome, _ = paths.resolve(value, may_describe, relative, fallback)
+            if outcome == "fallback":
+                found("fallbackOnlyPaths", relative, {"field": field, "value": value})
+            elif outcome == "broken":
+                found("unresolvedPaths", relative, {"field": field, "value": value})
+        for category, detail in _provenance_findings(data):
+            found(category, relative, detail)
+        keys = [
+            key
             for key in data
             if isinstance(key, str) and key not in _OKF_KEYS and not key.startswith("x-")
-        )
+        ]
+        if keys:
+            found("unprefixedExtensionKeys", relative, {"keys": keys})
     return {
         "declared": declared,
         "target": UPGRADE_TARGET,

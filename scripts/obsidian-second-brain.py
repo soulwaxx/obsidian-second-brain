@@ -204,14 +204,16 @@ def add_okf_upgrade(checks: dict[str, Any], vault: Path | None, scan: bool = Tru
         except (ImportError, OSError, ValueError) as exc:
             state["reason"] = f"scan-failed: {exc}"
     if state["counts"] is not None and not (state["ready"] and state["declared"] == OKF_UPGRADE_TARGET):
-        # `okf-upgrade` (#100 c) is planned and not a CLI command yet, so this is a manual, argv-less suggestion.
-        # Without `--plan` the command is the read-only report (#86 A1, choice 4).
-        command = f"obsidian-second-brain okf-upgrade --vault {shlex.quote(str(vault))} --to {OKF_UPGRADE_TARGET}"
+        # Both suggestions are read-only: without `--plan` the command is the report (#86 A1, choice 4), and `--plan`
+        # writes nothing. Applying a plan needs its reviewed planHash and is never suggested.
+        argv = [sys.executable, str(PACKAGE_ROOT / "scripts/obsidian-second-brain.py"), "okf-upgrade", "--vault", str(vault), "--to", OKF_UPGRADE_TARGET]
+        env = {"OBSIDIAN_AGENT_CONFIG": checks["config"]["path"]}
+        command = shlex.join(argv[2:])
         state["nextActions"] = [_action(
-            "okf-upgrade-plan" if state["ready"] else "okf-upgrade-report",
-            f"Planned, not yet available: `{command} --plan` bumps okf_version to {OKF_UPGRADE_TARGET}; no blocking findings remain." if state["ready"] else
-            f"Planned, not yet available: `{command}` lists every page behind the blocking counts.",
-            "okf-v03-upgrade-readiness", manual=True)]
+            "okf-upgrade-plan", f"Preview the plan that bumps okf_version to {OKF_UPGRADE_TARGET}: `{command} --plan --steps version`; no blocking findings remain.",
+            "okf-v03-upgrade-readiness", [*argv, "--plan", "--steps", "version"], env=env) if state["ready"] else _action(
+            "okf-upgrade-report", f"List every page behind the blocking counts: `{command}` (read-only; add --json for per-page findings).",
+            "okf-v03-upgrade-readiness", argv, env=env)]
     checks["okfUpgrade"] = state
     return checks
 
@@ -891,6 +893,10 @@ def main() -> int:
         # `connect` takes several agent names and its own options, so it parses its own arguments
         # and must be the first argument; the shared parser below does not accept them.
         return load_source("obsidian_cli_connect", str(Path(__file__).with_name("connect.py"))).main(sys.argv[2:])
+    if sys.argv[1:2] == ["okf-upgrade"]:
+        # `okf-upgrade` (CLI only: no MCP or Pi tool) has its own options and mutually exclusive modes.
+        return load_source("obsidian_cli_okf_upgrade", str(Path(__file__).with_name("okf_upgrade.py"))).main(
+            sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault, load_config=load_config)
     parser = CliParser(description=__doc__)
     parser.add_argument("command", choices=("connect", "setup", "doctor", "search", "read", "outline", "build", "evidence-report", "batch-inspect", "batch-apply", "batch-recover", "batch-rollback", "capture-inspect", "capture-apply", "observe-inspect", "observe-apply", "baseline-inspect", "baseline-apply", "source-history", "source-check", "source-record"))
     parser.add_argument("query", nargs="?", help="search terms (required for search)")

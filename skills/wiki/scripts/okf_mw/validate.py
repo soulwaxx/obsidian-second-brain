@@ -129,9 +129,10 @@ def _has_frontmatter_delimiters(content: str) -> bool:
     return re.match(r"\A---[ \t]*\r?\n", stripped) is not None
 
 
-def _parse_frontmatter_yaml(content: str) -> tuple[dict | None, str | None]:
-    """Parse frontmatter YAML. Returns (parsed_dict, error_message)."""
-    stripped = content.lstrip("\ufeff")
+def _frontmatter_span(content: str) -> tuple[tuple[int, int] | None, str | None]:
+    """Offsets ``(start, end)`` of the YAML text between the frontmatter
+    delimiters in ``content`` (after an optional BOM), or ``(None, error)``."""
+    stripped = content.lstrip("\ufeff")  # strip BOM if present
     opening = re.match(r"\A---[ \t]*\r?\n", stripped)
     if opening is None:
         return None, "no YAML frontmatter delimiters found"
@@ -141,7 +142,17 @@ def _parse_frontmatter_yaml(content: str) -> tuple[dict | None, str | None]:
     if closing is None:
         return None, "unclosed YAML frontmatter (no closing '---' found)"
 
-    yaml_str = rest[:closing.start()]
+    start = len(content) - len(stripped) + opening.end()
+    return (start, start + closing.start()), None
+
+
+def _parse_frontmatter_yaml(content: str) -> tuple[dict | None, str | None]:
+    """Parse frontmatter YAML. Returns (parsed_dict, error_message)."""
+    span, error = _frontmatter_span(content)
+    if span is None:
+        return None, error
+
+    yaml_str = content[span[0]:span[1]]
 
     if yaml is None:
         return None, "yaml library not available (install PyYAML)"
