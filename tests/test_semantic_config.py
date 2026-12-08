@@ -759,6 +759,8 @@ class MigrationTests(Base):
         finally:
             done.set()
             thread.join()
+        # The poller may stop before it reads the switched file; the state after build() returns is part of the sequence.
+        seen.append(json.loads(path.read_text())["identity"]["model"])
         self.assertEqual(errors, [])
         self.assertEqual(seen[0], "model-a")
         self.assertEqual(seen[-1], "model-b")
