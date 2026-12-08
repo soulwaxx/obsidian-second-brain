@@ -525,9 +525,9 @@ class HybridRecallTests(Base):
 
     @staticmethod
     def write_padded_cache(path, megabytes):
-        """A syntactically valid cache whose one vector is ``megabytes`` MB of floats: json.loads alone takes about
-        0.7 s per 100 MB and cannot be interrupted by a signal handler."""
-        row = b"0.123456789012345,"
+        """A syntactically valid cache whose one vector is ``megabytes`` MB of short floats: json.loads alone takes
+        about 11 ms per MB (and 8 MB of memory per MB) and cannot be interrupted by a signal handler."""
+        row = b"1.5,"
         with open(path, "wb") as stream:
             stream.write(b'{"buildStats":{},"coverage":{},"identity":{},"pages":{"wiki/pad.md":{"chunks":[{"vector":[')
             for _ in range(megabytes):
@@ -538,9 +538,9 @@ class HybridRecallTests(Base):
         auto_recall = load_source("semantic_config_recall_large", str(SCRIPTS / "auto_recall.py"))
         plain, _ = self.recall(hybrid=False)
         self.assertIsNotNone(plain)
-        self.write_padded_cache(self.vault / ".vault-meta/retrieval/chunks.json", 110)
+        self.write_padded_cache(self.vault / ".vault-meta/retrieval/chunks.json", 100)
         threads = threading.active_count()
-        deadline = 0.9  # leaves a 0.4 s hybrid budget: the 110 MB parse takes longer and no alarm can stop it
+        deadline = 1.0  # leaves a hybrid budget of about 0.3 s: parsing 100 MB takes about 1.1 s and no alarm can stop it
         hybrid_config = auto_recall.hybrid_config_of(self.config)
         started = time.monotonic()
         text = auto_recall.recall(self.vault, self.QUERY, 3, 800, deadline=deadline, hybrid_config=hybrid_config)
