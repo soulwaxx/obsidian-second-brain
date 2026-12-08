@@ -25,7 +25,7 @@ CLI_MODULE = load_source("doctor_readiness_cli", str(CLI))
 
 LEGACY_KEYS = {"config", "dependencies", "vault", "cacheExclusions", "lifecycle", "retrieval"}
 VAULT_KEYS = {"vaultExists", "wikiExists", "batches"}
-NEW_KEYS = {"schemaVersion", "capabilities", "readiness", "autoRecall", "connect", "pi", "okfUpgrade"}
+NEW_KEYS = {"schemaVersion", "capabilities", "readiness", "autoRecall", "semantic", "connect", "pi", "okfUpgrade"}
 OKF_UPGRADE_KEYS = {"declared", "target", "skipped", "ready", "complete", "reason", "pagesScanned", "counts", "informational", "nextActions"}
 OKF_BLOCKING = {"statusOutOfVocabulary", "legacySources", "sourcesWithoutResource", "naiveTimestamps", "verifiedMissingByAt", "fallbackOnlyPaths"}
 DEPENDENCY_KEYS = {"python", "pythonMinimum", "pythonSupported", "pythonError", "retrieval", "pyyaml", "git", "jq"}

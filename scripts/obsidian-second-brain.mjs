@@ -181,7 +181,7 @@ const hashPattern = "^[0-9a-f]{64}$";
 const READ_TOOLS = [
   { name: "wiki_search", title: "Wiki search", operation: "search",
     annotations: READ_ONLY,
-    description: "Search the selected wiki's existing BM25 index. Hybrid Ollama reranking is opt-in and uses only a bounded loopback endpoint; results report fallback and freshness without building or refreshing indexes.",
+    description: "Search the selected wiki's existing BM25 index. Hybrid Ollama reranking runs by default only when features.semantic.enabled is set and the cached model verifies (hybrid:false forces BM25), uses only a bounded loopback endpoint, and falls back to BM25 with a fallbackReason; results report fallback, semanticCoverage and freshness without building or refreshing indexes.",
     inputSchema: { type: "object", additionalProperties: false, required: ["query"], properties: {
       query: { type: "string", minLength: 1, maxLength: 4000 }, vault: vaultInput,
       limit: { type: "integer", minimum: 1, maximum: 100 }, hybrid: { type: "boolean" },

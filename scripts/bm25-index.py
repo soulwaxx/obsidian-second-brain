@@ -361,11 +361,13 @@ def main():
     parser.add_argument("--vault", type=Path, default=Path("."), help="vault root (default: current directory)")
     parser.add_argument("--index", type=Path, help="index file under .vault-meta/retrieval/ (default: .vault-meta/retrieval/bm25.json)")
     parser.add_argument("--semantic-chunks", action="store_true", help="also explicitly build optional local semantic chunk cache")
-    parser.add_argument("--ollama-url", default="http://127.0.0.1:11434", help="loopback Ollama URL for explicit semantic chunk builds")
-    parser.add_argument("--ollama-model", default="qwen3-embedding:4b", help="already-installed embedding model; no download is attempted")
-    parser.add_argument("--timeout", type=float, default=8.0, help="model-identity timeout in seconds (default: 8)")
-    parser.add_argument("--batch-size", type=int, help="maximum inputs per embedding request (default: 16)")
-    parser.add_argument("--batch-timeout", type=float, help="timeout in seconds for each embedding batch request (default: 60)")
+    parser.add_argument("--config", type=Path, help="config JSON whose features.semantic supplies the semantic build defaults (default: OBSIDIAN_AGENT_CONFIG or the standard user config)")
+    parser.add_argument("--ollama-url", help="loopback Ollama URL for explicit semantic chunk builds (default: features.semantic.ollamaUrl, http://127.0.0.1:11434)")
+    parser.add_argument("--ollama-model", help="already-installed embedding model; no download is attempted (default: features.semantic.model, qwen3-embedding:4b)")
+    parser.add_argument("--prompt-profile", help="embedding prompt profile: auto, none, a built-in name (default: features.semantic.promptProfile, auto)")
+    parser.add_argument("--timeout", type=float, help="model-identity timeout in seconds (default: features.semantic.queryTimeout, 8)")
+    parser.add_argument("--batch-size", type=int, help="maximum inputs per embedding request (default: features.semantic.batchSize, 16)")
+    parser.add_argument("--batch-timeout", type=float, help="timeout in seconds for each embedding batch request (default: features.semantic.batchTimeout, 60)")
     parser.add_argument("--chunk-max-chars", type=int, default=1800, help="maximum source characters per semantic chunk")
     parser.add_argument("--chunk-target-chars", type=int, default=1000, help="target source characters per semantic chunk")
     args = parser.parse_args()
@@ -381,15 +383,26 @@ def main():
     print(f"Indexed {count} Markdown pages")
     if args.semantic_chunks:
         try:
+            from config_contract import load_config, semantic_settings
             from module_loading import load_source
+            import semantic_profiles
             module = load_source("semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
-            batching = {key: value for key, value in (("batch_size", args.batch_size), ("batch_timeout", args.batch_timeout)) if value is not None}
-            result = module.build(args.vault, args.ollama_url, args.ollama_model,
-                                  timeout=args.timeout, max_chars=args.chunk_max_chars,
-                                  target_chars=args.chunk_target_chars, **batching)
+            config_file = (args.config or Path(os.environ.get("OBSIDIAN_AGENT_CONFIG") or Path.home() / ".config/obsidian-second-brain/properties.json")).expanduser().absolute()
+            config, config_error = load_config(config_file)
+            profile = args.prompt_profile
+            if profile is not None and profile not in semantic_profiles.PROFILE_NAMES:
+                raise ValueError(f"--prompt-profile must be one of {', '.join(semantic_profiles.PROFILE_NAMES)}")
+            options = semantic_profiles.resolve(semantic_settings(None if config_error else config), url=args.ollama_url, model=args.ollama_model,
+                                                timeout=args.timeout, profile=profile, batch_size=args.batch_size, batch_timeout=args.batch_timeout)
+            result = module.build(args.vault, options["url"], options["model"], timeout=options["timeout"],
+                                  max_chars=args.chunk_max_chars, target_chars=args.chunk_target_chars,
+                                  batch_size=options["batchSize"], batch_timeout=options["batchTimeout"], prompt=options["prompt"])
             print(f"Semantic chunks: indexed {result['indexed']}, reused {result['reused']}, deferred {len(result['deferred'])}; "
                   f"embedded {result['embeddedInputs']} inputs/{result['embeddedChars']} chars, reused {result['reusedInputs']} inputs; "
                   f"{result['buildSeconds']:.3f}s, {result['cacheBytes']} cache bytes")
+            if result["migration"]:
+                print("Model migration: " + ("complete; the new cache now serves" if result["migration"] == "complete"
+                                              else "in progress; the previous cache keeps serving until every page is indexed"))
             for rel, reason in list(result["deferredReasons"].items())[:20]:
                 print(f"Deferred {rel}: {reason}")
             if len(result["deferredReasons"]) > 20:

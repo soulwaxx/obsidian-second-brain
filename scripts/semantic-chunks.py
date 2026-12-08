@@ -21,7 +21,18 @@ when all its batches succeed; otherwise the whole page is deferred and the build
 names a reason per page in ``deferredReasons`` (``deferred`` stays the list of paths).
 The cache's top-level ``coverage`` map (page path -> ``contentHash``) is written ahead
 of the large ``inputVectors``/``pages`` maps (``sort_keys``), so ``read_coverage`` can
-report coverage without parsing vectors.
+report coverage without parsing vectors; the small ``identity`` map (model, digest, scheme and
+prompt profile) follows it for the same reason (``read_identity``).
+
+Prompt profiles (``semantic_profiles.py``): a model-specific query and document prefix. The document
+prefix is added to each embedded unit (never stored in the chunk text). Both prefixes are part of the
+cache namespace through ``input_scheme``: raw text keeps ``INPUT_SCHEME`` (existing caches stay valid),
+any prefix appends a digest of it, so a profile change re-embeds instead of mixing vector spaces.
+
+Model migration: when the served cache (``chunks.json``) was built for another model or scheme, ``build``
+works in ``chunks.next.json`` (resumable across runs) and replaces ``chunks.json`` in one atomic publish
+only when every eligible page is indexed. Until then searches keep using the old cache with its own model
+and prompt profile. At most one previous cache exists; the switch consumes it.
 """
 import hashlib
 import ipaddress
@@ -37,6 +48,7 @@ from pathlib import Path
 
 from module_loading import load_source
 import retrieval_projection as projection
+import semantic_profiles as profiles
 
 _INDEX = load_source("bm25_index_for_chunks", str(Path(__file__).with_name("bm25-index.py")))
 CACHE_VERSION = 1
@@ -54,6 +66,7 @@ DEFAULT_BATCH_TIMEOUT = 60.0
 MAX_DETAIL_CHARS = 300
 PROBE_INPUT = "obsidian-second-brain model probe"
 DEFAULT_CACHE = Path(".vault-meta/retrieval/chunks.json")
+NEXT_CACHE = Path(".vault-meta/retrieval/chunks.next.json")
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 FENCE = re.compile(r"^\s{0,3}(```+|~~~+)")
 SENTENCE = re.compile(r"(?<=[.!?])\s+")
@@ -139,10 +152,15 @@ def _canonical_model_name(name):
     return name if ":" in terminal else name + ":latest"
 
 
-def model_digest(endpoint, model, timeout=8.0):
-    """Return the digest for an installed model, matching Ollama's :latest aliases."""
+def model_digest(endpoint, model, timeout=8.0, why=None):
+    """Return the digest for an installed model, matching Ollama's :latest aliases, else None.
+
+    A ``why`` dict receives ``reason`` when there is no digest: ``timeout``, ``endpoint-unavailable`` (no answer
+    or an unusable one) or ``model-unverified`` (the service answered but the model is not installed)."""
+    why = {} if why is None else why
     requested = _canonical_model_name(model)
     if requested is None:
+        why["reason"] = "model-unverified"
         return None
     try:
         data = _request(endpoint, "/api/tags", timeout=timeout)
@@ -153,9 +171,13 @@ def model_digest(endpoint, model, timeout=8.0):
             names = (entry.get("name"), entry.get("model"))
             if any(_canonical_model_name(name) == requested for name in names):
                 value = entry.get("digest")
-                return value if isinstance(value, str) and value else None
-    except (OSError, ValueError, KeyError, TypeError):
+                if isinstance(value, str) and value:
+                    return value
+                break
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        why["reason"] = "timeout" if failure(exc)[0] == "timeout" else "endpoint-unavailable"
         return None
+    why["reason"] = "model-unverified"
     return None
 
 
@@ -517,6 +539,48 @@ def _settings(max_chars, target_chars):
     return {"algorithm": ALGORITHM, "maxChars": max_chars, "targetChars": target_chars}
 
 
+def input_scheme(prompt=None):
+    """Cache-namespace scheme of the embedded inputs: ``INPUT_SCHEME`` for raw text, else with a prompt digest."""
+    return INPUT_SCHEME + profiles.scheme_suffix(prompt)
+
+
+def _prompt_options(prompt):
+    """The ``inputVectors.options`` of a prompt profile: ``{}`` for raw text (the pre-profile value)."""
+    prompt = profiles.prompt_of(prompt)
+    return {"promptProfile": prompt} if profiles.scheme_suffix(prompt) else {}
+
+
+def cache_identity(cache):
+    """``{model, scheme, modelDigest, prompt}`` the cache was built for, or None for an empty or unreadable one.
+
+    Caches written before the ``identity`` map are read from ``inputVectors`` or the first page (raw text)."""
+    if not isinstance(cache, dict):
+        return None
+    found = cache.get("identity")
+    if not (isinstance(found, dict) and isinstance(found.get("model"), str) and isinstance(found.get("scheme"), str)):
+        vectors = cache.get("inputVectors")
+        found = vectors if (isinstance(vectors, dict) and isinstance(vectors.get("model"), str)
+                            and isinstance(vectors.get("scheme"), str)) else None
+        if found is None and isinstance(cache.get("pages"), dict):
+            entry = next((e for e in cache["pages"].values()
+                          if isinstance(e, dict) and isinstance(e.get("model"), str) and isinstance(e.get("inputScheme"), str)), None)
+            found = {"model": entry["model"], "scheme": entry["inputScheme"], "modelDigest": entry.get("modelDigest")} if entry else None
+    if found is None:
+        return None
+    options = found.get("options")
+    prompt = found.get("promptProfile")
+    if prompt is None and isinstance(options, dict):
+        prompt = options.get("promptProfile")
+    prompt = profiles.prompt_of(prompt if isinstance(prompt, dict) else None)
+    if input_scheme(prompt) != found["scheme"]:
+        # The recorded prefixes do not produce the recorded scheme (a cache from before profiles has none):
+        # only the raw namespace can be reconstructed.
+        if found["scheme"] != INPUT_SCHEME:
+            return None
+        prompt = profiles.prompt_of(None)
+    return {"model": found["model"], "scheme": found["scheme"], "modelDigest": found.get("modelDigest"), "prompt": prompt}
+
+
 def _page_list(vault):
     wiki = vault / "wiki"
     if wiki.is_symlink() or not wiki.is_dir():
@@ -622,6 +686,25 @@ COVERAGE_HEAD_BYTES = 4 << 20
 _HASH = re.compile(r"[0-9a-f]{64}")
 
 
+def _head_value(path, key):
+    """Decode one top-level map that sorts ahead of the vector maps, from a bounded prefix; None if absent.
+
+    Never parses the whole cache: ``buildStats``, ``coverage`` and ``identity`` precede ``inputVectors``/``pages``
+    (``sort_keys``) and the first two are small."""
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        with path.open("rb") as stream:
+            head = stream.read(COVERAGE_HEAD_BYTES).decode("utf-8", errors="ignore")
+        marker = head.find(f'"{key}":') if head.startswith('{"buildStats":') else -1
+        if marker < 0:
+            return None
+        value, _ = json.JSONDecoder().raw_decode(head, marker + len(key) + 3)
+    except (OSError, ValueError):
+        return None
+    return value
+
+
 def read_coverage(path):
     """Return {page: contentHash} for the cached pages, or None when coverage is unknown.
 
@@ -630,28 +713,39 @@ def read_coverage(path):
     parsed in full: doctor runs this on every call, including session start under a short
     deadline, and a legacy cache can be hundreds of MiB. Its coverage stays unknown until the
     next build rewrites it. Never validates vectors or contacts any service."""
-    try:
-        if path.is_symlink() or not path.is_file():
-            return None
-        with path.open("rb") as stream:
-            head = stream.read(COVERAGE_HEAD_BYTES).decode("utf-8", errors="ignore")
-        marker = head.find('"coverage":') if head.startswith('{"buildStats":') else -1
-        if marker < 0:
-            return None
-        value, _ = json.JSONDecoder().raw_decode(head, marker + len('"coverage":'))
-    except (OSError, ValueError):
-        return None
+    value = _head_value(path, "coverage")
     return value if (isinstance(value, dict) and all(
         isinstance(rel, str) and isinstance(h, str) and _HASH.fullmatch(h) for rel, h in value.items())) else None
 
 
+def read_identity(path):
+    """``cache_identity`` of a cache from its bounded prefix, or None (no ``identity`` map: legacy or damaged)."""
+    value = _head_value(path, "identity")
+    return cache_identity({"identity": value}) if isinstance(value, dict) else None
+
+
+def _remove_leftover(path):
+    """Delete a work cache that is no longer needed (never the served one); a missing file is fine."""
+    try:
+        if not path.is_symlink():
+            path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
+
+
 def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000,
           output=DEFAULT_CACHE, batch_size=DEFAULT_BATCH_SIZE, batch_timeout=DEFAULT_BATCH_TIMEOUT,
-          batch_chars=DEFAULT_BATCH_CHARS):
+          batch_chars=DEFAULT_BATCH_CHARS, prompt=None):
     """Build explicitly; missing service removes stale changed entries and defers them.
 
     ``timeout`` bounds the model-identity checks; each embedding request has ``batch_timeout``.
-    ``deferred`` lists the deferred paths; ``deferredReasons`` maps each to its reason."""
+    ``deferred`` lists the deferred paths; ``deferredReasons`` maps each to its reason.
+    ``prompt`` is a profile (``{query, document}``) whose document prefix is sent with every unit and whose
+    digest is part of the cache namespace. A build for another model or scheme than the default cache holds
+    migrates (see the module docstring): ``migration`` in the result is None, ``in-progress`` (published to
+    ``chunks.next.json``, old cache still serving) or ``complete`` (switched)."""
     vault = Path(vault).resolve()
     endpoint = local_endpoint(endpoint)
     if not isinstance(model, str) or not model.strip():
@@ -662,8 +756,22 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
         raise ValueError("invalid embedding batch settings")
     output = _INDEX.safe_output(vault, output)
     started = time.perf_counter()
-    initial_identity = _INDEX.output_identity(output)
-    old = _load_cache(output)
+    prompt = profiles.prompt_of(prompt)
+    scheme = input_scheme(prompt)
+    options = _prompt_options(prompt)
+    served = output
+    served_identity = _INDEX.output_identity(served)
+    work, migrating, initial_identity = served, False, served_identity
+    old = _load_cache(served)
+    if served == _INDEX.safe_output(vault, DEFAULT_CACHE):
+        held = cache_identity(old)
+        if held and (held["model"], held["scheme"]) != (model, scheme):
+            work, migrating = _INDEX.safe_output(vault, NEXT_CACHE), True
+            initial_identity = _INDEX.output_identity(work)
+            try:
+                old = _load_cache(work)  # resumes an interrupted migration
+            except (OSError, ValueError):
+                old = {"version": CACHE_VERSION, "pages": {}}  # unreadable leftover: start over, replacing it
     settings = _settings(max_chars, target_chars)
     try:
         digest = model_digest(endpoint, model, timeout)
@@ -672,8 +780,8 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
     previous_inputs = input_vector_cache(old)
     compatible = bool(digest and previous_inputs.get("model") == model
                       and previous_inputs.get("modelDigest") == digest
-                      and previous_inputs.get("scheme") == INPUT_SCHEME
-                      and previous_inputs.get("options") == {})
+                      and previous_inputs.get("scheme") == scheme
+                      and previous_inputs.get("options") == options)
     pool = dict(previous_inputs["vectors"]) if compatible else {}
     dimension = previous_inputs["dimension"] if compatible else None
     embedded_inputs = embedded_chars = reused_inputs = embed_requests = 0
@@ -691,12 +799,12 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
         prior = existing.get(rel)
         identity_ok = (isinstance(prior, dict) and prior.get("model") == model
                        and bool(prior.get("modelDigest")) and (digest is None or prior.get("modelDigest") == digest)
-                       and prior.get("inputScheme") == INPUT_SCHEME)
+                       and prior.get("inputScheme") == scheme)
         inputs = [unit["text"] for unit in text_units(projection.current(text), max_chars)]
         hashes = [sha256(value) for value in inputs]
         # Unknown installed identity permits retaining unchanged evidence on disk,
         # not inference or compatible reuse. Search independently verifies digest.
-        populated = (compatible and isinstance(prior, dict) and prior.get("inputScheme") == INPUT_SCHEME
+        populated = (compatible and isinstance(prior, dict) and prior.get("inputScheme") == scheme
                      and prior.get("inputHashes") == hashes and all(h in pool for h in hashes))
         if (identity_ok and prior.get("contentHash") == content_hash and prior.get("settings") == settings
                 and (populated or digest is None)):
@@ -726,7 +834,7 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
             reused_inputs += len(hashes) - len(missing)
             if missing:
                 new_vectors, dimension = embed_in_batches(
-                    list(missing.values()), endpoint, model, batch_size, batch_chars, batch_timeout,
+                    [prompt["document"] + value for value in missing.values()], endpoint, model, batch_size, batch_chars, batch_timeout,
                     dimension, counted)
                 pool.update(zip(missing, new_vectors))
             vectors = [pool[key] for key in hashes]
@@ -739,7 +847,7 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
             continue
         pages[rel] = {"contentHash": sha256(source_text[rel]), "model": model,
                       "modelDigest": digest, "settings": settings, "chunks": items,
-                      "inputScheme": INPUT_SCHEME, "inputHashes": hashes}
+                      "inputScheme": scheme, "inputHashes": hashes}
         indexed_pages.add(rel)
     # Recheck sources after service calls so edits during an embedding request cannot
     # publish stale vectors. Removed, retargeted, unreadable, or concurrently changed
@@ -769,17 +877,32 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
     reachable = {key for entry in pages.values() for key in entry.get("inputHashes", [])}
     vector_cache = {"version": 1, "model": model,
                     "modelDigest": digest or previous_inputs.get("modelDigest"),
-                    "scheme": INPUT_SCHEME if digest else previous_inputs.get("scheme"),
-                    "options": {}, "dimension": dimension,
+                    "scheme": scheme if digest else previous_inputs.get("scheme"),
+                    "options": options if digest else previous_inputs.get("options", {}), "dimension": dimension,
                     "vectors": {key: pool[key] for key in sorted(reachable) if key in pool}}
     stats = {"embeddedInputs": embedded_inputs, "embeddedChars": embedded_chars,
              "reusedInputs": reused_inputs, "prepublishSeconds": time.perf_counter() - started}
-    result = {"version": CACHE_VERSION, "pages": pages, "inputScheme": INPUT_SCHEME,
+    result = {"version": CACHE_VERSION, "pages": pages, "inputScheme": scheme,
               "coverage": {rel: entry["contentHash"] for rel, entry in pages.items()},
+              "identity": {"model": model, "modelDigest": digest, "scheme": scheme, "promptProfile": prompt},
               "inputVectors": vector_cache, "settings": settings, "buildStats": stats}
-    publish_cache(vault, result, output, expected_identity=initial_identity, verify_sources=True)
+    migration = None
+    if migrating and not deferred:
+        # Every eligible page is indexed for the new identity: one atomic replace of the served cache, which
+        # consumes the only previous cache; the work file is a leftover to delete.
+        publish_cache(vault, result, served, expected_identity=served_identity, verify_sources=True)
+        migration, output = "complete", served
+        _remove_leftover(work)
+    else:
+        publish_cache(vault, result, work, expected_identity=initial_identity, verify_sources=True)
+        output = work
+        if migrating:
+            migration = "in-progress"
+        elif work == _INDEX.safe_output(vault, DEFAULT_CACHE):
+            # The served cache matches the requested identity again: a half-finished migration to another is moot.
+            _remove_leftover(_INDEX.safe_output(vault, NEXT_CACHE))
     surviving_pages = set(pages)
     return {"indexed": len(indexed_pages & surviving_pages), "reused": len(reused_pages & surviving_pages),
             "deferred": list(deferred), "deferredReasons": deferred, "embedRequests": embed_requests,
-            "modelDigest": digest, "cache": output, "cacheBytes": output.stat().st_size,
+            "migration": migration, "modelDigest": digest, "cache": output, "cacheBytes": output.stat().st_size,
             "buildSeconds": time.perf_counter() - started, **stats}

@@ -6,6 +6,16 @@
     "toc": true,
     "autoCommit": false,
     "retrievalRefresh": true,
-    "autoRecall": { "enabled": false, "maxResults": 3, "tokenBudget": 800 }
+    "autoRecall": { "enabled": false, "maxResults": 3, "tokenBudget": 800, "hybrid": false },
+    "semantic": {
+      "enabled": false,
+      "model": "qwen3-embedding:4b",
+      "ollamaUrl": "http://127.0.0.1:11434",
+      "promptProfile": "auto",
+      "queryTimeout": 8,
+      "batchSize": 16,
+      "batchTimeout": 60,
+      "refresh": false
+    }
   }
 }

@@ -18,7 +18,7 @@ try {
   fs.mkdirSync(path.join(tmp, "hooks"), { recursive: true });
   fs.mkdirSync(path.join(tmp, "scripts"), { recursive: true });
   fs.copyFileSync(hook, path.join(tmp, "hooks", "obsidian-session.sh"));
-  for (const script of ["config_contract.py", "module_loading.py", "retrieval_projection.py", "wiki_lifecycle.py", "bm25-index.py", "auto_recall.py", "obsidian-second-brain.py", "retrieve.py", "retrieval_reads.py", "bash_wiki_warning.py", "connect.py"]) {
+  for (const script of ["config_contract.py", "module_loading.py", "retrieval_projection.py", "semantic_profiles.py", "wiki_lifecycle.py", "bm25-index.py", "auto_recall.py", "obsidian-second-brain.py", "retrieve.py", "retrieval_reads.py", "bash_wiki_warning.py", "connect.py"]) {
     fs.copyFileSync(path.resolve(path.dirname(source), `../scripts/${script}`), path.join(tmp, "scripts", script));
   }
   // doctor (the not-ready recall notice) loads the connect adapters.
@@ -1223,7 +1223,7 @@ ${line}`, `${label}: only the hint line is added, after the unchanged toc`);
   fs.mkdirSync(path.join(spyRoot, "extensions"), { recursive: true });
   fs.mkdirSync(path.join(spyRoot, "hooks"), { recursive: true });
   fs.mkdirSync(path.join(spyRoot, "scripts"), { recursive: true });
-  fs.copyFileSync(path.resolve(path.dirname(source), "../scripts/config_contract.py"), path.join(spyRoot, "scripts/config_contract.py"));
+  for (const script of ["config_contract.py", "semantic_profiles.py"]) fs.copyFileSync(path.resolve(path.dirname(source), `../scripts/${script}`), path.join(spyRoot, "scripts", script));
   fs.writeFileSync(path.join(spyRoot, "hooks/obsidian-session.sh"), `#!/usr/bin/env bash\nprintf '%s %s\\n' "$1" "$2" >> ${JSON.stringify(spyLog)}\n`);
   fs.writeFileSync(path.join(spyRoot, "extensions/obsidian.ts"), fixtureSource);
   const spyName = "Caf\u00e9";

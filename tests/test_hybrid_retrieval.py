@@ -313,8 +313,9 @@ class HybridRetrievalTests(unittest.TestCase):
         for builder in (CLI, INDEXER):
             command = [sys.executable, str(builder), "build", "--vault", str(self.vault),
                        "--semantic-chunks", "--ollama-url", self.url]
+            command += ["--config", config]
             if builder == CLI:
-                command += ["--config", config, "--json"]
+                command += ["--json"]
             result = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             cache = json.loads((self.vault / ".vault-meta/retrieval/chunks.json").read_text())

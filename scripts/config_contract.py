@@ -1,20 +1,32 @@
 """Shared validation for the Obsidian agent integration config."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
 import sys
+import urllib.parse
 from pathlib import Path
 from typing import Any
+
+from semantic_profiles import setting_error as profile_setting_error
 
 KNOWN_FLAGS = ("guard", "toc", "autoCommit", "retrievalRefresh")
 PI_TOOL_EXPOSURES = ("direct", "codemode", "deferred")
 # features.autoRecall is opt-in prompt-time recall. Hooks (jq), the Pi extension
 # (TypeScript) and doctor all consume auto_recall_settings() through this module,
 # so every reader interprets the value identically.
-AUTO_RECALL_DEFAULTS = {"enabled": False, "maxResults": 3, "tokenBudget": 800}
+AUTO_RECALL_DEFAULTS = {"enabled": False, "maxResults": 3, "tokenBudget": 800, "hybrid": False}
 AUTO_RECALL_BOUNDS = {"maxResults": (1, 5), "tokenBudget": (200, 2000)}
+# features.semantic is the opt-in local embedding search (Ollama on a loopback endpoint). Its model, endpoint,
+# timeouts, batching and prompt profile are read from here by every CLI, Pi, MCP, build and evaluation path
+# (a per-call option wins); ``enabled`` makes search hybrid by default when the cached model verifies and
+# ``refresh`` additionally allows a detached background incremental build. The default model changes only
+# through a reviewed evaluation (issue #86 row A13).
+SEMANTIC_DEFAULTS = {"enabled": False, "model": "qwen3-embedding:4b", "ollamaUrl": "http://127.0.0.1:11434",
+                     "promptProfile": "auto", "queryTimeout": 8, "batchSize": 16, "batchTimeout": 60, "refresh": False}
+SEMANTIC_BOUNDS = {"queryTimeout": (0.1, 30), "batchSize": (1, 128), "batchTimeout": (1, 600)}
 OBSIDIAN_GIT_ID = "obsidian-git"
 OBSIDIAN_GIT_MINIMUM = (2, 39, 0)
 
@@ -106,15 +118,74 @@ def auto_recall_settings(config: dict[str, Any] | None) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return invalid("must be an object or null")
     settings = dict(AUTO_RECALL_DEFAULTS)
-    if raw.get("enabled") is not None:
-        if not isinstance(raw["enabled"], bool):
-            return invalid("enabled must be a boolean")
-        settings["enabled"] = raw["enabled"]
+    for name in ("enabled", "hybrid"):
+        if raw.get(name) is not None:
+            if not isinstance(raw[name], bool):
+                return invalid(f"{name} must be a boolean")
+            settings[name] = raw[name]
     for name, (low, high) in AUTO_RECALL_BOUNDS.items():
         value = raw.get(name)
         if value is None:
             continue
         if type(value) is not int or not low <= value <= high:
+            return invalid(f"{name} must be an integer from {low} to {high}")
+        settings[name] = value
+    return {**settings, "valid": True, "error": None}
+
+
+def loopback_http_url(value: str) -> bool:
+    """A plain ``http`` URL without credentials, query or fragment whose host is localhost or a loopback address."""
+    parsed = urllib.parse.urlparse(value)
+    if parsed.scheme != "http" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        return False
+    try:
+        parsed.port
+        return parsed.hostname.casefold() == "localhost" or ipaddress.ip_address(parsed.hostname).is_loopback
+    except ValueError:
+        return parsed.hostname.casefold() == "localhost"
+
+
+def semantic_settings(config: dict[str, Any] | None) -> dict[str, Any]:
+    """Normalize ``features.semantic``; never raises and never invalidates the config.
+
+    Absent or null means the defaults (semantic search off). Any invalid value disables semantic search
+    and names the offending key; the rest of the config stays usable for wiki writes and BM25.
+    """
+    features = config.get("features") if isinstance(config, dict) else None
+    raw = features.get("semantic") if isinstance(features, dict) else None
+    if raw is None:
+        return {**SEMANTIC_DEFAULTS, "valid": True, "error": None}
+
+    def invalid(message: str) -> dict[str, Any]:
+        return {**SEMANTIC_DEFAULTS, "valid": False, "error": f"features.semantic {message}; semantic search is disabled"}
+
+    if not isinstance(raw, dict):
+        return invalid("must be an object or null")
+    settings = dict(SEMANTIC_DEFAULTS)
+    for name in ("enabled", "refresh"):
+        if raw.get(name) is not None:
+            if not isinstance(raw[name], bool):
+                return invalid(f"{name} must be a boolean")
+            settings[name] = raw[name]
+    if raw.get("model") is not None:
+        if not isinstance(raw["model"], str) or not raw["model"].strip() or len(raw["model"]) > 200:
+            return invalid("model must be a non-empty string of at most 200 characters")
+        settings["model"] = raw["model"].strip()
+    if raw.get("ollamaUrl") is not None:
+        if not isinstance(raw["ollamaUrl"], str) or len(raw["ollamaUrl"]) > 300 or not loopback_http_url(raw["ollamaUrl"]):
+            return invalid("ollamaUrl must be a plain http URL for localhost or a loopback address")
+        settings["ollamaUrl"] = raw["ollamaUrl"]
+    if raw.get("promptProfile") is not None:
+        if message := profile_setting_error(raw["promptProfile"]):
+            return invalid(message)
+        settings["promptProfile"] = raw["promptProfile"]
+    for name, (low, high) in SEMANTIC_BOUNDS.items():
+        value = raw.get(name)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+            return invalid(f"{name} must be a number from {low} to {high}")
+        if name == "batchSize" and type(value) is not int:
             return invalid(f"{name} must be an integer from {low} to {high}")
         settings[name] = value
     return {**settings, "valid": True, "error": None}
@@ -179,7 +250,7 @@ def main() -> int:
     args = parser.parse_args()
     value, error = load_config(args.config)
     usable = None if error else value
-    result = {"config": with_expanded_vault(value), "error": error, "autoRecall": auto_recall_settings(usable), "pi": pi_tool_settings(usable)}
+    result = {"config": with_expanded_vault(value), "error": error, "autoRecall": auto_recall_settings(usable), "semantic": semantic_settings(usable), "pi": pi_tool_settings(usable)}
     if args.repair_target is not None:
         result["repairTarget"] = repair_target(args.config, args.repair_target, args.cwd)
     print(json.dumps(result))
