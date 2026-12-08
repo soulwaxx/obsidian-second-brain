@@ -140,9 +140,9 @@ const MCP_CONFIG_HELPER = fileURLToPath(new URL("./config_contract.py", import.m
 // agents without hooks (decision 5 of tracker #73): its batch tools are their only write path, and these
 // instructions (not a guard) tell the agent to keep to it and to wait for the user's approval.
 const MCP_PROFILE_INSTRUCTIONS = {
-  read: "Read-only tools for the user's Obsidian wiki (an OKF v0.2 knowledge base): wiki_search, wiki_outline, wiki_read and wiki_doctor. "
+  read: "Read-only tools for the user's Obsidian wiki (an OKF v0.3 knowledge base): wiki_search, wiki_outline, wiki_read and wiki_doctor. "
     + "These tools never change the vault; wiki changes follow the client's own wiki skill and its reviewed write path. ",
-  all: "Tools for the user's Obsidian wiki (an OKF v0.2 knowledge base): read tools wiki_search, wiki_outline, wiki_read and wiki_doctor, "
+  all: "Tools for the user's Obsidian wiki (an OKF v0.3 knowledge base): read tools wiki_search, wiki_outline, wiki_read and wiki_doctor, "
     + "and reviewed write tools wiki_batch_inspect, wiki_batch_apply and wiki_batch_recover. "
     + "The batch tools are the only way to change the wiki: never edit, create, move or delete vault files directly with file or shell tools, and never write index.md or log.md (they are generated). "
     + "To change pages: (1) call wiki_batch_inspect with the complete new content of each page (expectedHash null for a new page, otherwise the current sourceHash from wiki_outline); "
@@ -282,7 +282,7 @@ function serveMcp() {
         const vault = realpathSync(selected);
         if (!statSync(vault).isDirectory()) return done(null);
         // Paths are quoted so a directory name with newlines cannot inject instruction text.
-        done(`Configured Obsidian wiki: ${JSON.stringify(`${vault}/wiki`)} (OKF v0.2; selected integration config: ${JSON.stringify(configPath)}). `
+        done(`Configured Obsidian wiki: ${JSON.stringify(`${vault}/wiki`)} (OKF v0.3; selected integration config: ${JSON.stringify(configPath)}). `
           + "Load wiki/WIKI.md and the relevant wiki/index.md only when a task needs the wiki; call wiki_doctor for readiness state. ");
       } catch { done(null); }
     });

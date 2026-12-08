@@ -266,7 +266,7 @@ def _validate_frontmatter(
             {"field": "type", "message": "'type' must be a non-empty string"}
         )
 
-    # Staleness signal. OKF v0.2 makes `type` the only required field and
+    # Staleness signal. OKF (v0.2 and v0.3) makes `type` the only required field and
     # records last content change as `generated.at`; this vault keeps
     # `last_updated` as a recommended producer extension and still authors it,
     # but validation no longer *requires* it — an imported conformant OKF page
@@ -274,7 +274,7 @@ def _validate_frontmatter(
     # accepted, not nagged.
     _validate_staleness(errors, data)
 
-    # OKF v0.2 optional families — validated leniently. Per OKF §11, consumers
+    # OKF optional families — validated leniently. Per OKF §11, consumers
     # MUST NOT reject documents for unrecognized fields, so these only flag a
     # clearly wrong shape, never absence.
     _validate_optional_field(errors, data, "title", str)

@@ -42,7 +42,7 @@ write path (hook validation, batch inspect/apply) requires `type`.
   (used by `sync.py` index generation).
 - `description` (string) — a single sentence summarizing the concept. Used in
   index listings, search snippets, and previews. This is the canonical preview
-  field in v0.2 (legacy `summary` may remain when it carries longer content).
+  field in OKF (legacy `summary` may remain when it carries longer content).
 - `resource` (string) — a URI uniquely identifying the underlying asset the
   concept describes (`https://…`, a file path, a package name). Absent for
   concepts that describe abstract ideas. Supersedes legacy `source_url`, which
@@ -158,7 +158,7 @@ for agents (`reference_agent/gemini-2.5-pro`), `human:<id>` for people
 
 ## Attested Computation (OKF §10) — intentionally out of scope
 
-OKF v0.2 defines a `type: Attested Computation` concept with `runtime`,
+OKF defines a `type: Attested Computation` concept with `runtime`,
 `parameters`, `computation`, `executor`, and `attester` fields, plus a
 `# Computation` body heading, for values a consumer can re-run and verify. This
 is a data-catalog feature; this vault is a personal knowledge brain with no
@@ -265,14 +265,17 @@ turn in this synthetic example. Describe the selected excerpt, speaker, and any
 replay limitation in the body; never invent an anchor or archive a transcript
 just to fill metadata.
 
-The observation date does not imply external retrieval. This example is valid
-under v0.2 only: a v0.3 bundle requires `resource` in every `sources` mapping,
-so use a `resource` that the client supplies for the anchor, if any.
+The observation date does not imply external retrieval. A v0.3 bundle requires
+`resource` in every `sources` mapping, so the entry carries the anchor the
+client or user supplied as a scope descriptor (OKF §5.1; a URI scheme, so it is
+never resolved as a path). When no anchor was supplied, do not invent one:
+record the session in the body instead of a `sources` entry.
 
 ```yaml
 type: source
 sources:
   - id: example-session-turn-4
+    resource: session:example-session/turn-4
 observed: 2026-01-01
 ```
 
@@ -293,7 +296,8 @@ OKF reserves exactly two filenames at any directory level:
   `wiki/index.md` is the only file that declares `okf_version` and may carry
   bundle metadata (`title`, `description`, `license`, extension keys; OKF §8.1).
   `sync.py` keeps an existing root frontmatter block byte for byte and writes
-  `okf_version: "0.2"` only when there is none. Subdirectory indexes have no
+  `okf_version: "0.3"` only when there is none (it never bumps an existing
+  bundle; the reviewed `okf-upgrade` version step does). Subdirectory indexes have no
   frontmatter.
 - `log.md` — chronological update history, written by the vault lifecycle hook.
   It has no frontmatter at all (OKF §9); `validate.py` rejects any.

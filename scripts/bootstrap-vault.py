@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Safely scaffold the minimal OKF v0.2 structure in an Obsidian vault."""
+"""Safely scaffold the minimal OKF v0.3 structure in an Obsidian vault."""
 
 import argparse
 import hashlib

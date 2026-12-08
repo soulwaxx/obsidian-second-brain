@@ -51,7 +51,11 @@ obsidian-second-brain setup --vault "$VAULT"
 
 Review the proposed directories, file writes, prerequisite diagnostics, and
 `planHash`. The scaffold creates missing `.obsidian/`, `wiki/quickstart.md`, and
-generated navigation. It does not create/migrate the integration config, enable
+generated navigation, and the root `wiki/index.md` declares `okf_version: "0.3"`.
+A scaffold or a later sync never changes the root frontmatter of an existing
+wiki: a bundle that declares `0.2` stays on 0.2 (still validated) until the
+reviewed [`okf-upgrade` version step](#upgrade-a-vault-to-okf-v03-okf-upgrade)
+sets it. It does not create/migrate the integration config, enable
 plugins, or initialize Git. Obsidian Git can be installed after the scaffold
 exists; its absence is reported rather than preventing this first step.
 
@@ -409,6 +413,12 @@ is ready but unresolved paths would become dead links. The next action is an
 lists the pages behind the counts), or, when the bundle is ready, for
 `--plan --steps version`, which only previews the version bump. Doctor never
 suggests `--apply`; see [the upgrade guide](#upgrade-a-vault-to-okf-v03-okf-upgrade).
+A bundle that declares 0.3 with no blocking count reports `ready: true` with no
+next action and no `OKF upgrade:` line (it is up to date). The session locator
+line (`Configured Obsidian wiki: … (OKF v0.3; …)`) names the format the package
+writes and validates, not the declared bundle version: it is the same for a
+bundle declaring 0.2 (v0.3 authoring is valid there too), 0.3, or nothing, and
+`doctor` reports the declared one.
 
 ### Upgrade a vault to OKF v0.3 (`okf-upgrade`)
 

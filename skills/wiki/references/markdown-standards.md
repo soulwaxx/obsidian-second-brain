@@ -1,6 +1,6 @@
 # Markdown Standards
 
-Wiki pages are OKF v0.2 concept documents authored in Markdown that Obsidian
+Wiki pages are OKF v0.3 concept documents authored in Markdown that Obsidian
 also renders. The one conformance-critical rule is the internal-link syntax;
 the rest is optional Obsidian presentation sugar.
 

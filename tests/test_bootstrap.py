@@ -101,7 +101,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert (vault / ".obsidian").is_dir()
     assert (vault / "wiki/index.md").is_file()
     assert "type: note" in (vault / "wiki/quickstart.md").read_text()
-    assert (vault / "wiki/index.md").read_text().startswith('---\nokf_version: "0.2"')
+    assert (vault / "wiki/index.md").read_text().startswith('---\nokf_version: "0.3"')
     # Bootstrap-created generated indexes must be attributable so the first
     # ordinary page write can refresh navigation in non-Git vaults.
     (vault / "wiki/first.md").write_text('---\ntype: note\ntitle: First\n---\n')

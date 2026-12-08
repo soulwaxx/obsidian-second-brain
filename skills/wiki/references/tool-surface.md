@@ -41,7 +41,7 @@ file was loaded from (a copy in `~/.agents/skills` can be loaded by Pi), the
 client's name, or your model's identity:
 
 - **Locator present.** Context injected by the client integration contains the
-  vault hook's line `Configured Obsidian wiki: <path> (OKF v0.2; writes are
+  vault hook's line `Configured Obsidian wiki: <path> (OKF v0.3; writes are
   guarded and validated; sync is Obsidian Git-owned).` The Claude plugin's hook
   injects it at session start; the Pi/omp extension injects it as a hidden
   "Obsidian wiki locator" message. That message is delivered to the model with
