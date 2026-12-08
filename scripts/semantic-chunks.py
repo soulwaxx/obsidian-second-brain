@@ -729,8 +729,6 @@ def _remove_leftover(path):
     try:
         if not path.is_symlink():
             path.unlink()
-    except FileNotFoundError:
-        pass
     except OSError:
         pass
 

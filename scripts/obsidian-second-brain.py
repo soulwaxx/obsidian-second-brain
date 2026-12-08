@@ -188,10 +188,10 @@ def semantic_report(config: dict[str, Any] | None, vault: Path | None) -> dict[s
                               "refreshActive": bool(settings["enabled"] and settings["refresh"]), "cache": None}
     if vault is None:
         return report
-    chunks = load_source("obsidian_cli_semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
     try:
         path = vault / SEMANTIC_CACHE
         if not _symlinked(vault / ".vault-meta", vault / ".vault-meta/retrieval", path) and path.is_file():
+            chunks = load_source("obsidian_cli_semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
             held = chunks.read_identity(path)
             report["cache"] = {"model": held["model"] if held else None,
                                "matchesConfig": (held["model"], held["scheme"]) == (options["model"], chunks.input_scheme(options["prompt"])) if held else None,
