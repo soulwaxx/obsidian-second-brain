@@ -123,19 +123,21 @@ with tempfile.TemporaryDirectory() as temp:
     # `sources` are refused. Those shapes stay valid under dual-read in a bundle that still declares 0.2.
     legacy_forms = {"unavailable", "session", "legacy-scalar", "legacy-list"}
     assert (wiki / "index.md").read_text().startswith('---\nokf_version: "0.3"\n---\n')
-    legacy_temp = tempfile.TemporaryDirectory()
-    legacy_wiki = Path(legacy_temp.name) / "wiki"
-    legacy_wiki.mkdir()
-    (legacy_wiki / "index.md").write_text('---\nokf_version: "0.2"\n---\n')
     fixture = wiki / "source-fixture.md"
-    for name, fields in source_forms.items():
-        content = f"---\n{fields}---\nSynthetic source: {name}.\n"
-        fixture.write_text(content)
-        run(validator, fixture, ok=name not in legacy_forms)
-        assert fixture.read_text() == content
-        if name in legacy_forms:
+    with tempfile.TemporaryDirectory() as legacy_temp:
+        legacy_wiki = Path(legacy_temp) / "wiki"
+        legacy_wiki.mkdir()
+        (legacy_wiki / "index.md").write_text('---\nokf_version: "0.2"\n---\n')
+        for name, fields in source_forms.items():
+            content = f"---\n{fields}---\nSynthetic source: {name}.\n"
+            fixture.write_text(content)
+            refused = run(validator, fixture, ok=name not in legacy_forms)
+            if name in legacy_forms:
+                # The refusal names the missing `resource` or the migration command.
+                assert "resource" in refused.stderr or "okf-upgrade" in refused.stderr, (name, refused.stderr)
+            assert fixture.read_text() == content
+            # Every form, legacy or not, stays valid in a bundle that declares 0.2 (dual-read).
             run(validator, fixture, "--wiki", legacy_wiki)
-    legacy_temp.cleanup()
     for fields in ("resource: https://example.test/no-type\n", "type: source\nresource: []\n",
                    "type: source\nsource_url: []\n", "type: source\nsources: [{}]\n"):
         fixture.write_text(f"---\n{fields}---\nInvalid source metadata.\n")

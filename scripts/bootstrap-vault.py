@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MIDDLEWARE = ROOT / "skills/wiki/scripts/okf_mw"
 sys.path.insert(0, str(MIDDLEWARE))
 from ownership import record_created
+from sync import root_frontmatter, seed_decision
 QUICKSTART = """---\ntype: note\ntitle: Quickstart\ndescription: Entry point and backlog for this vault.\n---\n# Quickstart\n\nThis wiki is the entry point for knowledge in this Obsidian vault. Add substantive pages as the vault grows; generated indexes provide navigation.\n\n## Backlog\n\n- Add topics and source references as needed.\n"""
 
 OBSIDIAN_GIT_PROFILE = {
@@ -254,6 +255,7 @@ def plan_for(vault: Path, config: Path, configure: bool = False) -> dict:
 
     # Only the separate scaffold operation plans pages/indexes. Configuration
     # migration must not synthesize a quickstart or converge existing navigation.
+    okf_version = None
     if not configure:
         with tempfile.TemporaryDirectory(prefix="okf-bootstrap-") as temp:
             trial = Path(temp) / "vault"
@@ -265,6 +267,16 @@ def plan_for(vault: Path, config: Path, configure: bool = False) -> dict:
                 trialwiki.mkdir()
             if not (trialwiki / "quickstart.md").exists():
                 (trialwiki / "quickstart.md").write_text(QUICKSTART, encoding="utf-8")
+            # A root index without frontmatter gets the version the middleware seeds: 0.3 only when the
+            # wiki is v0.3-ready, else 0.2. Show which and why; the sync below applies the same rule.
+            trial_root = trialwiki / "index.md"
+            try:
+                seeded = root_frontmatter(trial_root.read_bytes() if trial_root.is_file() else None) is None
+            except OSError:
+                seeded = False  # the middleware run below reports an unreadable root index
+            if seeded:
+                decision = seed_decision(trial)
+                okf_version = {"declares": decision["version"], "reason": decision["reason"]}
             result = subprocess.run(
                 [sys.executable, str(MIDDLEWARE / "sync.py"), str(trial), "--dry-run"],
                 text=True, capture_output=True, check=False,
@@ -328,6 +340,7 @@ def plan_for(vault: Path, config: Path, configure: bool = False) -> dict:
             "configDifferences": config_differences,
             "ignoreDiagnostics": ignore_diagnostics,
             "configStatus": config_status,
+            **({"okfVersion": okf_version} if okf_version else {}),
             "observedState": observed.hexdigest(),
             "writes": write_items}
 

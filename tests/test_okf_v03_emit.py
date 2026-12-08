@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The package declares and emits OKF v0.3 (#100 e, #86 row A12).
 
-A new bundle declares `okf_version: "0.3"`; an existing root frontmatter is never touched; the hook's session locator, the
+A new bundle, or an existing undeclared wiki that is v0.3-ready, declares `okf_version: "0.3"`; an undeclared wiki with
+blocking findings declares 0.2 so its pages keep validating; an existing root frontmatter is never touched; the hook's session locator, the
 D3 template in the skills and the MCP instructions agree; and everything the package itself authors validates under the
 strict v0.3 rules. Every vault is a disposable synthetic fixture under a temporary HOME.
 """
@@ -15,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,6 +27,7 @@ HOOK = ROOT / "hooks/obsidian-session.sh"
 BOOTSTRAP = ROOT / "scripts/bootstrap-vault.py"
 MIDDLEWARE = ROOT / "skills/wiki/scripts/okf_mw"
 CLI = ROOT / "scripts/obsidian-second-brain.py"
+CONNECT = load_source("okf_v03_emit_connect", str(ROOT / "scripts/connect.py"))
 BATCH = load_source("okf_v03_emit_batch", str(ROOT / "scripts/wiki_batch.py"))
 LEDGER = load_source("okf_v03_emit_ledger", str(ROOT / "scripts/evidence_ledger.py"))
 LOCATOR_TEMPLATE = "Configured Obsidian wiki: <path> (OKF v0.3; writes are guarded and validated; sync is Obsidian Git-owned)."
@@ -136,6 +139,21 @@ class SessionLocatorTests(Fixture):
         self.assertNotIn("guarded and validated", (ROOT / "scripts/obsidian-second-brain.mjs").read_text(encoding="utf-8"))
         self.assertIn("OKF v0.3; selected integration config", (ROOT / "scripts/obsidian-second-brain.mjs").read_text(encoding="utf-8"))
 
+    def test_connect_rules_and_mcp_instructions_never_carry_the_hook_locator_phrase(self):
+        """Only the hook prints the phrase the skills classify by; the text `connect` writes into an agent's rules and the
+        MCP server's initialize instructions must never contain it, or a read-only client would classify as guarded."""
+        for vault in (self.vault, None):
+            body = CONNECT.rules_body(vault, self.config)
+            self.assertIn("OKF v0.3", body if vault else CONNECT.rules_body(self.vault, self.config))
+            self.assertNotIn("guarded and validated", body)
+        request = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}) + "\n"
+        for profile in ("read", "all"):
+            served = subprocess.run(["node", str(ROOT / "scripts/obsidian-second-brain.mjs"), "mcp", "--tools", profile],
+                                    env=self.env, input=request, text=True, capture_output=True, timeout=30)
+            instructions = json.loads(served.stdout.splitlines()[0])["result"]["instructions"]
+            self.assertIn("OKF v0.3", instructions, profile)
+            self.assertNotIn("guarded and validated", instructions, profile)
+
 
 class EmitTests(Fixture):
     def test_a_scaffolded_bundle_declares_v03_and_validates_under_it(self):
@@ -145,6 +163,89 @@ class EmitTests(Fixture):
         self.validate_wiki()
         okf = self.doctor()["okfUpgrade"]
         self.assertEqual((okf["declared"], okf["ready"], okf["complete"], okf["nextActions"]), ("0.3", True, True, []))
+
+    def write_pages(self, pages):
+        for relative, text in pages.items():
+            path = self.vault / "wiki" / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+
+    def preview(self):
+        result = self.run_script(BOOTSTRAP, "--vault", self.vault)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_a_legacy_undeclared_wiki_is_scaffolded_as_v02_and_its_pages_keep_validating(self):
+        """#107 review: no declaration meant the lenient v0.2 rules; seeding 0.3 without a readiness check broke such a wiki."""
+        self.write_pages({
+            "old.md": "---\ntype: note\nsources: [a, b]\n---\nLegacy provenance.\n",
+            "target.md": "---\ntype: note\n---\nA page at the wiki root.\n",
+            # Resolves only through the v0.2 root-relative fallback; under 0.3 it would be a dead link.
+            "topics/fallback.md": "---\ntype: note\nresource: target.md\n---\nBare path.\n",
+        })
+        old, fallback = self.vault / "wiki/old.md", self.vault / "wiki/topics/fallback.md"
+        for page in (old, fallback):
+            self.assertTrue(self.validate(page)["valid"], page)  # no index: lenient
+        self.assertEqual(self.lint()["dead_links"], [])
+        plan = self.preview()
+        self.assertEqual(self.preview()["planHash"], plan.get("planHash"))
+        applied = self.run_script(BOOTSTRAP, "--vault", self.vault, "--apply", "--confirm", plan["planHash"])
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertTrue((self.vault / "wiki/index.md").read_text(encoding="utf-8").startswith('---\nokf_version: "0.2"\n---\n'))
+        self.validate_wiki()  # the legacy pages still validate
+        self.assertEqual(self.lint()["dead_links"], [])
+        # The preview said which version it would declare and why; the hash is the same for the same inputs.
+        self.assertEqual(plan["okfVersion"]["declares"], "0.2")
+        for needle in ("legacySources", "fallbackOnlyPaths", "okf-upgrade"):
+            self.assertIn(needle, plan["okfVersion"]["reason"])
+        root_write = next(write for write in plan["writes"] if write["path"] == str(self.vault / "wiki/index.md"))
+        self.assertTrue(root_write["content"].startswith('---\nokf_version: "0.2"\n---\n'))
+        # Doctor reports the blockers, not the version plan; a later sync never bumps the declaration.
+        okf = self.doctor()["okfUpgrade"]
+        self.assertEqual((okf["declared"], okf["ready"]), ("0.2", False))
+        self.assertEqual([action["code"] for action in okf["nextActions"]], ["okf-upgrade-report"])
+        self.assertEqual(self.run_script(MIDDLEWARE / "sync.py", self.vault).returncode, 0)
+        self.assertTrue((self.vault / "wiki/index.md").read_text(encoding="utf-8").startswith('---\nokf_version: "0.2"\n---\n'))
+        # Once the pages are fixed, doctor suggests the reviewed version step.
+        self.write_pages({
+            "old.md": "---\ntype: note\nsources:\n  - id: a\n    resource: https://example.test/a\n---\nLegacy provenance.\n",
+            "topics/fallback.md": "---\ntype: note\nresource: ../target.md\n---\nBare path.\n",
+        })
+        okf = self.doctor()["okfUpgrade"]
+        self.assertEqual((okf["declared"], okf["ready"]), ("0.2", True))
+        self.assertEqual([action["argv"][-3:] for action in okf["nextActions"]], [["--plan", "--steps", "version"]])
+
+    def test_a_clean_undeclared_wiki_is_scaffolded_as_v03(self):
+        self.write_pages({"page.md": "---\ntype: note\nsources:\n  - id: a\n    resource: https://example.test/a\n---\nBody.\n"})
+        plan = self.preview()
+        self.assertEqual(self.preview()["planHash"], plan["planHash"])
+        applied = self.run_script(BOOTSTRAP, "--vault", self.vault, "--apply", "--confirm", plan["planHash"])
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertTrue((self.vault / "wiki/index.md").read_text(encoding="utf-8").startswith('---\nokf_version: "0.3"\n---\n'))
+        self.validate_wiki()
+        okf = self.doctor()["okfUpgrade"]
+        self.assertEqual((okf["declared"], okf["ready"], okf["nextActions"]), ("0.3", True, []))
+        self.assertEqual(plan["okfVersion"]["declares"], "0.3")
+
+    def test_sync_alone_seeds_by_readiness_too(self):
+        self.write_pages({"old.md": "---\ntype: note\nsources: legacy\n---\nLegacy.\n"})
+        self.assertEqual(self.run_script(MIDDLEWARE / "sync.py", self.vault).returncode, 0)
+        index = self.vault / "wiki/index.md"
+        self.assertTrue(index.read_text(encoding="utf-8").startswith('---\nokf_version: "0.2"\n---\n'))
+        self.validate_wiki()
+        # Emptying the wiki removes the generated root even when it carries the 0.2 package default (and the 0.3 one).
+        (self.vault / "wiki/old.md").unlink()
+        removed = self.run_script(MIDDLEWARE / "sync.py", self.vault)
+        self.assertEqual(removed.returncode, 0, removed.stdout + removed.stderr)
+        self.assertIn("removed empty generated index", removed.stdout)
+        self.assertFalse(index.exists())
+        self.write_pages({"page.md": "---\ntype: note\n---\nClean.\n"})
+        self.assertEqual(self.run_script(MIDDLEWARE / "sync.py", self.vault).returncode, 0)
+        self.assertTrue(index.read_text(encoding="utf-8").startswith('---\nokf_version: "0.3"\n---\n'))
+        (self.vault / "wiki/page.md").unlink()
+        removed = self.run_script(MIDDLEWARE / "sync.py", self.vault)
+        self.assertIn("removed empty generated index", removed.stdout)
+        self.assertFalse(index.exists())
 
     def test_an_existing_root_keeps_its_declared_version_byte_for_byte(self):
         self.scaffold()
@@ -191,17 +292,14 @@ class EmitTests(Fixture):
 
 
 def package_authored_pages():
-    """A ledger source record and the pages a skill tells an agent to write: the capture convention, a provenance and
-    trust page, and every self-contained reference example. All use only shapes a v0.3 bundle accepts."""
+    """A ledger source record and the pages a skill tells an agent to write: the capture convention and every
+    self-contained reference example (indented fragments wrapped in a minimal page). All use only shapes a v0.3 bundle accepts."""
     source = LEDGER.make_source("https://example.test/report", b"report bytes")
     capture = "0" * 63 + "1"
     pages = [
         # The capture convention: a dot-path outside the bundle, a scope descriptor that is never resolved.
         ("wiki/captured.md", "---\ntype: note\nsources:\n  - id: " + source["id"] + "\n    resource: .raw/agent-captures/" + capture
          + "\n---\n\n# Captured\n\nEvidence in the capture.\n"),
-        ("wiki/topics/linked.md", "---\ntype: note\nsources:\n  - id: ledger\n    resource: ../captured.md\n    title: Captured\n"
-         "generated: { by: agent/example, at: 2026-06-30T14:00:00Z }\nverified: { by: \"human:ana\", at: 2026-06-30T15:00:00Z }\n"
-         "status: stable\n---\n\n# Linked\n"),
     ]
     # The reference examples a skill tells an agent to copy, all written as real pages.
     for number, block in enumerate(reference_examples()):
@@ -210,12 +308,19 @@ def package_authored_pages():
 
 
 def reference_examples() -> list[str]:
-    """Frontmatter YAML of every self-contained `type:` example in the shipped skills and references, placeholders excluded."""
+    """Frontmatter YAML of every self-contained `type:` example in the shipped skills and references, placeholders
+    excluded. An indented fenced block (an example inside a list item) is a fragment of frontmatter keys: it is dedented
+    and wrapped in a minimal page by prefixing `type: note`."""
     blocks = []
     for path in sorted([*(ROOT / "skills").rglob("*.md")]):
-        for match in re.finditer(r"^```yaml\n(type:.*?)^```$", path.read_text(encoding="utf-8"), re.S | re.M):
-            if "<" not in match.group(1):
-                blocks.append(match.group(1))
+        for match in re.finditer(r"^( *)```yaml\n(.*?)^\1```$", path.read_text(encoding="utf-8"), re.S | re.M):
+            body = textwrap.dedent(match.group(2))
+            if "<" in body:
+                continue
+            if match.group(1):
+                body = "type: note\n" + body
+            if body.startswith("type:"):
+                blocks.append(body)
     return blocks
 
 
@@ -224,6 +329,10 @@ class ExampleCoverageTests(unittest.TestCase):
         blocks = reference_examples()
         self.assertGreaterEqual(len(blocks), 5)
         self.assertTrue(any("sources:" in block for block in blocks))
+        # The indented `sources:` example of references/frontmatter.md is wrapped in a minimal page and found.
+        wrapped = [block for block in blocks if block.startswith("type: note\nsources:")]
+        self.assertEqual(len(wrapped), 1)
+        self.assertIn("usage_window:", wrapped[0])
 
 
 if __name__ == "__main__":

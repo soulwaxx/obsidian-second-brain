@@ -51,6 +51,10 @@ client's name, or your model's identity:
   skill is a plain copy: write with the client's file tools, and use the package
   CLI fallback only where a package root exists beside this skill; otherwise
   say that the read tools are unreachable. Do not apply the MCP-only rules below.
+  The rule keys on the phrase `writes are guarded and validated` only,
+  independent of the OKF version number in the line: a copy installed by an
+  older release quotes `OKF v0.2`, the hook line names the version the package
+  writes, and neither changes the class.
 - **Locator absent.** Treat yourself as MCP-only, whatever model you run on and
   whatever client you are. The one exception is a skill loaded from the package
   itself (its directory is `<package>/skills/<name>` and
