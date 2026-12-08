@@ -593,7 +593,10 @@ stop)
     hook_status=$?
   fi
   if [ "$hook_status" = 0 ]; then
-    [ "$hook_invocation" = 0 ] || start_semantic_refresh
+    # Like the finalize above, a subagent's end is not the run's end: only Stop (and Pi's agent_end) starts it.
+    if [ "$hook_invocation" = 1 ] && [ "$(printf '%s' "$input" | jq -r '.hook_event_name // "Stop"')" != SubagentStop ]; then
+      start_semantic_refresh
+    fi
     if [ "$detect_run" = 1 ]; then
       # One JSON line: the finalize status plus, when pages changed outside write/edit, a summary for the
       # user and, for secrets only, a notice for the model. Invalid pages are only reported to the user:

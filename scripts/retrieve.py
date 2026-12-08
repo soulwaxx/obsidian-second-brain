@@ -2,16 +2,15 @@
 """Rank local wiki Markdown with BM25; optionally search cached semantic chunks."""
 import argparse
 import hashlib
-import ipaddress
 import json
 import math
 import re
 from pathlib import Path
 import urllib.error
-import urllib.parse
 import urllib.request
 
 from module_loading import load_source
+from loopback_url import validate_loopback_url
 import semantic_profiles as _profiles
 
 _index_module = load_source("bm25_index", str(Path(__file__).with_name("bm25-index.py")))
@@ -72,29 +71,12 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _validate_request_url(value):
-    parsed = urllib.parse.urlparse(value)
-    if parsed.scheme != "http" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise ValueError("Ollama request must use a plain loopback http URL without credentials")
-    try:
-        parsed.port
-    except ValueError as exc:
-        raise ValueError("Ollama request has an invalid port") from exc
-    try:
-        local = parsed.hostname.casefold() == "localhost" or ipaddress.ip_address(parsed.hostname).is_loopback
-    except ValueError:
-        local = parsed.hostname.casefold() == "localhost"
-    if not local:
-        raise ValueError("Ollama request origin must be localhost or a loopback IP")
-    return value
-
-
 def local_endpoint(value):
-    return _validate_request_url(value).rstrip("/") + "/api/embed"
+    return validate_loopback_url(value).rstrip("/") + "/api/embed"
 
 
 def embeddings(inputs, endpoint, model, timeout):
-    endpoint = _validate_request_url(endpoint)
+    endpoint = validate_loopback_url(endpoint)
     body = json.dumps({"model": model, "input": inputs}).encode()
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
     request = urllib.request.Request(endpoint, data=body, headers={"Content-Type": "application/json"})

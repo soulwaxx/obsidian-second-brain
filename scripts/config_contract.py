@@ -1,15 +1,14 @@
 """Shared validation for the Obsidian agent integration config."""
 from __future__ import annotations
 
-import ipaddress
 import json
 import os
 import re
 import sys
-import urllib.parse
 from pathlib import Path
 from typing import Any
 
+from loopback_url import validate_loopback_url
 from semantic_profiles import setting_error as profile_setting_error
 
 KNOWN_FLAGS = ("guard", "toc", "autoCommit", "retrievalRefresh")
@@ -133,18 +132,6 @@ def auto_recall_settings(config: dict[str, Any] | None) -> dict[str, Any]:
     return {**settings, "valid": True, "error": None}
 
 
-def loopback_http_url(value: str) -> bool:
-    """A plain ``http`` URL without credentials, query or fragment whose host is localhost or a loopback address."""
-    parsed = urllib.parse.urlparse(value)
-    if parsed.scheme != "http" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
-        return False
-    try:
-        parsed.port
-        return parsed.hostname.casefold() == "localhost" or ipaddress.ip_address(parsed.hostname).is_loopback
-    except ValueError:
-        return parsed.hostname.casefold() == "localhost"
-
-
 def semantic_settings(config: dict[str, Any] | None) -> dict[str, Any]:
     """Normalize ``features.semantic``; never raises and never invalidates the config.
 
@@ -172,8 +159,12 @@ def semantic_settings(config: dict[str, Any] | None) -> dict[str, Any]:
             return invalid("model must be a non-empty string of at most 200 characters")
         settings["model"] = raw["model"].strip()
     if raw.get("ollamaUrl") is not None:
-        if not isinstance(raw["ollamaUrl"], str) or len(raw["ollamaUrl"]) > 300 or not loopback_http_url(raw["ollamaUrl"]):
-            return invalid("ollamaUrl must be a plain http URL for localhost or a loopback address")
+        if not isinstance(raw["ollamaUrl"], str) or len(raw["ollamaUrl"]) > 300:
+            return invalid("ollamaUrl must be a string of at most 300 characters")
+        try:
+            validate_loopback_url(raw["ollamaUrl"])
+        except ValueError as exc:
+            return invalid(f"ollamaUrl: {exc}")
         settings["ollamaUrl"] = raw["ollamaUrl"]
     if raw.get("promptProfile") is not None:
         if message := profile_setting_error(raw["promptProfile"]):

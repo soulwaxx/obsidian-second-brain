@@ -15,7 +15,12 @@ block a turn or a hook. ``run`` is the low-priority worker:
 5. A cheap check (cache identity header, coverage map) skips the build when the cache is current for the
    configured model and prompt profile; otherwise ``semantic-chunks.py build`` runs. A changed model or
    profile builds ``chunks.next.json`` and switches atomically only when complete, while searches keep
-   using the old vectors (see ``semantic-chunks.py``).
+   using the old vectors (see ``semantic-chunks.py``). When the cache is current and a half-finished
+   migration cache is left over (the profile went back to the served model), the leftover is deleted.
+6. Between embedding requests the worker re-reads the config through ``config_contract.py``; once the
+   feature or ``refresh`` is off, the config is invalid, or the model or prompt profile changed, it sends
+   no further request and stops cleanly (``stopped``). Progress already published stays in the cache file
+   (``chunks.next.json`` during a migration) and a later run resumes from it.
 
 Everything the worker prints goes to ``.vault-meta/retrieval/semantic-refresh.log`` (one JSON line per
 event; truncated when it exceeds 256 KiB). Nothing here touches pages, navigation, the log or Git.
@@ -38,6 +43,7 @@ import semantic_profiles
 
 LOCK_NAME = "semantic-refresh.lock"
 LOG_NAME = "semantic-refresh.log"
+NEXT_NAME = "chunks.next.json"
 LOG_LIMIT = 256 * 1024
 NICE_INCREMENT = 10
 
@@ -106,9 +112,23 @@ def run(vault: Path, config_path: Path) -> dict[str, Any]:
             return {"status": "unavailable", "reason": why.get("reason", "model-unverified"), "model": options["model"]}
         reason = build_needed(vault, options, chunks, retrieve)
         if reason is None:
-            return {"status": "current"}
+            # Current for the configured model and profile: a migration cache left by an earlier change is moot.
+            return {"status": "current", "discarded": NEXT_NAME} if chunks.discard_migration(vault) else {"status": "current"}
+
+        def should_stop() -> bool:
+            now, error = load_config(config_path)
+            again = semantic_settings(None if error else now)
+            if not (again["valid"] and again["enabled"] and again["refresh"]):
+                return True
+            changed = semantic_profiles.resolve(again)
+            return (changed["model"], changed["prompt"]) != (options["model"], options["prompt"])
+
         built = chunks.build(vault, url, options["model"], timeout=options["timeout"], batch_size=options["batchSize"],
-                             batch_timeout=options["batchTimeout"], prompt=options["prompt"])
+                             batch_timeout=options["batchTimeout"], prompt=options["prompt"], should_stop=should_stop)
+        if built["stopped"]:
+            return {"status": "stopped", "because": reason, "reason": "features.semantic changed or refresh was turned off",
+                    "migration": built["migration"], "indexed": built["indexed"], "reused": built["reused"],
+                    "deferred": len(built["deferred"]), "embedRequests": built["embedRequests"]}
         return {"status": "built", "because": reason, "migration": built["migration"], "indexed": built["indexed"],
                 "reused": built["reused"], "deferred": len(built["deferred"]), "embedRequests": built["embedRequests"],
                 "seconds": round(built["buildSeconds"], 3)}
@@ -139,7 +159,7 @@ def worker(vault: Path, config_path: Path) -> int:
         result = {"status": "failed", "reason": f"{type(exc).__name__}: {exc}"[:300]}
     # Only a run that did, or tried to do, work is logged: the log lives in the derived scope, and "current",
     # "already-running" and the refusals before the directory checks would only add a line per trigger.
-    if result["status"] in {"built", "failed", "unavailable"}:
+    if result["status"] in {"built", "stopped", "failed", "unavailable"} or "discarded" in result:
         append_log(log_path(vault), result)
     print(json.dumps(result, sort_keys=True))
     return 0

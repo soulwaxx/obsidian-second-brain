@@ -178,6 +178,22 @@ class Base(unittest.TestCase):
 
 
 class ConfigTests(Base):
+    def test_an_invalid_port_fails_config_validation_with_a_named_error_and_one_validator_serves_both_sides(self):
+        import config_contract as contract
+        for url in ("http://localhost:99999", "http://127.0.0.1:65536", "http://localhost:abc", "http://[::1]:70000"):
+            with self.subTest(url=url):
+                bad = contract.semantic_settings({"features": {"semantic": {"enabled": True, "refresh": True, "ollamaUrl": url}}})
+                self.assertEqual((bad["valid"], bad["enabled"], bad["refresh"]), (False, False, False))
+                self.assertIn("features.semantic ollamaUrl: URL has an invalid port", bad["error"])
+                with self.assertRaisesRegex(ValueError, "invalid port"):
+                    CHUNKS.local_endpoint(url)
+        for url in ("http://localhost:11434", "http://127.0.0.1:1", "http://[::1]:11434", "http://localhost"):
+            with self.subTest(url=url):
+                self.assertTrue(contract.semantic_settings({"features": {"semantic": {"ollamaUrl": url}}})["valid"])
+                self.assertEqual(CHUNKS.local_endpoint(url), url)
+        # The embedding client and config validation use the same function, so they cannot disagree again.
+        self.assertIs(CHUNKS.validate_loopback_url, contract.validate_loopback_url)
+
     def test_semantic_defaults_bounds_and_named_errors(self):
         import config_contract as contract
         settings = contract.semantic_settings({})
@@ -507,6 +523,61 @@ class HybridRecallTests(Base):
                 self.assertLess(elapsed, auto_recall.DEADLINE_SECONDS + 0.4)
         Ollama.tags_stall = Ollama.embed_stall = 0.0
 
+    @staticmethod
+    def write_padded_cache(path, megabytes):
+        """A syntactically valid cache whose one vector is ``megabytes`` MB of floats: json.loads alone takes about
+        0.7 s per 100 MB and cannot be interrupted by a signal handler."""
+        row = b"0.123456789012345,"
+        with open(path, "wb") as stream:
+            stream.write(b'{"buildStats":{},"coverage":{},"identity":{},"pages":{"wiki/pad.md":{"chunks":[{"vector":[')
+            for _ in range(megabytes):
+                stream.write(row * (1_000_000 // len(row)))
+            stream.write(b'0.1]}]}},"version":1}')
+
+    def test_a_cache_too_large_to_parse_in_time_keeps_the_bm25_block_inside_the_deadline(self):
+        auto_recall = load_source("semantic_config_recall_large", str(SCRIPTS / "auto_recall.py"))
+        plain, _ = self.recall(hybrid=False)
+        self.assertIsNotNone(plain)
+        self.write_padded_cache(self.vault / ".vault-meta/retrieval/chunks.json", 110)
+        threads = threading.active_count()
+        deadline = 0.9  # leaves a 0.4 s hybrid budget: the 110 MB parse takes longer and no alarm can stop it
+        hybrid_config = auto_recall.hybrid_config_of(self.config)
+        started = time.monotonic()
+        text = auto_recall.recall(self.vault, self.QUERY, 3, 800, deadline=deadline, hybrid_config=hybrid_config)
+        elapsed = time.monotonic() - started
+        self.assertEqual(text, plain, "the BM25 block is returned, not dropped by the overrun")
+        self.assertLess(elapsed, deadline, "the whole recall stays inside its deadline")
+        outcome = {}
+        text = auto_recall.recall(self.vault, self.QUERY, 3, 800, deadline=deadline, hybrid_config=hybrid_config, outcome=outcome)
+        self.assertEqual(text, plain)
+        self.assertRegex(outcome["hybrid"], r"^skipped: semantic cache of \d+ bytes exceeds")
+        self.assertEqual(Ollama.tags_requests + len(Ollama.embeds), 0, "a skipped hybrid never contacts the service")
+        self.assertEqual(threading.active_count(), threads, "no helper thread outlives the recall")
+
+    def test_the_owners_430_mb_legacy_cache_skips_hybrid_without_being_read(self):
+        auto_recall = load_source("semantic_config_recall_legacy", str(SCRIPTS / "auto_recall.py"))
+        plain, _ = self.recall(hybrid=False)
+        with open(self.vault / ".vault-meta/retrieval/chunks.json", "wb") as stream:
+            stream.truncate(430 * 1000 * 1000)  # sparse: only its size matters, nothing may read it
+        outcome = {}
+        started = time.monotonic()
+        text = auto_recall.recall(self.vault, self.QUERY, 3, 800, hybrid_config=auto_recall.hybrid_config_of(self.config), outcome=outcome)
+        self.assertEqual(text, plain)
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertIn("skipped", outcome["hybrid"])
+        self.assertEqual(Ollama.tags_requests + len(Ollama.embeds), 0)
+
+    def test_hybrid_recall_records_that_it_was_used_or_why_it_fell_back(self):
+        auto_recall = load_source("semantic_config_recall_outcome", str(SCRIPTS / "auto_recall.py"))
+        self.build_semantic()
+        outcome = {}
+        auto_recall.recall(self.vault, self.QUERY, 3, 800, hybrid_config=auto_recall.hybrid_config_of(self.config), outcome=outcome)
+        self.assertEqual(outcome["hybrid"], "used")
+        Ollama.models = {"other-model": "digest-x"}
+        outcome = {}
+        auto_recall.recall(self.vault, self.QUERY, 3, 800, hybrid_config=auto_recall.hybrid_config_of(self.config), outcome=outcome)
+        self.assertEqual(outcome["hybrid"], "fallback: model-unverified")
+
     def test_the_hook_passes_the_config_so_the_recall_command_is_hybrid(self):
         self.build_semantic()
         result = subprocess.run(["bash", str(HOOK), "recall"], input=json.dumps({"prompt": self.QUERY}), cwd=self.root,
@@ -624,6 +695,18 @@ class RefreshTests(Base):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(self.wait_for(lambda: self.cache_path().exists(), 40))
 
+    def test_claude_subagent_stop_never_starts_a_refresh_but_stop_does(self):
+        subagent = json.dumps({"session_id": "s1", "agent_id": "agent-one", "hook_event_name": "SubagentStop"})
+        result = subprocess.run(["bash", str(HOOK), "stop"], input=subagent, cwd=self.root, env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        time.sleep(1.5)
+        self.assertEqual(Ollama.tags_requests + len(Ollama.embeds), 0, "a subagent's end is not the run's end")
+        self.assertFalse(self.cache_path().exists())
+        stop = json.dumps({"session_id": "s1", "hook_event_name": "Stop"})
+        result = subprocess.run(["bash", str(HOOK), "stop"], input=stop, cwd=self.root, env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.wait_for(lambda: self.cache_path().exists(), 40), "the run's own Stop still starts it")
+
 
 class MigrationTests(Base):
     def setUp(self):
@@ -712,6 +795,104 @@ class MigrationTests(Base):
         worker = subprocess.run([sys.executable, str(REFRESH), "run", "--vault", str(self.vault), "--config", str(self.config)],
                                 env=self.env, text=True, capture_output=True)
         self.assertEqual(json.loads(worker.stdout)["migration"], "complete", worker.stdout)
+
+    def start_slow_worker(self):
+        """A refresh worker migrating to model-b, one 1 s embedding request per page; returns once the first arrives."""
+        self.write_config(self.semantic(model="model-b", refresh=True))
+        Ollama.embed_stall = 1.0
+        Ollama.embeds.clear()
+        worker = subprocess.Popen([sys.executable, str(REFRESH), "run", "--vault", str(self.vault), "--config", str(self.config)],
+                                  env=self.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(worker.kill)
+        self.assertTrue(self.wait_for(lambda: len(Ollama.embeds) >= 1), "the worker is embedding its first page")
+        return worker
+
+    def finish_worker(self, worker):
+        out, err = worker.communicate(timeout=30)
+        self.assertEqual(worker.returncode, 0, err)
+        return json.loads(out)
+
+    def test_turning_refresh_off_stops_a_running_worker_and_a_later_run_resumes_from_its_progress(self):
+        worker = self.start_slow_worker()
+        self.write_config(self.semantic(model="model-b", refresh=False))
+        result = self.finish_worker(worker)
+        self.assertEqual((result["status"], result["embedRequests"], result["migration"]), ("stopped", 1, "in-progress"), result)
+        self.assertEqual(len(Ollama.embeds), 1, "no request after the config changed")
+        self.assertEqual((self.vault / ".vault-meta/retrieval/chunks.json").read_bytes(), self.before, "the serving cache is untouched")
+        progress = self.cache("chunks.next.json")
+        self.assertEqual(len(progress["pages"]), 1, "the finished page stays published")
+        self.assertEqual({entry["model"] for entry in progress["pages"].values()}, {"model-b"})
+        log = (self.vault / ".vault-meta/retrieval/semantic-refresh.log").read_text()
+        self.assertIn('"status": "stopped"', log)
+        # Refresh on again: the worker resumes and embeds only the two remaining pages.
+        Ollama.embed_stall = 0.0
+        Ollama.embeds.clear()
+        self.write_config(self.semantic(model="model-b", refresh=True))
+        resumed = subprocess.run([sys.executable, str(REFRESH), "run", "--vault", str(self.vault), "--config", str(self.config)],
+                                 env=self.env, text=True, capture_output=True)
+        done = json.loads(resumed.stdout)
+        self.assertEqual((done["status"], done["migration"], done["reused"], done["indexed"]), ("built", "complete", 1, 2), done)
+        self.assertEqual(len(Ollama.embeds), 2)
+        self.assertEqual(self.retrieval_files(), ["chunks.json"])
+
+    def test_a_model_change_or_an_invalid_config_also_stops_a_running_worker(self):
+        for label, replacement in (("model", self.semantic(model="model-a", refresh=True)),
+                                   ("invalid", {"enabled": True, "refresh": True, "model": 5}),
+                                   ("disabled", self.semantic(model="model-b", refresh=True, enabled=False))):
+            with self.subTest(change=label):
+                (self.vault / ".vault-meta/retrieval/chunks.next.json").unlink(missing_ok=True)
+                worker = self.start_slow_worker()
+                self.write_config(replacement)
+                result = self.finish_worker(worker)
+                self.assertEqual((result["status"], result["embedRequests"]), ("stopped", 1), result)
+                self.assertEqual(len(Ollama.embeds), 1)
+
+    def test_a_migration_never_parses_the_served_cache_only_one_without_an_identity_header_is(self):
+        self.write_config(self.semantic(model="model-b"))
+        chunks = load_source("semantic_config_chunks_spy", str(SCRIPTS / "semantic-chunks.py"))
+        loaded = []
+        original = chunks._load_cache
+
+        def spy(path):
+            loaded.append(path.name)
+            return original(path)
+        chunks._load_cache = spy
+        Ollama.poison = "beta topic"
+        built = chunks.build(self.vault, self.url, "model-b", prompt=None)
+        self.assertEqual(built["migration"], "in-progress")
+        self.assertNotIn("chunks.json", loaded, "the identity header decides; the old cache is not parsed")
+        self.assertIn("chunks.next.json", loaded, "only the resumable work cache is read")
+        # A cache without the identity header (legacy) is parsed once to learn what it was built for.
+        legacy = self.cache()
+        del legacy["identity"]
+        (self.vault / ".vault-meta/retrieval/chunks.json").write_text(json.dumps(legacy, sort_keys=True), encoding="utf-8")
+        loaded.clear()
+        Ollama.poison = None
+        built = chunks.build(self.vault, self.url, "model-b", prompt=None)
+        self.assertEqual(built["migration"], "complete")
+        self.assertEqual(loaded.count("chunks.json"), 1)
+        # A cache for the configured model is loaded to be reused.
+        loaded.clear()
+        chunks.build(self.vault, self.url, "model-b", prompt=None)
+        self.assertEqual(loaded, ["chunks.json"])
+
+    def test_refresh_deletes_a_leftover_migration_cache_once_the_served_model_is_current_again(self):
+        self.write_config(self.semantic(model="model-b"))
+        Ollama.poison = "beta topic"
+        self.build_semantic()
+        Ollama.poison = None
+        self.assertEqual(self.retrieval_files(), ["chunks.json", "chunks.next.json"])
+        self.assertTrue(json.loads(self.cli("doctor", "--json", "--skip-okf-upgrade").stdout)["semantic"]["cache"]["migrationPending"])
+        self.write_config(self.semantic(model="model-a", refresh=True))
+        worker = subprocess.run([sys.executable, str(REFRESH), "run", "--vault", str(self.vault), "--config", str(self.config)],
+                                env=self.env, text=True, capture_output=True)
+        self.assertEqual(json.loads(worker.stdout), {"status": "current", "discarded": "chunks.next.json"}, worker.stderr)
+        self.assertEqual(self.retrieval_files(), ["chunks.json"])
+        self.assertEqual((self.vault / ".vault-meta/retrieval/chunks.json").read_bytes(), self.before)
+        self.assertFalse(json.loads(self.cli("doctor", "--json", "--skip-okf-upgrade").stdout)["semantic"]["cache"]["migrationPending"])
+        again = subprocess.run([sys.executable, str(REFRESH), "run", "--vault", str(self.vault), "--config", str(self.config)],
+                               env=self.env, text=True, capture_output=True)
+        self.assertEqual(json.loads(again.stdout), {"status": "current"})
 
     def test_returning_to_the_served_model_discards_a_half_finished_migration(self):
         self.write_config(self.semantic(model="model-b"))

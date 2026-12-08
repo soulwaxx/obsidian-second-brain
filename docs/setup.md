@@ -288,8 +288,16 @@ first; the hybrid attempt then gets what is left of the deadline minus half a se
 reach the minimum score, using the semantic cache and the same model-identity check
 as `search`. A hybrid failure, an unverified model, a missing cache or a timeout keeps
 the BM25 result, so a prompt without lexical signal still recalls nothing and a
-hung Ollama cannot delay the prompt beyond the deadline. It never builds or
-refreshes the semantic cache (that is the opt-in background refresh below).
+hung Ollama cannot delay the prompt beyond the deadline. The BM25 block is formatted
+before the hybrid attempt and is what every hybrid outcome returns. Reading the cache
+is one uninterruptible `json.loads`, which no timer can cut short, so the hybrid
+attempt is skipped (BM25 result, no error) when `chunks.json` is larger than the
+remaining budget can parse, at 24 MiB per second of budget (about 60 MB with the
+default deadline); a legacy cache of hundreds of MB always skips. The check is a file
+size test: no helper process or thread is started, so nothing outlives the recall. In
+that case use `search` (hybrid by default with `features.semantic.enabled`) or rebuild
+the cache smaller. It never builds or refreshes the semantic cache (that is the opt-in
+background refresh below).
 
 When recall is enabled and still not ready after that start-time attempt (for
 example `features.retrievalRefresh: false`, a failed build, or pending lifecycle
@@ -776,7 +784,9 @@ Reviewed `--configure` preserves the value but does not change it.
   equals the one the cache was built with). An explicit `--no-hybrid` /
   `hybrid: false` per call still forces BM25.
 - `model`: the installed embedding model. `ollamaUrl`: a plain `http` URL for
-  `localhost` or a loopback address (anything else is invalid).
+  `localhost` or a loopback address (anything else is invalid, including an
+  out-of-range or non-numeric port, which `doctor` reports as `ollamaUrl: URL has an
+  invalid port`).
 - `queryTimeout` (seconds, 0.1–30): query embedding and model-identity checks, for
   `search` and as the build's `--timeout`. `batchSize` (1–128) and `batchTimeout`
   (1–600 s): build batching (`--batch-size`, `--batch-timeout`).
@@ -853,7 +863,17 @@ the derived cache, and only while the existing exclusion diagnostic reports
 `.vault-meta/retrieval/` as Git-ignored; pages, navigation, log and Git are never
 touched, and nothing is created when the directory does not exist yet. A cache that was
 never built is built in full by the first refresh (minutes for a small model, tens of
-minutes for 4B).
+minutes for 4B). Claude's `SubagentStop` never starts it (a subagent's end is not the
+run's end). A cache that is already current for the configured model and profile
+deletes a leftover `chunks.next.json`, so `doctor` stops reporting `migrationPending`.
+
+Turning refresh off takes effect on a running worker: between embedding requests it
+re-reads the config through `scripts/config_contract.py`, and when
+`features.semantic.enabled` or `refresh` is no longer `true`, the config became
+invalid, or the model or prompt profile changed, it sends no further request and stops
+cleanly (log status `stopped`). A page being embedded is lost, but every page already
+published stays in `chunks.next.json` (or `chunks.json` for a first build), and a later
+run resumes from it.
 
 #### Model and profile migration
 
@@ -866,7 +886,10 @@ log). Until the switch, the old cache keeps serving: a search with a configured 
 profile, uses it only while that model's digest still verifies (otherwise BM25 only,
 `fallbackReason: model-unverified`), and reports `semanticServing` (`model`,
 `configuredModel`, `migrating`). At most one previous cache exists; the switch
-consumes it, and going back to the served model deletes a half-finished migration.
+consumes it, and going back to the served model deletes a half-finished migration (the
+next build or refresh run that finds the cache current). A migration decides from the
+cache's identity header and does not parse the old cache; only a cache without that
+header is parsed once to learn what it was built for.
 `build --json` reports `semantic.migration` (`null`, `in-progress`, `complete`).
 `retrieve.py` (legacy, removed in a later release) sends raw text and does not follow
 profiles or the configuration.

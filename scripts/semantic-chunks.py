@@ -35,20 +35,19 @@ only when every eligible page is indexed. Until then searches keep using the old
 and prompt profile. At most one previous cache exists; the switch consumes it.
 """
 import hashlib
-import ipaddress
 import json
 import math
 import os
 import re
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from pathlib import Path
 
 from module_loading import load_source
 import retrieval_projection as projection
 import semantic_profiles as profiles
+from loopback_url import validate_loopback_url
 
 _INDEX = load_source("bm25_index_for_chunks", str(Path(__file__).with_name("bm25-index.py")))
 CACHE_VERSION = 1
@@ -81,25 +80,8 @@ def sha256(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _validate_request_url(value):
-    parsed = urllib.parse.urlparse(value)
-    if parsed.scheme != "http" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise ValueError("embedding request must use a plain loopback http URL without credentials")
-    try:
-        parsed.port
-    except ValueError as exc:
-        raise ValueError("embedding request has an invalid port") from exc
-    try:
-        local = parsed.hostname.casefold() == "localhost" or ipaddress.ip_address(parsed.hostname).is_loopback
-    except ValueError:
-        local = parsed.hostname.casefold() == "localhost"
-    if not local:
-        raise ValueError("embedding request origin must be localhost or a loopback IP")
-    return value
-
-
 def local_endpoint(value):
-    return _validate_request_url(value).rstrip("/")
+    return validate_loopback_url(value).rstrip("/")
 
 
 class ServiceError(OSError):
@@ -127,7 +109,7 @@ def _service_detail(error):
 
 
 def _request(endpoint, route, payload=None, timeout=8.0):
-    url = _validate_request_url(endpoint + route)
+    url = validate_loopback_url(endpoint + route)
     data = None if payload is None else json.dumps(payload).encode("utf-8")
     request = urllib.request.Request(url, data=data,
                                      headers={"Content-Type": "application/json"} if data else {})
@@ -221,6 +203,10 @@ class Deferral(Exception):
         self.reason = reason
 
 
+class Stopped(Deferral):
+    """The caller's ``should_stop`` ended the build; pages not yet indexed are deferred with this reason."""
+
+
 def _batches(values, size, max_chars):
     batch, chars = [], 0
     for value in values:
@@ -234,15 +220,17 @@ def _batches(values, size, max_chars):
 
 
 def embed_in_batches(values, endpoint, model, batch_size, batch_chars, batch_timeout, dimension=None,
-                     on_batch=None):
+                     on_batch=None, should_stop=None):
     """Embed ``values`` in bounded requests, each with its own timeout; all-or-nothing.
 
-    Raises ``Deferral`` naming the first failing batch. ``on_batch(count, chars)`` runs after each
-    successful request. Returns (vectors, dimension)."""
+    Raises ``Deferral`` naming the first failing batch, or ``Stopped`` when ``should_stop()`` is true before a
+    request. ``on_batch(count, chars)`` runs after each successful request. Returns (vectors, dimension)."""
     groups = list(_batches(values, batch_size, batch_chars))
     vectors = []
     for number, group in enumerate(groups, 1):
         where = f"batch {number}/{len(groups)}"
+        if should_stop and should_stop():
+            raise Stopped(f"stopped: the caller ended the build ({where})")
         try:
             got = embeddings(group, endpoint, model, batch_timeout)
             if len(got) != len(group):
@@ -725,17 +713,28 @@ def read_identity(path):
 
 
 def _remove_leftover(path):
-    """Delete a work cache that is no longer needed (never the served one); a missing file is fine."""
+    """Delete a work cache that is no longer needed (never the served one); a missing file is fine.
+
+    Returns whether a file was removed."""
     try:
         if not path.is_symlink():
             path.unlink()
+            return True
     except OSError:
         pass
+    return False
+
+
+def discard_migration(vault):
+    """Delete the half-finished migration cache (``chunks.next.json``) of a served cache that is current again.
+
+    Returns whether a file was removed."""
+    return _remove_leftover(_INDEX.safe_output(Path(vault).resolve(), NEXT_CACHE))
 
 
 def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000,
           output=DEFAULT_CACHE, batch_size=DEFAULT_BATCH_SIZE, batch_timeout=DEFAULT_BATCH_TIMEOUT,
-          batch_chars=DEFAULT_BATCH_CHARS, prompt=None):
+          batch_chars=DEFAULT_BATCH_CHARS, prompt=None, should_stop=None):
     """Build explicitly; missing service removes stale changed entries and defers them.
 
     ``timeout`` bounds the model-identity checks; each embedding request has ``batch_timeout``.
@@ -743,7 +742,10 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
     ``prompt`` is a profile (``{query, document}``) whose document prefix is sent with every unit and whose
     digest is part of the cache namespace. A build for another model or scheme than the default cache holds
     migrates (see the module docstring): ``migration`` in the result is None, ``in-progress`` (published to
-    ``chunks.next.json``, old cache still serving) or ``complete`` (switched)."""
+    ``chunks.next.json``, old cache still serving) or ``complete`` (switched).
+    ``should_stop`` is called before each embedding request; once it is true no further request is sent, the
+    remaining pages are deferred as ``stopped`` and the progress is published as for any deferral
+    (``stopped`` in the result)."""
     vault = Path(vault).resolve()
     endpoint = local_endpoint(endpoint)
     if not isinstance(model, str) or not model.strip():
@@ -760,9 +762,14 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
     served = output
     served_identity = _INDEX.output_identity(served)
     work, migrating, initial_identity = served, False, served_identity
-    old = _load_cache(served)
+    old = None
     if served == _INDEX.safe_output(vault, DEFAULT_CACHE):
-        held = cache_identity(old)
+        # The identity header decides without parsing the cache (a legacy cache can be hundreds of MiB); only a
+        # cache without one is parsed to find out what it was built for, and a migration never reads the old cache.
+        held = read_identity(served)
+        if held is None:
+            old = _load_cache(served)
+            held = cache_identity(old)
         if held and (held["model"], held["scheme"]) != (model, scheme):
             work, migrating = _INDEX.safe_output(vault, NEXT_CACHE), True
             initial_identity = _INDEX.output_identity(work)
@@ -770,6 +777,8 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
                 old = _load_cache(work)  # resumes an interrupted migration
             except (OSError, ValueError):
                 old = {"version": CACHE_VERSION, "pages": {}}  # unreadable leftover: start over, replacing it
+    if old is None:
+        old = _load_cache(served)
     settings = _settings(max_chars, target_chars)
     try:
         digest = model_digest(endpoint, model, timeout)
@@ -821,8 +830,11 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
         embedded_chars += chars
         embed_requests += 1
 
+    stopped = False
     for rel in changed:
         try:
+            if stopped:
+                raise Stopped("stopped: the caller ended the build")
             units = text_units(projection.current(source_text[rel]), max_chars)
             inputs = [unit["text"] for unit in units]
             hashes = [sha256(value) for value in inputs]
@@ -833,11 +845,12 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
             if missing:
                 new_vectors, dimension = embed_in_batches(
                     [prompt["document"] + value for value in missing.values()], endpoint, model, batch_size, batch_chars, batch_timeout,
-                    dimension, counted)
+                    dimension, counted, should_stop)
                 pool.update(zip(missing, new_vectors))
             vectors = [pool[key] for key in hashes]
             items = document_chunks(rel, source_text[rel], vectors, max_chars, target_chars)
         except Deferral as exc:
+            stopped = stopped or isinstance(exc, Stopped)
             deferred[rel] = exc.reason
             continue
         except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
@@ -898,9 +911,9 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
             migration = "in-progress"
         elif work == _INDEX.safe_output(vault, DEFAULT_CACHE):
             # The served cache matches the requested identity again: a half-finished migration to another is moot.
-            _remove_leftover(_INDEX.safe_output(vault, NEXT_CACHE))
+            discard_migration(vault)
     surviving_pages = set(pages)
     return {"indexed": len(indexed_pages & surviving_pages), "reused": len(reused_pages & surviving_pages),
             "deferred": list(deferred), "deferredReasons": deferred, "embedRequests": embed_requests,
-            "migration": migration, "modelDigest": digest, "cache": output, "cacheBytes": output.stat().st_size,
+            "migration": migration, "stopped": stopped, "modelDigest": digest, "cache": output, "cacheBytes": output.stat().st_size,
             "buildSeconds": time.perf_counter() - started, **stats}
