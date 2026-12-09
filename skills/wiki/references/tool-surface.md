@@ -41,7 +41,7 @@ file was loaded from (a copy in `~/.agents/skills` can be loaded by Pi), the
 client's name, or your model's identity:
 
 - **Locator present.** Context injected by the client integration contains the
-  vault hook's line `Configured Obsidian wiki: <path> (OKF v0.2; writes are
+  vault hook's line `Configured Obsidian wiki: <path> (OKF v0.3; writes are
   guarded and validated; sync is Obsidian Git-owned).` The Claude plugin's hook
   injects it at session start; the Pi/omp extension injects it as a hidden
   "Obsidian wiki locator" message. That message is delivered to the model with
@@ -51,6 +51,10 @@ client's name, or your model's identity:
   skill is a plain copy: write with the client's file tools, and use the package
   CLI fallback only where a package root exists beside this skill; otherwise
   say that the read tools are unreachable. Do not apply the MCP-only rules below.
+  The rule keys on the phrase `writes are guarded and validated` only,
+  independent of the OKF version number in the line: a copy installed by an
+  older release quotes `OKF v0.2`, the hook line names the version the package
+  writes, and neither changes the class.
 - **Locator absent.** Treat yourself as MCP-only, whatever model you run on and
   whatever client you are. The one exception is a skill loaded from the package
   itself (its directory is `<package>/skills/<name>` and

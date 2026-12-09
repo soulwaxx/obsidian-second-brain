@@ -121,7 +121,7 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
   assert.match(init.result.instructions, /These tools never change the vault; wiki changes follow the client's own wiki skill and its reviewed write path/);
   assert.doesNotMatch(init.result.instructions, /never edit|file or shell tools/, "the read profile does not forbid the client's own file tools");
   assert.match(init.result.instructions, /wiki_doctor/);
-  assert.ok(init.result.instructions.includes(`Configured Obsidian wiki: ${JSON.stringify(`${fs.realpathSync(vault)}/wiki`)} (OKF v0.2; selected integration config: ${JSON.stringify(config)})`), "instructions carry the resolved wiki locator");
+  assert.ok(init.result.instructions.includes(`Configured Obsidian wiki: ${JSON.stringify(`${fs.realpathSync(vault)}/wiki`)} (OKF v0.3; selected integration config: ${JSON.stringify(config)})`), "instructions carry the resolved wiki locator");
   assert.match(init.result.instructions, /WIKI\.md/);
   assert.doesNotMatch(init.result.instructions, /guarded and validated/, "the MCP locator never contains the hook locator phrase the skills classify by (#86)");
   const overridden = open({ env: { OBSIDIAN_VAULT_PATH: path.join(vault, "wiki") } });
@@ -144,7 +144,7 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
   fs.writeFileSync(hostileConfig, JSON.stringify({ vaultPath: hostile }));
   const injected = open({ env: { OBSIDIAN_AGENT_CONFIG: hostileConfig } });
   const injectedText = (await injected.initialize()).result.instructions;
-  assert.ok(injectedText.includes(`Configured Obsidian wiki: ${JSON.stringify(`${fs.realpathSync(hostile)}/wiki`)} (OKF v0.2; selected integration config: ${JSON.stringify(hostileConfig)})`), "hostile paths are rendered JSON-quoted");
+  assert.ok(injectedText.includes(`Configured Obsidian wiki: ${JSON.stringify(`${fs.realpathSync(hostile)}/wiki`)} (OKF v0.3; selected integration config: ${JSON.stringify(hostileConfig)})`), "hostile paths are rendered JSON-quoted");
   assert.ok(!/^INJECTED/m.test(injectedText) && !injectedText.includes("\n"), "a newline in a path cannot start a new instruction line");
   await injected.close();
   for (const version of ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]) {

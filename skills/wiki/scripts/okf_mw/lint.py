@@ -61,7 +61,7 @@ from json import loads as strict_json_loads
 
 REPORT_VERSION = 1
 ENGINE_VERSION = "1.1.1"
-# OKF fork: OKF v0.2 makes `type` the only required field (§4.1), not
+# OKF fork: OKF (v0.2 and v0.3) makes `type` the only required field (§4.1), not
 # upstream's six-field baseline. `last_updated` stays a recommended producer
 # extension the vault still authors, but lint no longer flags its absence.
 REQUIRED_FRONTMATTER_FIELDS = ("type",)
@@ -88,7 +88,7 @@ _IGNORED_WALK_DIRS = {
     "__pycache__",
 }
 _DOT_DIR_KEEPLIST: frozenset[str] = frozenset()
-# OKF fork: files this vault generates rather than authors. OKF v0.2 reserves
+# OKF fork: files this vault generates rather than authors. OKF reserves
 # exactly index.md (directory listing) and log.md (update history); both carry
 # no concept frontmatter and are linked by nothing, and log.md's
 # `## <ts> | <paths>` backbone is headings with no body by design. Kept as one

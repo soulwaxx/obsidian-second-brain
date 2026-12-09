@@ -636,7 +636,7 @@ def remove_extras(fmt: str, text: str | None, olds: dict[tuple[tuple[str, ...], 
 # -- rules block -----------------------------------------------------------------------------
 
 def rules_body(vault: Path | None, config_file: Path) -> str:
-    where = (f"Configured Obsidian wiki: {json.dumps(str(vault / 'wiki'), ensure_ascii=False)} (OKF v0.2 knowledge base). "
+    where = (f"Configured Obsidian wiki: {json.dumps(str(vault / 'wiki'), ensure_ascii=False)} (OKF v0.3 knowledge base). "
              if vault else "The vault is selected by the integration config; call `wiki_doctor` to see which wiki applies. ")
     return "\n".join([
         "## Obsidian wiki (obsidian-second-brain)",

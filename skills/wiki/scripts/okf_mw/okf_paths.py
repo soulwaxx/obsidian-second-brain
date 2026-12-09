@@ -4,7 +4,7 @@
 Single source of truth for "which files under wiki/ are special". guard.py,
 validate.py, and sync.py each render this one list so they cannot disagree.
 
-OKF v0.2 reserves exactly two filenames at any level: index.md (directory
+OKF (v0.2 and v0.3) reserves exactly two filenames at any level: index.md (directory
 listing) and log.md (update history). Everything else is a concept document.
 The former toc.md whole-vault section map was a non-conformant extra file and
 was retired in the v0.2 migration.

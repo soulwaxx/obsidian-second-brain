@@ -113,7 +113,7 @@ author or edit an `index.md` by hand. Section hubs
 tree. This `index.md` hierarchy is what Wiki-First Answering falls back to when
 `retrieve.py` is unavailable.
 
-`index.md` and `log.md` are the only reserved filenames (OKF v0.2). `log.md` is
+`index.md` and `log.md` are the only reserved filenames (OKF v0.2 and v0.3). `log.md` is
 hook-owned — you never write it. See Changelog & Logging in `SKILL.md`.
 
 ---

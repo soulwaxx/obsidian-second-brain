@@ -926,7 +926,7 @@ try {
   };
   const hintLine = /^Wiki read tools: .*$/m;
   const hintNames = ["wiki_search", "wiki_outline", "wiki_read", "wiki_doctor"];
-  const locatorLine = /^Configured Obsidian wiki: .*\/wiki \(OKF v0\.2; writes are guarded and validated; sync is Obsidian Git-owned\)\.$/m;
+  const locatorLine = /^Configured Obsidian wiki: .*\/wiki \(OKF v0\.3; writes are guarded and validated; sync is Obsidian Git-owned\)\.$/m;
   const hintBaseline = await hintContent("direct", ["read"]);
   assert.doesNotMatch(hintBaseline.content, hintLine, "direct exposure has no hint");
   assert.match(hintBaseline.content, locatorLine);

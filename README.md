@@ -1,6 +1,6 @@
 # obsidian-second-brain
 
-Maintain an [Open Knowledge Format (OKF) v0.2](skills/wiki/SKILL.md) wiki in an
+Maintain an [Open Knowledge Format (OKF) v0.3](skills/wiki/SKILL.md) wiki in an
 Obsidian vault from Claude Code or Pi, without moving the agent out of its
 current repository. The package supplies a wiki skill, destination-based file
 protection, lifecycle maintenance, and local retrieval tools.
