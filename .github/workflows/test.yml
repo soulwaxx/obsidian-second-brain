@@ -29,7 +29,8 @@ jobs:
         # Keep minimum-version coverage while Renovate advances the newest runtime.
         python-version: ['3.14', '3.15']
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    # macOS needs about 21-26 minutes since the Wave A tests; tests/test_release_workflows.py caps this at 30.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
