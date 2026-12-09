@@ -373,7 +373,7 @@ class AutoRecallTests(unittest.TestCase):
 
     def test_example_config_documents_the_disabled_default(self):
         example = json.loads((ROOT / "properties.example.json").read_text(encoding="utf-8"))
-        self.assertEqual(example["features"]["autoRecall"], {"enabled": False, "maxResults": 3, "tokenBudget": 800})
+        self.assertEqual(example["features"]["autoRecall"], {"enabled": False, "maxResults": 3, "tokenBudget": 800, "hybrid": False})
         self.assertEqual(config_contract.auto_recall_settings(example)["enabled"], False)
         self.assertEqual({key: config_contract.AUTO_RECALL_DEFAULTS[key] for key in ("maxResults", "tokenBudget")},
                          {"maxResults": 3, "tokenBudget": 800})

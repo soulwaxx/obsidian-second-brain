@@ -169,9 +169,10 @@ def run(operation: str, params: dict[str, Any]) -> dict[str, Any]:
         query = params["query"]
         if len(query) > cli.RETRIEVAL_MODULE.MAX_QUERY_CHARS:
             return fail(operation, "invalid-query", f"query exceeds {cli.RETRIEVAL_MODULE.MAX_QUERY_CHARS} characters")
-        payload = cli.search(vault, query, params.get("limit", 10), params.get("hybrid", False),
-                             params.get("ollamaUrl", "http://127.0.0.1:11434"),
-                             params.get("ollamaModel", "qwen3-embedding:4b"), params.get("timeout", 8.0))
+        # features.semantic supplies the defaults (hybrid when enabled, model, URL, timeout, profile); a per-call value wins.
+        payload = cli.search(vault, query, params.get("limit", 10), params.get("hybrid"),
+                             params.get("ollamaUrl"), params.get("ollamaModel"), params.get("timeout"),
+                             None if config_error else config)
         return {"operation": operation, "ok": True, "payload": payload}
     reads = cli.READS_MODULE
     page = params["page"]

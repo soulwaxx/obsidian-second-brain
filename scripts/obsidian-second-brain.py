@@ -15,8 +15,9 @@ import sys
 import shutil
 from typing import Any
 
-from config_contract import auto_recall_settings, load_config, obsidian_git_diagnostics, pi_tool_settings, symlinked_config_component
+from config_contract import auto_recall_settings, load_config, obsidian_git_diagnostics, pi_tool_settings, semantic_settings, symlinked_config_component
 from module_loading import load_source
+import semantic_profiles
 
 INDEX_MODULE = load_source("obsidian_cli_bm25", str(Path(__file__).with_name("bm25-index.py")))
 RETRIEVAL_MODULE = load_source("obsidian_cli_retrieve", str(Path(__file__).with_name("retrieve.py")))
@@ -176,6 +177,28 @@ def add_semantic_probe(output: dict[str, Any], url: str, model: str, timeout: fl
     if not probe["loads"] and probe["code"] != "invalid-endpoint" and capability["state"] in {"supported", "stale"}:
         capability.update({"state": "unavailable", "reason": "model-load-failed",
                            "detail": f"{model} did not embed ({probe['code']}" + (f": {probe['error']}" if probe["error"] else "") + ")"})
+
+
+def semantic_report(config: dict[str, Any] | None, vault: Path | None) -> dict[str, Any]:
+    """Doctor's `semantic` section: the normalized `features.semantic` settings, their validity and what the
+    cache was built for. Reads only the config and a bounded cache prefix: no request, no full cache parse."""
+    settings = semantic_settings(config)
+    options = semantic_profiles.resolve(settings)
+    report: dict[str, Any] = {**settings, "resolvedProfile": options["profile"]["name"],
+                              "refreshActive": bool(settings["enabled"] and settings["refresh"]), "cache": None}
+    if vault is None:
+        return report
+    try:
+        path = vault / SEMANTIC_CACHE
+        if not _symlinked(vault / ".vault-meta", vault / ".vault-meta/retrieval", path) and path.is_file():
+            chunks = load_source("obsidian_cli_semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
+            held = chunks.read_identity(path)
+            report["cache"] = {"model": held["model"] if held else None,
+                               "matchesConfig": (held["model"], held["scheme"]) == (options["model"], chunks.input_scheme(options["prompt"])) if held else None,
+                               "migrationPending": (vault / chunks.NEXT_CACHE).is_file() and not _symlinked(vault / chunks.NEXT_CACHE)}
+    except OSError:
+        pass
+    return report
 
 
 OKF_UPGRADE_TARGET = "0.3"
@@ -567,6 +590,7 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
     recall["nextActions"] = (_next_actions(retrieval_reason, vault, config_file)
                              if recall["enabled"] and not recall["ready"] and vault_ok else [])
     checks["autoRecall"] = recall
+    checks["semantic"] = semantic_report(config if config_error is None else None, vault if vault_ok else None)
     checks["pi"] = pi_tool_settings(config if config_error is None else None)
     checks["connect"] = connect_state(config_file)
     return checks
@@ -740,9 +764,25 @@ def read_reference(vault: Path, page: str, view: str, start: int, end: int, expe
         return {}
 
 
-def search(vault: Path | None, query: str, limit: int, hybrid: bool = False,
-           ollama_url: str = "http://127.0.0.1:11434", ollama_model: str = "qwen3-embedding:4b",
-           timeout: float = 8.0) -> dict[str, Any]:
+def _semantic_failure(exc: Exception) -> str:
+    """fallbackReason for an exception raised while contacting the loopback service or reading its cache."""
+    if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
+        return "timeout"
+    return "endpoint-unavailable" if isinstance(exc, OSError) else "semantic-error"
+
+
+def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = None,
+           ollama_url: str | None = None, ollama_model: str | None = None,
+           timeout: float | None = None, config: dict[str, Any] | None = None,
+           prompt_profile: str | None = None) -> dict[str, Any]:
+    """BM25 search, hybrid with cached semantic chunks when requested or, by default, when `features.semantic`
+    is enabled in ``config`` (and the cache's model identity verifies). An explicit ``hybrid`` wins either way.
+
+    ``ollama_url``, ``ollama_model``, ``timeout`` and ``prompt_profile`` default to `features.semantic`; an
+    explicit value wins. A BM25-only answer names its reason in ``fallbackReason``."""
+    semantic_config = semantic_settings(config)
+    options = semantic_profiles.resolve(semantic_config, url=ollama_url, model=ollama_model, timeout=timeout, profile=prompt_profile)
+    wants_hybrid = options["enabled"] if hybrid is None else hybrid
     response: dict[str, Any] = {"query": query, "vault": str(vault) if vault else None, "results": [], "fallback": "navigation", "freshness": "unavailable"}
     if vault is None:
         response["reason"] = "no vault selected"
@@ -777,16 +817,31 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool = False,
         response["view"] = "historical" if date_match else "current"
         semantic = []
         semantic_error = None
+        fallback_reason = None
         coverage: dict[str, int] = {}
-        if hybrid and not date_match:
+        status: dict[str, Any] = {}
+        if wants_hybrid and not date_match:
             try:
-                semantic = RETRIEVAL_MODULE.semantic_candidates(query, vault, ollama_url, ollama_model, timeout, coverage)
+                # Only the configured model may follow the cache while a migration is pending; an explicit one never does.
+                semantic = RETRIEVAL_MODULE.semantic_candidates(
+                    query, vault, options["url"], options["model"], options["timeout"], coverage, options["prompt"], status,
+                    follow_cache=options["enabled"] and options["modelFromConfig"] and prompt_profile is None)
                 if not semantic:
                     semantic_error = "no current compatible semantic evidence (missing/stale cache or unverified installed model identity)"
+                    fallback_reason = status.get("reason") or "cache-incompatible"
             except Exception as exc:
                 semantic_error = str(exc)
+                fallback_reason = _semantic_failure(exc)
+        elif date_match and wants_hybrid:
+            fallback_reason = "date-query"
+        elif hybrid is False:
+            fallback_reason = "not-requested"
+        else:
+            fallback_reason = "disabled"
+            semantic_error = semantic_config["error"]
         safe = []
-        if semantic and hybrid and not date_match:
+        use_hybrid = bool(semantic and wants_hybrid and not date_match)
+        if use_hybrid:
             lexical_rank = {page: rank for rank, (page, _) in enumerate(candidates, 1)}
             semantic_page_data = {}
             for page, score, _chunk_index, chunk in semantic:
@@ -829,7 +884,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool = False,
                     safe.append(item)
         else:
             candidates = candidates[:max(0, min(limit, 100))]
-        for page, score in ([] if semantic and hybrid and not date_match else candidates):
+        for page, score in ([] if use_hybrid else candidates):
             rel = Path(page)
             if rel.is_absolute() or ".." in rel.parts or not rel.parts or rel.parts[0] != "wiki":
                 continue
@@ -846,13 +901,17 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool = False,
             end = sum(map(len, lines[:line_end]))
             item.update(read_reference(vault, rel.as_posix(), "raw" if date_match else "current", start, end, source_text))
             safe.append(item)
-        response.update({"results": safe, "fallback": ("hybrid" if semantic and hybrid and not date_match else "bm25") if safe else "navigation",
+        response.update({"results": safe, "fallback": ("hybrid" if use_hybrid else "bm25") if safe else "navigation",
                          "freshness": freshness_state, "reason": None if safe else "no indexed matches; use wiki/index.md navigation"})
         if semantic_error:
             response["semanticError"] = semantic_error
+        if not use_hybrid:
+            response["fallbackReason"] = fallback_reason
+        if use_hybrid and status.get("serving"):
+            response["semanticServing"] = {**status["serving"], "migrating": True}
         if coverage:
             response["semanticCoverage"] = coverage
-        elif hybrid and not date_match:
+        elif wants_hybrid and not date_match:
             response["semanticCoverage"] = None
             response["semanticCoverageReason"] = f"coverage unknown: {semantic_error or 'the eligible pages could not be listed'}"
     except (OSError, UnicodeError, ValueError, KeyError, TypeError, OverflowError, json.JSONDecodeError) as exc:
@@ -912,13 +971,15 @@ def main() -> int:
     parser.add_argument("--view", choices=("raw", "current"), default="raw", help="read raw or current-projected content")
     parser.add_argument("--max-chars", type=int, default=READS_MODULE.MAX_CHARS_DEFAULT, help="read budget (1–12000 decoded characters)")
     parser.add_argument("--cursor", type=int, help="absolute continuation cursor within the original selection")
-    parser.add_argument("--hybrid", action="store_true", help="opt in to cached semantic chunk + BM25 rank fusion")
+    parser.add_argument("--hybrid", action="store_true", default=None, help="force cached semantic chunk + BM25 rank fusion (default: on when features.semantic.enabled and the cached model verifies)")
+    parser.add_argument("--no-hybrid", dest="hybrid", action="store_false", default=None, help="force BM25 only, even with features.semantic.enabled")
     parser.add_argument("--semantic-chunks", action="store_true", help="manual input-incremental semantic document build; never installs a model; requires build")
-    parser.add_argument("--ollama-url", default="http://127.0.0.1:11434", help="loopback Ollama URL (semantic operations only)")
-    parser.add_argument("--ollama-model", default="qwen3-embedding:4b", help="already-installed embedding model; no download is attempted")
-    parser.add_argument("--timeout", type=float, default=8.0, help="query embedding and model-identity timeout in seconds (default: 8)")
-    parser.add_argument("--batch-size", type=int, help="build --semantic-chunks: maximum inputs per /api/embed request (default: 16)")
-    parser.add_argument("--batch-timeout", type=float, help="build --semantic-chunks: timeout in seconds for each embedding batch request (default: 60)")
+    parser.add_argument("--ollama-url", help="loopback Ollama URL (semantic operations only; default: features.semantic.ollamaUrl, http://127.0.0.1:11434)")
+    parser.add_argument("--ollama-model", help="already-installed embedding model; no download is attempted (default: features.semantic.model, qwen3-embedding:4b)")
+    parser.add_argument("--prompt-profile", choices=semantic_profiles.PROFILE_NAMES, help="embedding prompt profile (default: features.semantic.promptProfile, auto)")
+    parser.add_argument("--timeout", type=float, help="query embedding and model-identity timeout in seconds (default: features.semantic.queryTimeout, 8)")
+    parser.add_argument("--batch-size", type=int, help="build --semantic-chunks: maximum inputs per /api/embed request (default: features.semantic.batchSize, 16)")
+    parser.add_argument("--batch-timeout", type=float, help="build --semantic-chunks: timeout in seconds for each embedding batch request (default: features.semantic.batchTimeout, 60)")
     parser.add_argument("--probe-semantic", action="store_true", help="doctor: opt in to one loopback embedding request that reports whether --ollama-model loads (uses --ollama-url and --timeout)")
     parser.add_argument("--as-of", help="fixed ISO date for repeatable evidence-report freshness evaluation")
     parser.add_argument("--bundle", help="versioned batch operation JSON file")
@@ -1234,17 +1295,21 @@ def main() -> int:
         parser.error(f"{args.command} does not accept query terms")
     if args.semantic_chunks and args.command != "build":
         parser.error("--semantic-chunks requires build")
-    if args.hybrid and args.command != "search":
-        parser.error("--hybrid requires search")
+    if args.hybrid is not None and args.command != "search":
+        parser.error("--hybrid and --no-hybrid require search")
     if args.skip_okf_upgrade and args.command != "doctor":
         parser.error("--skip-okf-upgrade requires doctor")
+    semantic = semantic_profiles.resolve(
+        semantic_settings(None if error else config), url=args.ollama_url, model=args.ollama_model, timeout=args.timeout,
+        profile=args.prompt_profile, batch_size=args.batch_size, batch_timeout=args.batch_timeout)
     if args.command == "doctor":
         output = doctor(config_file, config, error, vault, okf_upgrade=not args.skip_okf_upgrade)
         if args.probe_semantic:
-            add_semantic_probe(output, args.ollama_url, args.ollama_model, args.timeout)
+            add_semantic_probe(output, semantic["url"], semantic["model"], semantic["timeout"])
         status = 0 if output["config"]["valid"] and output["dependencies"]["pythonSupported"] else 1
     elif args.command == "search":
-        output = search(vault, args.query, args.limit, args.hybrid, args.ollama_url, args.ollama_model, args.timeout)
+        output = search(vault, args.query, args.limit, args.hybrid, args.ollama_url, args.ollama_model, args.timeout,
+                        None if error else config, args.prompt_profile)
         status = 0
     else:
         if vault is None:
@@ -1265,9 +1330,9 @@ def main() -> int:
                 if args.semantic_chunks:
                     try:
                         chunk_module = load_source("obsidian_cli_semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
-                        batching = {key: value for key, value in (("batch_size", args.batch_size), ("batch_timeout", args.batch_timeout)) if value is not None}
-                        semantic = chunk_module.build(vault, args.ollama_url, args.ollama_model, timeout=args.timeout, **batching)
-                        output["semantic"] = {key: semantic[key] for key in ("indexed", "reused", "deferred", "deferredReasons", "embeddedInputs", "embeddedChars", "reusedInputs", "embedRequests", "buildSeconds", "cacheBytes")}
+                        built = chunk_module.build(vault, semantic["url"], semantic["model"], timeout=semantic["timeout"],
+                                                   batch_size=semantic["batchSize"], batch_timeout=semantic["batchTimeout"], prompt=semantic["prompt"])
+                        output["semantic"] = {key: built[key] for key in ("indexed", "reused", "deferred", "deferredReasons", "embeddedInputs", "embeddedChars", "reusedInputs", "embedRequests", "migration", "buildSeconds", "cacheBytes")}
                     except Exception as exc:
                         output["semantic"] = {"error": str(exc), "deferred": [], "deferredReasons": {}}
                         output["semanticFallback"] = "page-level BM25 remains available"
@@ -1286,6 +1351,16 @@ def main() -> int:
                                          f"on, {recall['maxResults']} results, {recall['tokenBudget']} tokens" + ("" if recall["ready"] else f" (not ready: {recall['reason']})")))
             if recall["error"]:
                 print(recall["error"], file=sys.stderr)
+            semantic_state = output["semantic"]
+            # Off by default, like auto recall: the human report changes only when semantic search is enabled or invalid.
+            if semantic_state["enabled"] or not semantic_state["valid"]:
+                print("Semantic search: " + ("invalid, disabled" if not semantic_state["valid"] else
+                      f"on, {semantic_state['model']}, profile {semantic_state['resolvedProfile']}, background refresh "
+                      + ("on" if semantic_state["refreshActive"] else "off")
+                      + ("" if not semantic_state["cache"] or semantic_state["cache"]["matchesConfig"] is not False else "; cache built for another model or profile"
+                         + (" (migration pending)" if semantic_state["cache"]["migrationPending"] else "; hybrid keeps using it until a rebuild"))))
+            if semantic_state["error"]:
+                print(semantic_state["error"], file=sys.stderr)
             pi = output["pi"]
             if pi["toolExposure"] != "direct" or not pi["valid"]:
                 print(f"Pi tool exposure: {pi['toolExposure']}")
@@ -1328,7 +1403,8 @@ def main() -> int:
                 print(f"{rank}. {item['path']}:{item['lineStart']}-{item['lineEnd']}\t{item['score']:.6f}\t{item['excerpt']}")
             if not output["results"]:
                 print(output.get("reason") or "No indexed matches; use wiki/index.md navigation.")
-            print(f"Freshness: {output['freshness']}; fallback: {output['fallback']}", file=sys.stderr)
+            print(f"Freshness: {output['freshness']}; fallback: {output['fallback']}"
+                  + (f" ({output['fallbackReason']})" if output.get("fallbackReason") else ""), file=sys.stderr)
             if output.get("semanticCoverage"):
                 print(RETRIEVAL_MODULE.coverage_note(output["semanticCoverage"]), file=sys.stderr)
             elif output.get("semanticCoverageReason"):

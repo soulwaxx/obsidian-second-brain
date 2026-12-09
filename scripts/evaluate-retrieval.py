@@ -18,6 +18,7 @@ import sys
 import time
 
 from module_loading import load_source
+import semantic_profiles as PROFILES
 
 HERE = Path(__file__).resolve().parent
 CLI = load_source("evaluation_cli", str(HERE / "obsidian-second-brain.py"))
@@ -335,8 +336,9 @@ def summarize(rows):
 
 def evaluate(vault, gold, *, live=False, model="qwen3-embedding:4b", endpoint="http://127.0.0.1:11434",
              timeout=8, ks=(1, 3, 10), cutoff=10, candidate_sizes=(10, 20, 50), repeats=1, condition="unspecified",
-             legacy=False):
+             legacy=False, prompt=None):
     vault = Path(vault).resolve()
+    prompt = PROFILES.prompt_of(prompt)
     validate_gold(gold, vault)
     manifest = corpus_manifest(vault)
     caches = cache_provenance(vault)
@@ -351,7 +353,7 @@ def evaluate(vault, gold, *, live=False, model="qwen3-embedding:4b", endpoint="h
             identity = CHUNKS.model_digest(url, model, timeout=timeout)
             if not identity:
                 raise ValueError("installed model digest unavailable/unverified")
-            _, pages = R._valid_semantic_pages(vault, model, endpoint, timeout)
+            _, pages = R._valid_semantic_pages(vault, model, endpoint, timeout, None, prompt)
             if not pages:
                 raise ValueError("no current compatible semantic evidence")
         except Exception as exc:
@@ -387,7 +389,7 @@ def evaluate(vault, gold, *, live=False, model="qwen3-embedding:4b", endpoint="h
                 try:
                     for _ in range(repeats):
                         before = time.perf_counter()
-                        vector = CHUNKS.embeddings([query[:R.MAX_QUERY_CHARS]], url, model, timeout)[0]
+                        vector = CHUNKS.embeddings([prompt["query"] + query[:R.MAX_QUERY_CHARS]], url, model, timeout)[0]
                         if not any(vector):
                             raise ValueError("zero query embedding")
                         semantic = R.score_semantic_pages(pages, vector, vault)
@@ -567,9 +569,11 @@ def main():
     parser.add_argument("--gold", required=True, type=Path)
     parser.add_argument("--live-semantic", action="store_true")
     parser.add_argument("--legacy-page-head", action="store_true", help="separate expensive legacy rerank probe; requires --live-semantic")
-    parser.add_argument("--ollama-model", default="qwen3-embedding:4b")
-    parser.add_argument("--ollama-url", default="http://127.0.0.1:11434")
-    parser.add_argument("--timeout", type=float, default=8)
+    parser.add_argument("--config", help="config JSON path whose features.semantic supplies the model, URL, timeout and prompt profile defaults")
+    parser.add_argument("--ollama-model", help="default: features.semantic.model (qwen3-embedding:4b)")
+    parser.add_argument("--ollama-url", help="default: features.semantic.ollamaUrl (http://127.0.0.1:11434)")
+    parser.add_argument("--prompt-profile", choices=PROFILES.PROFILE_NAMES, help="default: features.semantic.promptProfile (auto)")
+    parser.add_argument("--timeout", type=float, help="default: features.semantic.queryTimeout (8)")
     parser.add_argument("--cutoff", type=int, default=10)
     parser.add_argument("--candidate-sizes", type=int, nargs="+", default=[10, 20, 50])
     parser.add_argument("--repeats", type=int, default=1)
@@ -582,8 +586,11 @@ def main():
         parser.error("--legacy-page-head requires --live-semantic")
     try:
         gold_bytes = args.gold.read_bytes()
-        report = evaluate(args.vault, json.loads(gold_bytes), live=args.live_semantic,
-                          model=args.ollama_model, endpoint=args.ollama_url, timeout=args.timeout,
+        config, config_error = CLI.load_config(CLI.config_path(args.config))
+        options = PROFILES.resolve(CLI.semantic_settings(None if config_error else config), url=args.ollama_url,
+                                   model=args.ollama_model, timeout=args.timeout, profile=args.prompt_profile)
+        report = evaluate(args.vault, json.loads(gold_bytes), live=args.live_semantic, prompt=options["prompt"],
+                          model=options["model"], endpoint=options["url"], timeout=options["timeout"],
                           cutoff=args.cutoff, candidate_sizes=args.candidate_sizes,
                           repeats=args.repeats, condition=args.condition, legacy=args.legacy_page_head)
         if args.gold.read_bytes() != gold_bytes:

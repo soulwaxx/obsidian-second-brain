@@ -82,6 +82,7 @@ script_root=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 config_data='{}'
 config_error=
 auto_recall='{}'
+semantic='{}'
 explicit_override=${OBSIDIAN_VAULT_PATH:-}
 if [ -f "$properties" ]; then
   command -v jq >/dev/null 2>&1 || exit 2
@@ -89,6 +90,7 @@ if [ -f "$properties" ]; then
   config_data=$(printf '%s' "$contract" | jq -c '.config // {}')
   config_error=$(printf '%s' "$contract" | jq -r '.error // empty')
   auto_recall=$(printf '%s' "$contract" | jq -c '.autoRecall // {}')
+  semantic=$(printf '%s' "$contract" | jq -c '.semantic // {}')
   if [ -z "$explicit_override" ]; then
     OBSIDIAN_VAULT_PATH=$(printf '%s' "$contract" | jq -r 'if (.config.vaultPath | type) == "string" then .config.vaultPath else empty end')
   fi
@@ -199,6 +201,16 @@ heal_retrieval() {
     --retrieval-script "$script_root/scripts/bm25-index.py" --timeout 4 >/dev/null 2>&1 || true
 }
 
+# Opt-in background incremental semantic refresh (features.semantic.enabled and .refresh, both off by default),
+# for Claude only: SessionStart and a successful Stop. The Pi extension starts it itself. It is detached
+# (scripts/semantic_refresh.py start spawns a low-priority worker in its own session and returns), has no
+# stdio tied to the hook and is never waited for, so it cannot block the hook; a failure is silent.
+start_semantic_refresh() {
+  [ -z "$config_error" ] || return 0
+  [ "$(printf '%s' "$semantic" | jq -r '.valid == true and .enabled == true and .refresh == true')" = true ] || return 0
+  (python3 "$script_root/scripts/semantic_refresh.py" start --vault "$vault" --config "$properties" </dev/null >/dev/null 2>&1 &) || true
+}
+
 # With features.autoRecall on and recall not ready, say why and print the reviewed
 # next action that `doctor` reports. Reads only; prints nothing when ready or off.
 # --skip-okf-upgrade keeps the OKF readiness scan (seconds on large vaults) out of the start budget.
@@ -297,6 +309,7 @@ start)
   python3 "$script_root/scripts/wiki_lifecycle.py" diagnose --vault "$vault"
   heal_retrieval
   if [ "$no_recall_notice" = 0 ]; then recall_not_ready_notice; fi
+  [ "$hook_input" = 0 ] || start_semantic_refresh
   ;;
 
 recall-notice)
@@ -347,7 +360,8 @@ recall)
   prompt=$(printf '%s' "$recall_input" | jq -r 'if (.prompt | type) == "string" then .prompt else empty end') || exit 0
   [ -n "$prompt" ] || exit 0
   context=$(printf '%s' "$prompt" | PYTHONDONTWRITEBYTECODE=1 python3 "$script_root/scripts/auto_recall.py" --vault "$vault" \
-    --max-results "$(printf '%s' "$auto_recall" | jq -r '.maxResults')" --token-budget "$(printf '%s' "$auto_recall" | jq -r '.tokenBudget')" 2>/dev/null) || exit 0
+    --max-results "$(printf '%s' "$auto_recall" | jq -r '.maxResults')" --token-budget "$(printf '%s' "$auto_recall" | jq -r '.tokenBudget')" \
+    --config "$properties" 2>/dev/null) || exit 0
   [ -n "$context" ] || exit 0
   jq -n --arg context "$context" '{hookSpecificOutput:{hookEventName:"UserPromptSubmit",additionalContext:$context}}'
   ;;
@@ -579,6 +593,10 @@ stop)
     hook_status=$?
   fi
   if [ "$hook_status" = 0 ]; then
+    # Like the finalize above, a subagent's end is not the run's end: only Stop (and Pi's agent_end) starts it.
+    if [ "$hook_invocation" = 1 ] && [ "$(printf '%s' "$input" | jq -r '.hook_event_name // "Stop"')" != SubagentStop ]; then
+      start_semantic_refresh
+    fi
     if [ "$detect_run" = 1 ]; then
       # One JSON line: the finalize status plus, when pages changed outside write/edit, a summary for the
       # user and, for secrets only, a notice for the model. Invalid pages are only reported to the user:

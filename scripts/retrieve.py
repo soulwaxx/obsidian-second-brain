@@ -2,16 +2,16 @@
 """Rank local wiki Markdown with BM25; optionally search cached semantic chunks."""
 import argparse
 import hashlib
-import ipaddress
 import json
 import math
 import re
 from pathlib import Path
 import urllib.error
-import urllib.parse
 import urllib.request
 
 from module_loading import load_source
+from loopback_url import validate_loopback_url
+import semantic_profiles as _profiles
 
 _index_module = load_source("bm25_index", str(Path(__file__).with_name("bm25-index.py")))
 DEFAULT_INDEX = Path(".vault-meta/retrieval/bm25.json")
@@ -71,29 +71,12 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _validate_request_url(value):
-    parsed = urllib.parse.urlparse(value)
-    if parsed.scheme != "http" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise ValueError("Ollama request must use a plain loopback http URL without credentials")
-    try:
-        parsed.port
-    except ValueError as exc:
-        raise ValueError("Ollama request has an invalid port") from exc
-    try:
-        local = parsed.hostname.casefold() == "localhost" or ipaddress.ip_address(parsed.hostname).is_loopback
-    except ValueError:
-        local = parsed.hostname.casefold() == "localhost"
-    if not local:
-        raise ValueError("Ollama request origin must be localhost or a loopback IP")
-    return value
-
-
 def local_endpoint(value):
-    return _validate_request_url(value).rstrip("/") + "/api/embed"
+    return validate_loopback_url(value).rstrip("/") + "/api/embed"
 
 
 def embeddings(inputs, endpoint, model, timeout):
-    endpoint = _validate_request_url(endpoint)
+    endpoint = validate_loopback_url(endpoint)
     body = json.dumps({"model": model, "input": inputs}).encode()
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
     request = urllib.request.Request(endpoint, data=body, headers={"Content-Type": "application/json"})
@@ -196,12 +179,19 @@ def semantic_cache_coverage(vault):
     return _coverage_counts(eligible, usable, cached)
 
 
-def _valid_semantic_pages(vault, model, endpoint, timeout, coverage=None):
+def _valid_semantic_pages(vault, model, endpoint, timeout, coverage=None, prompt=None, status=None, follow_cache=False):
     """Load only well-formed vectors whose page and exact source spans are current.
 
-    When ``coverage`` is a dict it is filled with the page counts of ``_coverage``."""
+    When ``coverage`` is a dict it is filled with the page counts of ``_coverage``. ``prompt`` is the prompt
+    profile the caller embeds queries with (its digest is part of the cache namespace). A ``status`` dict
+    receives ``model``/``prompt`` (the identity actually used to verify and to embed the query), ``reason``
+    when nothing is usable (``cache-missing``, ``timeout``, ``endpoint-unavailable``, ``model-unverified``,
+    ``cache-incompatible``) and ``serving`` when ``follow_cache`` switched to the cache's own identity
+    because it was built for another model or profile (a pending migration keeps the old vectors in use)."""
     chunk_module = _chunk_module()
     path = _safe_cache_path(vault)
+    status = {} if status is None else status
+    prompt = _profiles.prompt_of(prompt)
 
     def report(pages, cached):
         if coverage is not None:
@@ -211,18 +201,27 @@ def _valid_semantic_pages(vault, model, endpoint, timeout, coverage=None):
                 pass
         return chunk_module, pages
     if not path.is_file():
+        status["reason"] = "cache-missing"
         return report({}, {})
     cache = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(cache, dict) or cache.get("version") != chunk_module.CACHE_VERSION or not isinstance(cache.get("pages"), dict):
         raise ValueError("unsupported or malformed semantic cache")
+    scheme = chunk_module.input_scheme(prompt)
+    held = chunk_module.cache_identity(cache)
+    if follow_cache and held and (held["model"], held["scheme"]) != (model, scheme):
+        status["serving"] = {"model": held["model"], "configuredModel": model}
+        model, prompt, scheme = held["model"], held["prompt"], held["scheme"]
+    status.update({"model": model, "prompt": prompt})
     try:
         endpoint = chunk_module.local_endpoint(endpoint)
-        model_digest = chunk_module.model_digest(endpoint, model, timeout=timeout)
+        why = {}
+        model_digest = chunk_module.model_digest(endpoint, model, timeout=timeout, why=why)
     except Exception:
-        model_digest = None
+        model_digest, why = None, {"reason": "endpoint-unavailable"}
     if model_digest is None:
         # Unverified identity cannot establish that cached document vectors still
         # match the installed model, even if a query embedding can be obtained.
+        status["reason"] = why.get("reason") or "model-unverified"
         return report({}, cache["pages"])
     pages = {}
     for relative, entry in sorted(cache["pages"].items()):
@@ -232,7 +231,7 @@ def _valid_semantic_pages(vault, model, endpoint, timeout, coverage=None):
         source_path = vault / rel
         if not _index_module.eligible(source_path, vault) or not isinstance(entry, dict):
             continue
-        if entry.get("model") != model or entry.get("inputScheme") != chunk_module.INPUT_SCHEME:
+        if entry.get("model") != model or entry.get("inputScheme") != scheme:
             continue
         if model_digest is not None and entry.get("modelDigest") != model_digest:
             continue
@@ -269,6 +268,8 @@ def _valid_semantic_pages(vault, model, endpoint, timeout, coverage=None):
                                 "pageHash": digest, "displaySource": _index_module.projection.current(source)})
         if good_chunks:
             pages[relative] = good_chunks
+    if not pages:
+        status["reason"] = "cache-incompatible" if cache["pages"] else "cache-missing"
     return report(pages, cache["pages"])
 
 
@@ -282,15 +283,18 @@ def _cosine(left, right):
     return sum(a * b for a, b in zip(left, right)) / (left_norm * right_norm)
 
 
-def semantic_candidates(query, vault, endpoint, model, timeout, coverage=None):
+def semantic_candidates(query, vault, endpoint, model, timeout, coverage=None, prompt=None, status=None, follow_cache=False):
     """Return deterministic semantic chunk ranks; all failures are handled by caller.
 
-    A ``coverage`` dict is filled from the cache before any query embedding is requested."""
-    chunk_module, pages = _valid_semantic_pages(vault, model, endpoint, timeout, coverage)
+    A ``coverage`` dict is filled from the cache before any query embedding is requested. The query is
+    embedded with the query prefix of the prompt profile whose vectors the cache holds (see
+    ``_valid_semantic_pages`` for ``prompt``, ``status`` and ``follow_cache``)."""
+    status = {} if status is None else status
+    chunk_module, pages = _valid_semantic_pages(vault, model, endpoint, timeout, coverage, prompt, status, follow_cache)
     if not pages:
         return []
     url = chunk_module.local_endpoint(endpoint)
-    query_vector = chunk_module.embeddings([query[:MAX_QUERY_CHARS]], url, model, timeout)[0]
+    query_vector = chunk_module.embeddings([status["prompt"]["query"] + query[:MAX_QUERY_CHARS]], url, status["model"], timeout)[0]
     if not any(query_vector):
         raise ValueError("Ollama returned a zero query embedding")
     return score_semantic_pages(pages, query_vector, vault)

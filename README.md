@@ -231,7 +231,8 @@ under `wiki/` gets a non-blocking warning pointing to `write`/`edit`. Edits made
 between sessions (Obsidian, Git sync) are not logged: session start rebuilds a missing
 or stale BM25 index (derived cache only, and only when Git ignores it), and navigation
 catches up at the next finalize. With `features.autoRecall` on but not ready, session
-start says why once. See [docs/setup.md](docs/setup.md#local-retrieval).
+start says why once. With the opt-in `features.autoRecall.hybrid`, recall also reorders
+its BM25 candidates with the semantic cache inside the same deadline. See [docs/setup.md](docs/setup.md#local-retrieval).
 Failed changed pages are retained for repair; an unrelated historical defect is not a vault-wide veto.
 Unrelated startup/read-only shutdown does not regenerate navigation, the log or pages. Obsidian
 Git handles version control independently, including for legacy configs with
@@ -388,10 +389,19 @@ The [read-only evaluator](docs/retrieval-evaluation.md) uses privately reviewed
 paired EN/IT gold and prepared disposable snapshots. Its live quality results
 are separate from deterministic CI and do not authorize a model/fusion change.
 
-Embedding operations default to `qwen3-embedding:4b`; `--ollama-model` selects
-another already-installed model. Changing models does not make old-model cache
-vectors compatible: rebuild semantic chunks explicitly after the selected model
-is available. Embedding reranking is a separate opt-in. Install/start Ollama and
+The opt-in `features.semantic` config (`enabled`, `model`, `ollamaUrl`,
+`promptProfile`, `queryTimeout`, `batchSize`, `batchTimeout`, `refresh`) supplies the
+defaults of every search, build and evaluation path, and an explicit option wins. With
+`enabled`, `search`, `wiki_search` and the MCP search are hybrid by default when the
+cached model identity verifies (`--no-hybrid` / `hybrid: false` forces BM25) and name
+a `fallbackReason` when they answer from BM25 alone. Per-model prompt profiles
+(qwen3, embeddinggemma, nomic-v2, granite, arctic) are part of the cache namespace, so
+changing the profile or model re-embeds; with `refresh`, a detached low-priority
+background build keeps the cache current and a model change migrates to a new cache
+while the old vectors keep serving until it is complete. Everything is off by
+default; see [the setup guide](docs/setup.md#semantic-configuration-featuressemantic).
+`qwen3-embedding:4b` stays the default model, and `--ollama-model` selects another
+already-installed model for one call. Embedding reranking is a separate opt-in. Install/start Ollama and
 explicitly download the model before querying:
 
 ```sh

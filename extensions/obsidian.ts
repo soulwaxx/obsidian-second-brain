@@ -12,14 +12,19 @@ const configPath = path.resolve(resolveHome(process.env.OBSIDIAN_AGENT_CONFIG?.t
 type Config = { vaultPath?: string | null; features?: { guard?: boolean | null; autoCommit?: boolean | null; toc?: boolean | null; retrievalRefresh?: boolean | null } };
 type PiToolSettings = { toolExposure: "direct" | "codemode" | "deferred"; error: string | null };
 type PiDoctorSettings = PiToolSettings & { runtimeToolExposure?: PiToolSettings["toolExposure"]; runtimeFallback?: "indirect-tools-inactive" | null };
-type ConfigResult = { config: Config | null; error: string | null; autoRecall: { enabled: boolean }; pi: PiToolSettings };
+type SemanticSettings = { enabled: boolean; refresh: boolean; valid: boolean; error: string | null };
+type ConfigResult = { config: Config | null; error: string | null; autoRecall: { enabled: boolean }; semantic?: SemanticSettings; pi: PiToolSettings };
 let config: Config = {};
 let configError: string | null = null;
 // features.autoRecall as normalized by scripts/config_contract.py (the one shared reader).
 let autoRecallEnabled = false;
+// features.semantic as normalized by the same helper: background refresh needs a valid enabled+refresh value.
+let semanticRefresh = false;
+let semanticError: string | null = null;
 let knownVault: string | null = null;
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CONFIG_HELPER = path.join(REPO, "scripts/config_contract.py");
+const SEMANTIC_REFRESH = path.join(REPO, "scripts/semantic_refresh.py");
 const execFileAsync = promisify(execFile);
 const TOOL_OUTPUT = Type.Object({
 	operation: Type.Union([Type.Literal("search"), Type.Literal("outline"), Type.Literal("read"), Type.Literal("doctor")]),
@@ -149,6 +154,8 @@ async function refreshConfig(): Promise<void> {
 	try {
 		const result = await readConfig();
 		autoRecallEnabled = !result.error && result.autoRecall?.enabled === true;
+		semanticRefresh = !result.error && result.semantic?.valid === true && result.semantic.enabled === true && result.semantic.refresh === true;
+		semanticError = result.semantic?.error ?? null;
 		if (!result.error) {
 			config = result.config ?? {};
 			const selected = invocationOverride ?? resolveHome(config.vaultPath);
@@ -161,6 +168,8 @@ async function refreshConfig(): Promise<void> {
 		}
 	} catch (err) {
 		autoRecallEnabled = false;
+		semanticRefresh = false;
+		semanticError = null;
 		configError = `cannot load ${configPath}: ${(err as Error).message}`;
 		knownVault = canonicalDirectory(invocationOverride ?? knownVault);
 	}
@@ -332,6 +341,28 @@ async function runHook(sub: string, cwd: string, args: string[] = [], vaultOverr
 	}
 }
 
+// Opt-in (features.semantic.enabled and .refresh) background incremental semantic build. `start` only spawns a
+// low-priority worker in its own session, with no stdio tied to Pi, and this function never awaits it, so a turn
+// or a hook can never wait for a build. The worker checks the loopback endpoint, the model identity and the
+// Git-ignored cache scope itself and takes a per-vault lock. Throttled so a burst of finalizes starts one process.
+const SEMANTIC_REFRESH_INTERVAL_MS = 30_000;
+const semanticRefreshStarted = new Map<string, number>();
+function startSemanticRefresh(vault: string | null): void {
+	if (!vault || !semanticRefresh || configError || !fs.existsSync(SEMANTIC_REFRESH)) return;
+	const now = Date.now();
+	if (now - (semanticRefreshStarted.get(vault) ?? 0) < SEMANTIC_REFRESH_INTERVAL_MS) return;
+	semanticRefreshStarted.set(vault, now);
+	try {
+		const child = spawn("python3", [SEMANTIC_REFRESH, "start", "--vault", vault, "--config", configPath], {
+			detached: process.platform !== "win32",
+			stdio: "ignore",
+			env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+		});
+		child.once("error", () => { /* the refresh is optional */ });
+		child.unref();
+	} catch { /* the refresh is optional */ }
+}
+
 const RECALL_TIMEOUT_MS = 5000;
 
 // Opt-in recall: the hook reads the existing BM25 index only. Any failure or
@@ -380,7 +411,7 @@ export default async function (pi: ExtensionAPI) {
 		pi.registerTool(exposure === "direct" ? definition : { ...definition, exposure });
 		if (exposure !== "direct") registerDirect.push(() => pi.registerTool(definition));
 	};
-	registerWikiTool("wiki_search", "Wiki search", "Search the selected wiki's existing BM25 index. Hybrid Ollama reranking is opt-in and uses only a bounded loopback endpoint; results report fallback and freshness without building or refreshing indexes.", Type.Object({ query: Type.String({ minLength: 1, maxLength: 4000 }), vault: vaultSchema, limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })), hybrid: Type.Optional(Type.Boolean()), ollamaUrl: Type.Optional(Type.String({ minLength: 1, maxLength: 300 })), ollamaModel: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })), timeout: Type.Optional(Type.Number({ minimum: 0.1, maximum: 30 })) }, { additionalProperties: false }), "search");
+	registerWikiTool("wiki_search", "Wiki search", "Search the selected wiki's existing BM25 index. Hybrid Ollama reranking runs by default only when features.semantic.enabled is set and the cached model verifies (hybrid:false forces BM25), uses only a bounded loopback endpoint, and falls back to BM25 with a fallbackReason; results report fallback, semanticCoverage and freshness without building or refreshing indexes.", Type.Object({ query: Type.String({ minLength: 1, maxLength: 4000 }), vault: vaultSchema, limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })), hybrid: Type.Optional(Type.Boolean()), ollamaUrl: Type.Optional(Type.String({ minLength: 1, maxLength: 300 })), ollamaModel: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })), timeout: Type.Optional(Type.Number({ minimum: 0.1, maximum: 30 })) }, { additionalProperties: false }), "search");
 	registerWikiTool("wiki_outline", "Wiki outline", "Return hash-bound outline labels and source coordinates for one visible wiki Markdown page; use expectedHash for pagination.", Type.Object({ page: Type.String({ minLength: 6, maxLength: 1024 }), vault: vaultSchema, expectedHash: Type.Optional(Type.String({ pattern: "^[0-9a-f]{64}$" })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })), offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 1000000 })) }, { additionalProperties: false }), "outline");
 	registerWikiTool("wiki_read", "Wiki read", "Read a bounded hash-verified raw or current-projected section/span from one visible wiki Markdown page. Section reads require an entry id from wiki_outline, not a heading title; continuation never extends the original selection.", Type.Object({ page: Type.String({ minLength: 6, maxLength: 1024 }), vault: vaultSchema, expectedHash: Type.String({ pattern: "^[0-9a-f]{64}$", description: "sourceHash from wiki_outline, or expectedHash from wiki_search readRef. Must match the source snapshot." }), section: Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: "Outline entry id returned by wiki_outline (metadata, preamble, or heading:<offset>). Not a heading title. Mutually exclusive with start/end." })), start: Type.Optional(Type.Integer({ minimum: 0, maximum: 100000000, description: "Zero-based decoded Unicode source character start coordinate, for example from wiki_search readRef.start. Requires end. Mutually exclusive with section." })), end: Type.Optional(Type.Integer({ minimum: 0, maximum: 100000000, description: "Exclusive decoded Unicode source character end coordinate, for example from wiki_search readRef.end. Requires start. Mutually exclusive with section." })), view: Type.Optional(Type.Union([Type.Literal("raw"), Type.Literal("current")])), maxChars: Type.Optional(Type.Integer({ minimum: 1, maximum: 12000 })), cursor: Type.Optional(Type.Integer({ minimum: 0, maximum: 100000000 })) }, { additionalProperties: false }), "read");
 	registerWikiTool("wiki_doctor", "Wiki doctor", "Inspect selected integration configuration, vault, retrieval freshness, lifecycle status, capability readiness, and suggested next steps without writing, repairing, indexing, settling, or executing any suggestion.", Type.Object({ vault: vaultSchema }, { additionalProperties: false }), "doctor");
@@ -424,6 +455,7 @@ export default async function (pi: ExtensionAPI) {
 		await refreshConfig();
 		if (configError) ctx.ui.notify(`obsidian configuration needs repair: ${configError}`, "warning");
 		if (settings?.error) ctx.ui.notify(`obsidian configuration: ${settings.error}`, "warning");
+		if (semanticError) ctx.ui.notify(`obsidian configuration: ${semanticError}`, "warning");
 		if (!knownVault) return;
 		rememberVault(sessionIdentity(ctx), knownVault);
 		// A run that never ended (crash) left its snapshot behind; this session must not report that run's changes.
@@ -437,6 +469,7 @@ export default async function (pi: ExtensionAPI) {
 			toc = result.output.trim();
 			if (result.error) ctx.ui.notify(`obsidian start hook failed: ${result.error}`, "warning");
 		}
+		startSemanticRefresh(knownVault);
 		// Once per session, and only with recall enabled: a disabled recall adds no work here.
 		const owner = sessionIdentity(ctx);
 		if (autoRecallEnabled && !configError && owner && !notifiedRecallNotReady.has(owner)) {
@@ -718,6 +751,7 @@ export default async function (pi: ExtensionAPI) {
 		pendingModelDiagnostics.delete(diagnosticKey);
 		diagnosticContinuations.delete(diagnosticKey);
 		if (result.retrievalPending) reportRetrievalPending(ctx, diagnosticKey);
+		startSemanticRefresh(knownVault);
 		for (const touchedPath of pending) touched.delete(touchedPath);
 		if (touched.size === 0) touchedByVault.delete(knownVault);
 	});
@@ -776,6 +810,7 @@ export default async function (pi: ExtensionAPI) {
 				diagnosticContinuations.delete(diagnosticKey);
 				if (result.retrievalPending) reportRetrievalPending(ctx, diagnosticKey);
 				touchedByVault.delete(vault);
+				startSemanticRefresh(vault);
 			}
 		}
 		// Pages a shell command changed during this run (a snapshot exists only if the run used bash): one locked
@@ -803,6 +838,7 @@ export default async function (pi: ExtensionAPI) {
 			if (report.status === "synced-retrieval-pending") pendingModelDiagnostics.set(key, "Wiki content/navigation/log were published, but BM25 refresh remains pending. A durable retrieval-only retry is retained; do not claim search freshness.");
 		} else if (report.status === "synced-retrieval-pending") reportRetrievalPending(ctx, key);
 		if (report.modelNotice) outOfBandNotices.set(key, report.modelNotice);
+		startSemanticRefresh(knownVault);
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {

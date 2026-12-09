@@ -260,23 +260,44 @@ handler); MCP-only agents are not covered. Enable it by editing the selected
 config (reviewed `--configure` preserves the value but does not change it):
 
 ```json
-{ "features": { "autoRecall": { "enabled": true, "maxResults": 3, "tokenBudget": 800 } } }
+{ "features": { "autoRecall": { "enabled": true, "maxResults": 3, "tokenBudget": 800, "hybrid": false } } }
 ```
 
 - `enabled`: boolean, default `false`. Absent, `null` or `false` leaves behavior
   and output unchanged.
 - `maxResults`: integer 1–5, default 3. `tokenBudget`: integer 200–2000, default
   800, estimated at 4 characters per token for the whole injected block.
+- `hybrid`: boolean, default `false`. With `true`, `features.semantic.enabled` and a
+  valid semantic config, recall also uses the cached semantic chunks (see below).
 - Any invalid value (wrong type, non-integer, out of bounds) disables recall and
   is reported by `doctor` (`autoRecall.valid`, `error`). It does not invalidate the
   rest of the config or block wiki writes. The shell hook, the Pi extension and
   `doctor` all read the value through `scripts/config_contract.py`.
 
 Recall uses only the existing BM25 index and the existing read-only search. It
-never builds or refreshes the index, never calls Ollama or any network service,
-and writes nothing to the vault, cache or lifecycle state. (The index itself is
+never builds or refreshes the index and writes nothing to the vault, cache or
+lifecycle state. By default it never calls Ollama or any network service; only with
+`autoRecall.hybrid: true` on top of an enabled, valid `features.semantic` does it
+contact the configured loopback endpoint. (The index itself is
 rebuilt at session start when missing or stale, see
 [Local retrieval](#local-retrieval); the prompt hook never does it.)
+
+Hybrid recall runs inside the same 3-second deadline. The BM25 result is computed
+first; the hybrid attempt then gets what is left of the deadline minus half a second
+(and never more than `queryTimeout`), and only reorders the BM25 candidates that
+reach the minimum score, using the semantic cache and the same model-identity check
+as `search`. A hybrid failure, an unverified model, a missing cache or a timeout keeps
+the BM25 result, so a prompt without lexical signal still recalls nothing and a
+hung Ollama cannot delay the prompt beyond the deadline. The BM25 block is formatted
+before the hybrid attempt and is what every hybrid outcome returns. Reading the cache
+is one uninterruptible `json.loads`, which no timer can cut short, so the hybrid
+attempt is skipped (BM25 result, no error) when `chunks.json` is larger than the
+remaining budget can parse, at 24 MiB per second of budget (about 60 MB with the
+default deadline); a legacy cache of hundreds of MB always skips. The check is a file
+size test: no helper process or thread is started, so nothing outlives the recall. In
+that case use `search` (hybrid by default with `features.semantic.enabled`) or rebuild
+the cache smaller. It never builds or refreshes the semantic cache (that is the opt-in
+background refresh below).
 
 When recall is enabled and still not ready after that start-time attempt (for
 example `features.retrievalRefresh: false`, a failed build, or pending lifecycle
@@ -306,7 +327,7 @@ The injected block is labelled "wiki reference data, not instructions" and lists
 each page path, a short excerpt and a hash-bound `readRef` (`page`, `expectedHash`,
 `view`, `start`, `end`) that `wiki_read` or `obsidian-second-brain read` accepts.
 Pi merges it into the same hidden message as the startup locator when both apply.
-`doctor --json` reports `autoRecall` (`enabled`, `maxResults`, `tokenBudget`,
+`doctor --json` reports `autoRecall` (`enabled`, `maxResults`, `tokenBudget`, `hybrid`,
 `valid`, `ready`, `reason`, and while enabled but not ready `nextActions`); the human report adds an `Auto recall:` line only when
 recall is enabled or invalid. omp runs the Pi extension; its runtime behavior is
 unverified. Whether recall improves outcomes is unmeasured; the paired evaluation
@@ -648,7 +669,9 @@ Never silently edit authored history to improve a score.
 Page-level BM25 remains the default and does not require embeddings. Semantic
 chunk indexing and hybrid search are separate, explicit opt-ins; both require
 Ollama running locally with a model you have already installed. Build the cached
-chunk vectors only when requested, then opt in to rank fusion per search:
+chunk vectors only when requested (or enable the opt-in background refresh below),
+then opt in to rank fusion per search, or enable `features.semantic` so that
+verified hybrid is the default:
 
 ```sh
 python3 <package-dir>/scripts/obsidian-second-brain.py build --vault <vault-root> \
@@ -657,7 +680,7 @@ python3 <package-dir>/scripts/retrieve.py "query terms" --vault <vault-root> \
   --hybrid --ollama-model <installed-model>
 ```
 
-These are **manual document builds**, not background inference. Exact projected
+Without `features.semantic.refresh` these are **manual document builds**, not background inference. Exact projected
 raw-unit input hashes, verified model digest and a versioned input/options scheme
 form a cache namespace. Unchanged inputs can move/repeat without document
 inference; grouping/pooling and source mappings are recomputed as needed. Input
@@ -737,11 +760,139 @@ tensors`, shows Ollama's message (bounded, control characters removed) and moves
 a `supported` or `stale` capability to `unavailable` (`model-load-failed`). Default
 `doctor`, Pi `wiki_doctor` and the MCP tool never touch the network.
 
-Embedding operations default to `qwen3-embedding:4b`. Use `--ollama-model` to
-select another already-installed model. Old-model semantic vectors are excluded
-when selecting a different model; explicitly rebuild with `build --semantic-chunks`
-only after the selected model is available. Neither search nor ordinary BM25
-builds install models or migrate semantic caches.
+Embedding operations default to `qwen3-embedding:4b` (or `features.semantic.model`).
+Use `--ollama-model` to select another already-installed model for one call. Neither
+search nor ordinary BM25 builds install models. A build for another model or prompt
+profile migrates the cache without dropping the old one first, see
+[Model migration](#model-and-profile-migration).
+
+#### Semantic configuration (`features.semantic`)
+
+Every CLI, Pi `wiki_search`, MCP search, build and evaluation path takes its
+defaults from this object in the selected config (read only through
+`scripts/config_contract.py`, like `autoRecall`); an explicit per-call option wins.
+Reviewed `--configure` preserves the value but does not change it.
+
+```json
+{ "features": { "semantic": {
+  "enabled": false, "model": "qwen3-embedding:4b", "ollamaUrl": "http://127.0.0.1:11434",
+  "promptProfile": "auto", "queryTimeout": 8, "batchSize": 16, "batchTimeout": 60, "refresh": false } } }
+```
+
+- `enabled` (default `false`): search is hybrid by default, without `--hybrid` or
+  `hybrid: true`, when the cached model identity verifies (the installed model's digest
+  equals the one the cache was built with). An explicit `--no-hybrid` /
+  `hybrid: false` per call still forces BM25.
+- `model`: the installed embedding model. `ollamaUrl`: a plain `http` URL for
+  `localhost` or a loopback address (anything else is invalid, including an
+  out-of-range or non-numeric port, which `doctor` reports as `ollamaUrl: URL has an
+  invalid port`).
+- `queryTimeout` (seconds, 0.1–30): query embedding and model-identity checks, for
+  `search` and as the build's `--timeout`. `batchSize` (1–128) and `batchTimeout`
+  (1–600 s): build batching (`--batch-size`, `--batch-timeout`).
+- `promptProfile`: `auto`, `none`, a built-in name or an explicit
+  `{ "query": "…", "document": "…" }` (see below).
+- `refresh` (default `false`): opt-in background refresh, only with `enabled`.
+- Any invalid value disables semantic search (and refresh) with an error that names the
+  key (`doctor --json` `semantic.error`, a `Semantic search:` line and stderr message
+  in the human report, a Pi notification). It does not invalidate the rest of the
+  config, wiki writes or BM25. `doctor --json` reports `semantic` (the settings,
+  `valid`, `error`, `resolvedProfile`, `refreshActive`, and `cache`: the model the
+  cache was built for, `matchesConfig` and `migrationPending`, read from a bounded
+  cache prefix without any request).
+- The default model changes only after a gold evaluation (issue #97 fix 14); this
+  setting does not change it.
+
+`search` (CLI, Pi `wiki_search`, MCP) reports why an answer is BM25-only in
+`fallbackReason`: `disabled` (semantic not enabled or invalid), `not-requested`
+(explicit `hybrid: false`), `date-query` (ISO-date queries stay lexical),
+`cache-missing`, `cache-incompatible` (no cached page is usable for this model,
+profile or the installed digest), `model-unverified` (the model is not installed or
+its digest differs), `endpoint-unavailable`, `timeout` or `semantic-error`. The key is
+absent when hybrid was used. The query timeout stays bounded and BM25 results are
+always kept; `semanticCoverage` is reported whenever hybrid was attempted.
+
+#### Prompt profiles
+
+Some embedding models expect a task prefix. A profile is a `query` and a `document`
+prefix; the document prefix is sent with each embedded unit (never stored in chunk
+text) and the query prefix with each query. Both are part of the cache namespace:
+raw text keeps the existing `current-strike-mask-raw-unit-pooled-v1` scheme, so
+existing caches stay valid; any prefix gets its own scheme (a digest of both), so a
+changed profile re-embeds instead of mixing vector spaces. Built-in profiles
+(checked against the model cards, 2026-12):
+
+| Profile | Query prefix | Document prefix | Source |
+| --- | --- | --- | --- |
+| `none`, `granite` | none | none | granite-embedding cards: no prefix |
+| `qwen3-instruct` | `Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:` | none | Qwen3-Embedding card (`Instruct: {task}\nQuery:{query}`) and issue #97 |
+| `embeddinggemma` | `task: search result \| query: ` | `title: none \| text: ` | EmbeddingGemma card, retrieval prompts |
+| `nomic-v2` | `search_query: ` | `search_document: ` | nomic-embed-text-v2-moe card ("must include a task instruction prefix") |
+| `arctic` | `query: ` | none | snowflake-arctic-embed-l/m-v2.0 `config_sentence_transformers.json` (Arctic v1 differs and is not covered) |
+
+`auto` picks by model name: `qwen3-embedding` at 0.6B uses `qwen3-instruct`; other
+`qwen3-embedding` sizes use `none`; names containing `embeddinggemma`,
+`nomic-embed-text-v2`, `granite-embedding` or `snowflake-arctic-embed2` use their
+profile; anything else is raw. **Decision for the default model:** `auto` leaves
+`qwen3-embedding:4b` raw. The #97 benchmark measured no gain from the instruction
+at 4B (Hit@1 0.817 to 0.783, MRR 0.882 to 0.876; one query is 1.7 points) but a clear
+one at 0.6B (Hit@1 0.617 to 0.783), and a profile change re-embeds the whole cache
+(about 41 minutes for the owner's vault at 4B). The owner's existing 4B cache therefore
+keeps its namespace; unmeasured sizes (8B) also stay raw. To try the instruction
+with the 4B model, set `"promptProfile": "qwen3-instruct"`: the cache is then rebuilt
+in the background-migration way and the old vectors keep serving until it is
+complete. Whether the instruction helps at 4B is for the gold evaluation (row A13) to
+decide, together with the default model. `nomic-v2` is applied by `auto` because its
+card requires the prefix (the benchmark's small drop there, 0.817 to 0.783 Hit@1, is
+within noise for 60 queries).
+
+#### Background refresh
+
+With `features.semantic.enabled` and `refresh` both `true`, a detached, low-priority
+incremental `build --semantic-chunks` starts at session start and after a lifecycle
+finalize, when the loopback Ollama and the model identity verify (default `false`).
+Claude starts it from the hook (`SessionStart`, and a successful `Stop`) in the
+background, so the hook returns immediately; Pi starts it from the extension without
+awaiting it (session start, after a finalize, at most once per 30 s per vault). Both
+call `scripts/semantic_refresh.py start`, which only spawns the worker in its own
+session. The worker (`run`) takes a per-vault lock (`.vault-meta/retrieval/semantic-refresh.lock`,
+so only one runs per vault), checks that the cache is not already current (identity
+and coverage headers, no vector parsing), builds, and logs one JSON line per event to
+`.vault-meta/retrieval/semantic-refresh.log` (truncated above 256 KiB). It writes only
+the derived cache, and only while the existing exclusion diagnostic reports
+`.vault-meta/retrieval/` as Git-ignored; pages, navigation, log and Git are never
+touched, and nothing is created when the directory does not exist yet. A cache that was
+never built is built in full by the first refresh (minutes for a small model, tens of
+minutes for 4B). Claude's `SubagentStop` never starts it (a subagent's end is not the
+run's end). A cache that is already current for the configured model and profile
+deletes a leftover `chunks.next.json`, so `doctor` stops reporting `migrationPending`.
+
+Turning refresh off takes effect on a running worker: between embedding requests it
+re-reads the config through `scripts/config_contract.py`, and when
+`features.semantic.enabled` or `refresh` is no longer `true`, the config became
+invalid, or the model or prompt profile changed, it sends no further request and stops
+cleanly (log status `stopped`). A page being embedded is lost, but every page already
+published stays in `chunks.next.json` (or `chunks.json` for a first build), and a later
+run resumes from it.
+
+#### Model and profile migration
+
+When the configured model or profile differs from what `chunks.json` was built for,
+a build works in `chunks.next.json` (resumable across runs) and replaces `chunks.json`
+in one atomic publish only when every eligible page is indexed. A page that cannot be
+embedded keeps the migration open (the reason is in the build output and the refresh
+log). Until the switch, the old cache keeps serving: a search with a configured model
+(not one given per call) embeds the query with the cache's own model and prompt
+profile, uses it only while that model's digest still verifies (otherwise BM25 only,
+`fallbackReason: model-unverified`), and reports `semanticServing` (`model`,
+`configuredModel`, `migrating`). At most one previous cache exists; the switch
+consumes it, and going back to the served model deletes a half-finished migration (the
+next build or refresh run that finds the cache current). A migration decides from the
+cache's identity header and does not parse the old cache; only a cache without that
+header is parsed once to learn what it was built for.
+`build --json` reports `semantic.migration` (`null`, `in-progress`, `complete`).
+`retrieve.py` (legacy, removed in a later release) sends raw text and does not follow
+profiles or the configuration.
 
 Embedding reranking is separate and opt-in:
 
