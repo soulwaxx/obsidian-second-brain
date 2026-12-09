@@ -306,8 +306,8 @@ class HybridRetrievalTests(unittest.TestCase):
         self.assertTrue(result.stdout.startswith("1. wiki/meeting-2026-05-12.md"), result.stdout)
         self.assertEqual(QueryEmbedding.calls, 0)
 
-    def test_embedding_defaults_use_qwen_for_all_build_and_search_entrypoints(self):
-        model = "qwen3-embedding:4b"
+    def test_embedding_defaults_use_embeddinggemma_for_all_build_and_search_entrypoints(self):
+        model = "embeddinggemma-2:270m"
         QueryEmbedding.model_name = model
         config = str(self.vault / "absent-fixture-config.json")
         for builder in (CLI, INDEXER):
@@ -337,7 +337,7 @@ class HybridRetrievalTests(unittest.TestCase):
             else:
                 self.assertIn("\t", result.stdout)
         with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
-            module = load_source("qwen_default_cli", str(CLI))
+            module = load_source("default_model_cli", str(CLI))
             response = module.search(self.vault.resolve(), "paraphrase solution", 10,
                                      hybrid=True, ollama_url=self.url)
         self.assertEqual(response["fallback"], "hybrid")
@@ -345,7 +345,7 @@ class HybridRetrievalTests(unittest.TestCase):
         self.assertEqual(cache_path.read_bytes(), before, "queries do not rebuild or migrate caches")
         self.assertTrue(all(path == "/api/embed" for path in QueryEmbedding.post_paths), "no model pull")
 
-    def test_qwen_default_preserves_old_model_cache_and_explicit_nomic_override(self):
+    def test_default_model_preserves_old_model_cache_and_explicit_nomic_override(self):
         old_model = "nomic-embed-text"
         QueryEmbedding.model_name = old_model + ":latest"
         cache_path = self.vault / ".vault-meta/retrieval/chunks.json"
@@ -360,7 +360,7 @@ class HybridRetrievalTests(unittest.TestCase):
         result = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["fallback"], "bm25")
-        self.assertEqual(QueryEmbedding.calls, 0, "missing Qwen identity cannot embed or use Nomic vectors")
+        self.assertEqual(QueryEmbedding.calls, 0, "missing default-model identity cannot embed or use Nomic vectors")
         self.assertEqual(cache_path.read_bytes(), before)
         override = subprocess.run(command + ["--ollama-model", old_model], capture_output=True, text=True)
         self.assertEqual(override.returncode, 0, override.stderr)

@@ -760,7 +760,7 @@ tensors`, shows Ollama's message (bounded, control characters removed) and moves
 a `supported` or `stale` capability to `unavailable` (`model-load-failed`). Default
 `doctor`, Pi `wiki_doctor` and the MCP tool never touch the network.
 
-Embedding operations default to `qwen3-embedding:4b` (or `features.semantic.model`).
+Embedding operations default to `embeddinggemma-2:270m` (or `features.semantic.model`).
 Use `--ollama-model` to select another already-installed model for one call. Neither
 search nor ordinary BM25 builds install models. A build for another model or prompt
 profile migrates the cache without dropping the old one first, see
@@ -775,7 +775,7 @@ Reviewed `--configure` preserves the value but does not change it.
 
 ```json
 { "features": { "semantic": {
-  "enabled": false, "model": "qwen3-embedding:4b", "ollamaUrl": "http://127.0.0.1:11434",
+  "enabled": false, "model": "embeddinggemma-2:270m", "ollamaUrl": "http://127.0.0.1:11434",
   "promptProfile": "auto", "queryTimeout": 8, "batchSize": 16, "batchTimeout": 60, "refresh": false } } }
 ```
 
@@ -800,8 +800,35 @@ Reviewed `--configure` preserves the value but does not change it.
   `valid`, `error`, `resolvedProfile`, `refreshActive`, and `cache`: the model the
   cache was built for, `matchesConfig` and `migrationPending`, read from a bounded
   cache prefix without any request).
-- The default model changes only after a gold evaluation (issue #97 fix 14); this
-  setting does not change it.
+- The default model changes only after a gold evaluation (issue #97 fix 14); see
+  [Default model](#default-model).
+
+#### Default model
+
+The default is `embeddinggemma-2:270m` (with its `embeddinggemma` prompt profile),
+chosen after a private gold evaluation of 30 agent-annotated intents (24 current ones
+scored in semantic modes; EN and IT queries; not human-reviewed) for row A13 of
+[#86](https://github.com/soulwaxx/obsidian-second-brain/issues/86) and fix 14 of
+[#97](https://github.com/soulwaxx/obsidian-second-brain/issues/97). In the shipped
+hybrid mode it beat `qwen3-embedding:4b` (raw) in English (MRR@10 0.910 vs 0.847,
+hit@1 0.875 vs 0.750, equal recall@10 0.938) and was statistically
+indistinguishable in Italian (MRR@10 0.580 vs 0.611, 95% bootstrap interval −0.125 to
++0.052; recall@10 0.792 vs 0.715), at about a tenth of the build time (3.4 vs 37.6
+minutes for 335 pages), 0.22 vs 0.77 s per query and 131 vs 432 MB of cache
+(Apple Silicon, Ollama). The limits: the gold set is agent-annotated, n=24 (one query
+is about 4 points of hit@1), and only 7 current intents were held out.
+
+- Only configs that do not set `features.semantic.model` change. To keep the previous
+  model, set `"model": "qwen3-embedding:4b"`; its `auto` profile stays raw, so its
+  cache namespace is unchanged.
+- A cache built with another model is replaced only when the effective model changes,
+  through the [model migration](#model-and-profile-migration): the old cache keeps
+  serving while it still verifies, and a build (`build --semantic-chunks`) or the
+  background refresh (`features.semantic.refresh`) switches it when complete.
+  Search that cannot use the old cache (for example `--hybrid` with
+  `features.semantic.enabled` off, or the old model no longer installed) answers from
+  BM25 with `fallbackReason: model-unverified` or `cache-incompatible` until you run
+  `ollama pull embeddinggemma-2:270m` and `build --semantic-chunks`.
 
 `search` (CLI, Pi `wiki_search`, MCP) reports why an answer is BM25-only in
 `fallbackReason`: `disabled` (semantic not enabled or invalid), `not-requested`
@@ -833,16 +860,17 @@ changed profile re-embeds instead of mixing vector spaces. Built-in profiles
 `auto` picks by model name: `qwen3-embedding` at 0.6B uses `qwen3-instruct`; other
 `qwen3-embedding` sizes use `none`; names containing `embeddinggemma`,
 `nomic-embed-text-v2`, `granite-embedding` or `snowflake-arctic-embed2` use their
-profile; anything else is raw. **Decision for the default model:** `auto` leaves
-`qwen3-embedding:4b` raw. The #97 benchmark measured no gain from the instruction
-at 4B (Hit@1 0.817 to 0.783, MRR 0.882 to 0.876; one query is 1.7 points) but a clear
-one at 0.6B (Hit@1 0.617 to 0.783), and a profile change re-embeds the whole cache
-(about 41 minutes for the owner's vault at 4B). The owner's existing 4B cache therefore
-keeps its namespace; unmeasured sizes (8B) also stay raw. To try the instruction
-with the 4B model, set `"promptProfile": "qwen3-instruct"`: the cache is then rebuilt
-in the background-migration way and the old vectors keep serving until it is
-complete. Whether the instruction helps at 4B is for the gold evaluation (row A13) to
-decide, together with the default model. `nomic-v2` is applied by `auto` because its
+profile; anything else is raw. **Decision for the default model:** `auto` resolves
+`embeddinggemma-2:270m` to the `embeddinggemma` profile, whose prefixes helped it in the
+A13 gold evaluation. `auto` leaves `qwen3-embedding:4b` raw. The #97 benchmark measured
+no gain from the instruction at 4B (Hit@1 0.817 to 0.783, MRR 0.882 to 0.876; one query
+is 1.7 points) but a clear one at 0.6B (Hit@1 0.617 to 0.783), and the A13 gold
+evaluation confirmed raw 4B stays better than the instruction (hybrid EN MRR@10 0.847 vs
+0.835). A profile change re-embeds the whole cache (about 41 minutes for the owner's
+vault at 4B), so a 4B cache keeps its namespace; unmeasured sizes (8B) also stay raw. To
+use the instruction with the 4B model, set `"promptProfile": "qwen3-instruct"`: the cache
+is then rebuilt in the background-migration way and the old vectors keep serving until
+it is complete. `nomic-v2` is applied by `auto` because its
 card requires the prefix (the benchmark's small drop there, 0.817 to 0.783 Hit@1, is
 within noise for 60 queries).
 
@@ -891,13 +919,14 @@ next build or refresh run that finds the cache current). A migration decides fro
 cache's identity header and does not parse the old cache; only a cache without that
 header is parsed once to learn what it was built for.
 `build --json` reports `semantic.migration` (`null`, `in-progress`, `complete`).
-`retrieve.py` (legacy, removed in a later release) sends raw text and does not follow
-profiles or the configuration.
+`retrieve.py` (legacy, removed in a later release) does not read the configuration; its
+`--ollama-model` defaults to `embeddinggemma-2:270m` and it embeds queries with that
+model's `auto` profile.
 
 Embedding reranking is separate and opt-in:
 
 ```sh
-ollama pull qwen3-embedding:4b
+ollama pull embeddinggemma-2:270m
 python3 "$PLUGIN_DIR/scripts/retrieve.py" "query terms" --vault "$VAULT" --rerank
 ```
 

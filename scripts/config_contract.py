@@ -23,7 +23,7 @@ AUTO_RECALL_BOUNDS = {"maxResults": (1, 5), "tokenBudget": (200, 2000)}
 # (a per-call option wins); ``enabled`` makes search hybrid by default when the cached model verifies and
 # ``refresh`` additionally allows a detached background incremental build. The default model changes only
 # through a reviewed evaluation (issue #86 row A13).
-SEMANTIC_DEFAULTS = {"enabled": False, "model": "qwen3-embedding:4b", "ollamaUrl": "http://127.0.0.1:11434",
+SEMANTIC_DEFAULTS = {"enabled": False, "model": "embeddinggemma-2:270m", "ollamaUrl": "http://127.0.0.1:11434",
                      "promptProfile": "auto", "queryTimeout": 8, "batchSize": 16, "batchTimeout": 60, "refresh": False}
 SEMANTIC_BOUNDS = {"queryTimeout": (0.1, 30), "batchSize": (1, 128), "batchTimeout": (1, 600)}
 OBSIDIAN_GIT_ID = "obsidian-git"

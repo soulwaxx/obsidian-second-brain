@@ -400,12 +400,12 @@ changing the profile or model re-embeds; with `refresh`, a detached low-priority
 background build keeps the cache current and a model change migrates to a new cache
 while the old vectors keep serving until it is complete. Everything is off by
 default; see [the setup guide](docs/setup.md#semantic-configuration-featuressemantic).
-`qwen3-embedding:4b` stays the default model, and `--ollama-model` selects another
+`embeddinggemma-2:270m` is the default model, and `--ollama-model` selects another
 already-installed model for one call. Embedding reranking is a separate opt-in. Install/start Ollama and
 explicitly download the model before querying:
 
 ```sh
-ollama pull qwen3-embedding:4b
+ollama pull embeddinggemma-2:270m
 python3 "$PLUGIN_DIR/scripts/retrieve.py" "query terms" --vault "$VAULT" --rerank
 ```
 

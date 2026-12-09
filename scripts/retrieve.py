@@ -406,7 +406,7 @@ def main():
     parser.add_argument("--rerank", action="store_true", help="opt in to local Ollama embedding reranking; failures fall back to BM25")
     parser.add_argument("--hybrid", action="store_true", help="opt in to cached semantic chunk + BM25 rank fusion")
     parser.add_argument("--ollama-url", default="http://127.0.0.1:11434", help="local Ollama base URL (loopback only; default: http://127.0.0.1:11434)")
-    parser.add_argument("--ollama-model", default="qwen3-embedding:4b", help="already-installed embedding model (no download is attempted)")
+    parser.add_argument("--ollama-model", default="embeddinggemma-2:270m", help="already-installed embedding model (no download is attempted)")
     parser.add_argument("--timeout", type=float, default=8.0, help="Ollama request timeout in seconds (default: 8)")
     args = parser.parse_args()
     index = args.index or args.vault / DEFAULT_INDEX
@@ -428,7 +428,8 @@ def main():
                     coverage = {}
                     try:
                         semantic = semantic_candidates(args.query, vault, args.ollama_url, args.ollama_model,
-                                                       args.timeout, coverage)
+                                                       args.timeout, coverage,
+                                                       _profiles.resolve_profile("auto", args.ollama_model))
                     finally:
                         if coverage and coverage["indexed"] < coverage["total"]:
                             print(coverage_note(coverage), file=__import__("sys").stderr)

@@ -827,7 +827,8 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
                     query, vault, options["url"], options["model"], options["timeout"], coverage, options["prompt"], status,
                     follow_cache=options["enabled"] and options["modelFromConfig"] and prompt_profile is None)
                 if not semantic:
-                    semantic_error = "no current compatible semantic evidence (missing/stale cache or unverified installed model identity)"
+                    semantic_error = ("no current compatible semantic evidence (missing/stale cache or unverified installed model identity); "
+                                      "build one for the configured model with `build --semantic-chunks`")
                     fallback_reason = status.get("reason") or "cache-incompatible"
             except Exception as exc:
                 semantic_error = str(exc)
@@ -975,7 +976,7 @@ def main() -> int:
     parser.add_argument("--no-hybrid", dest="hybrid", action="store_false", default=None, help="force BM25 only, even with features.semantic.enabled")
     parser.add_argument("--semantic-chunks", action="store_true", help="manual input-incremental semantic document build; never installs a model; requires build")
     parser.add_argument("--ollama-url", help="loopback Ollama URL (semantic operations only; default: features.semantic.ollamaUrl, http://127.0.0.1:11434)")
-    parser.add_argument("--ollama-model", help="already-installed embedding model; no download is attempted (default: features.semantic.model, qwen3-embedding:4b)")
+    parser.add_argument("--ollama-model", help="already-installed embedding model; no download is attempted (default: features.semantic.model, embeddinggemma-2:270m)")
     parser.add_argument("--prompt-profile", choices=semantic_profiles.PROFILE_NAMES, help="embedding prompt profile (default: features.semantic.promptProfile, auto)")
     parser.add_argument("--timeout", type=float, help="query embedding and model-identity timeout in seconds (default: features.semantic.queryTimeout, 8)")
     parser.add_argument("--batch-size", type=int, help="build --semantic-chunks: maximum inputs per /api/embed request (default: features.semantic.batchSize, 16)")
@@ -1358,7 +1359,7 @@ def main() -> int:
                       f"on, {semantic_state['model']}, profile {semantic_state['resolvedProfile']}, background refresh "
                       + ("on" if semantic_state["refreshActive"] else "off")
                       + ("" if not semantic_state["cache"] or semantic_state["cache"]["matchesConfig"] is not False else "; cache built for another model or profile"
-                         + (" (migration pending)" if semantic_state["cache"]["migrationPending"] else "; hybrid keeps using it until a rebuild"))))
+                         + (" (migration pending)" if semantic_state["cache"]["migrationPending"] else "; hybrid keeps using it until a rebuild (`build --semantic-chunks`)"))))
             if semantic_state["error"]:
                 print(semantic_state["error"], file=sys.stderr)
             pi = output["pi"]

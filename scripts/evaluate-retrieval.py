@@ -334,7 +334,7 @@ def summarize(rows):
     return summary
 
 
-def evaluate(vault, gold, *, live=False, model="qwen3-embedding:4b", endpoint="http://127.0.0.1:11434",
+def evaluate(vault, gold, *, live=False, model="embeddinggemma-2:270m", endpoint="http://127.0.0.1:11434",
              timeout=8, ks=(1, 3, 10), cutoff=10, candidate_sizes=(10, 20, 50), repeats=1, condition="unspecified",
              legacy=False, prompt=None):
     vault = Path(vault).resolve()
@@ -570,7 +570,7 @@ def main():
     parser.add_argument("--live-semantic", action="store_true")
     parser.add_argument("--legacy-page-head", action="store_true", help="separate expensive legacy rerank probe; requires --live-semantic")
     parser.add_argument("--config", help="config JSON path whose features.semantic supplies the model, URL, timeout and prompt profile defaults")
-    parser.add_argument("--ollama-model", help="default: features.semantic.model (qwen3-embedding:4b)")
+    parser.add_argument("--ollama-model", help="default: features.semantic.model (embeddinggemma-2:270m)")
     parser.add_argument("--ollama-url", help="default: features.semantic.ollamaUrl (http://127.0.0.1:11434)")
     parser.add_argument("--prompt-profile", choices=PROFILES.PROFILE_NAMES, help="default: features.semantic.promptProfile (auto)")
     parser.add_argument("--timeout", type=float, help="default: features.semantic.queryTimeout (8)")
