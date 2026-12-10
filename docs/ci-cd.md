@@ -10,8 +10,12 @@ a PR that runs the new CI and metadata workflows before merging; the new title
 check will not appear on branches that still use the old workflow files.
 
 - `CI` runs the full macOS/Linux source, release, packed-runtime, and isolated
-  install checks on PR code changes. It also supports merge-group and manual
-  diagnostic runs. After installing the agent CLIs, it requires the real Pi
+  install checks on ready PRs and their code changes. Run tests locally while a
+  PR is a draft: the matrix starts when the PR is marked ready, and converting
+  it back to draft cancels an older run. The cheap required gate stays red when
+  the matrix is skipped; a draft produces no release evidence. Merge-group and
+  manual diagnostic runs still execute the matrix. After installing the agent
+  CLIs, CI requires the real Pi
   SDK runtime contract to pass; missing runtime discovery fails rather than
   silently skipping. It does not repeat the full matrix after a merge.
 - `PR metadata` validates Conventional Commit titles. Title/body edits run only
