@@ -227,9 +227,9 @@ class RetrievalTests(unittest.TestCase):
             ranked = self.retrieve("coffee mars", "--rerank", "--ollama-url", base, env=proxy_env)
             self.assertEqual(Ollama.seen, 1)
             self.assertTrue(ranked.stdout.startswith("1. wiki/planets.md"), ranked.stdout)
-            self.assertEqual(Ollama.inputs[0], "coffee mars")
-            self.assertIn("coffee espresso beans roast aroma", Ollama.inputs)
-            self.assertIn("mars orbit planet telescope astronomy", Ollama.inputs)
+            self.assertEqual(Ollama.inputs[0], "task: search result | query: coffee mars")
+            self.assertIn("title: none | text: coffee espresso beans roast aroma", Ollama.inputs)
+            self.assertIn("title: none | text: mars orbit planet telescope astronomy", Ollama.inputs)
             self.assertTrue(all(len(text) <= 8000 for text in Ollama.inputs[1:]))
             Ollama.status = 503
             failed = self.retrieve("coffee mars", "--rerank", "--ollama-url", base)

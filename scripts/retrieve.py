@@ -107,7 +107,7 @@ def embeddings(inputs, endpoint, model, timeout):
 def rerank(query, results, vault, endpoint, model, timeout, prompt=None):
     url = local_endpoint(endpoint)
     prompt = _profiles.prompt_of(prompt)
-    inputs = [prompt["query"] + query[:MAX_QUERY_CHARS]]
+    inputs = [(prompt["query"] + query)[:MAX_QUERY_CHARS]]
     for page, _ in results:
         candidate = Path(page)
         if candidate.is_absolute() or ".." in candidate.parts or not candidate.parts or candidate.parts[0] != "wiki":
@@ -116,7 +116,7 @@ def rerank(query, results, vault, endpoint, model, timeout, prompt=None):
         if not _index_module.eligible(path, vault):
             raise ValueError("index contains a reserved, hidden, or unsafe candidate")
         source = _index_module.projection.read_source(path)
-        inputs.append(prompt["document"] + _index_module.projection.current(source)[:MAX_DOCUMENT_CHARS])
+        inputs.append((prompt["document"] + _index_module.projection.current(source))[:MAX_DOCUMENT_CHARS])
     vectors = embeddings(inputs, url, model, timeout)
     q = vectors[0]
     qnorm = math.sqrt(sum(x * x for x in q))
