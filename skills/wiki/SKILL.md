@@ -218,8 +218,8 @@ query, not documents or the legacy page-head shortlist. ISO-date queries stay le
 ```sh
 python3 <package-dir>/scripts/obsidian-second-brain.py build --vault <vault-root> \
   --semantic-chunks --ollama-model <installed-model>
-python3 <package-dir>/scripts/retrieve.py "query terms" --vault <vault-root> \
-  --hybrid --ollama-model <installed-model>
+python3 <package-dir>/scripts/obsidian-second-brain.py search "query terms" \
+  --vault <vault-root> --hybrid --ollama-model <installed-model>
 ```
 
 Do not install/download a model or send retrieval content to a remote service.
