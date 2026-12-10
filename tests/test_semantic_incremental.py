@@ -85,7 +85,7 @@ class IncrementalTests(unittest.TestCase):
         self.assertGreater(self.build()["embeddedInputs"], 20, "pooled legacy vectors cannot recover units")
         cache = self.cache()
         cache["inputVectors"]["dimension"] += 1
-        (self.vault / C.DEFAULT_CACHE).write_text(json.dumps(cache))
+        C.publish_cache(self.vault, cache)
         self.assertGreater(self.build()["embeddedInputs"], 20, "malformed vector dimensions cannot be reused")
 
     def test_unknown_digest_no_inference_and_removed_inputs_pruned(self):

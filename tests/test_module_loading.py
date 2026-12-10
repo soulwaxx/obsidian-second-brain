@@ -54,14 +54,14 @@ class ModuleLoadingTests(unittest.TestCase):
             env = {**os.environ, "PYTHONPATH": "", "PYTHONWARNINGS": "error::DeprecationWarning"}
             subprocess.run([sys.executable, str(ROOT / "scripts/bm25-index.py"), "build", "--vault", str(vault)],
                            cwd=temporary, env=env, check=True, capture_output=True)
-            result = subprocess.run([sys.executable, str(ROOT / "scripts/retrieve.py"), "lexical", "--vault", str(vault)],
+            result = subprocess.run([sys.executable, str(ROOT / "scripts/obsidian-second-brain.py"), "search", "lexical", "--vault", str(vault)],
                                     cwd=temporary, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("wiki/topic.md", result.stdout)
             self.assertFalse((vault / "scripts").exists())
 
     def test_runtime_modules_import_with_deprecations_as_errors(self):
-        paths = ["obsidian-second-brain.py", "retrieve.py", "semantic-chunks.py",
+        paths = ["obsidian-second-brain.py", "retrieval.py", "semantic-chunks.py",
                  "benchmark-semantic-retrieval.py", "wiki_batch.py", "local_capture.py",
                  "evidence_reports.py", "connect.py"]
         code = "from module_loading import load_source\n" + "\n".join(

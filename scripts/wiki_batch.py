@@ -1014,7 +1014,7 @@ def _clean_record_acknowledged(vault: Path, journal: dict, entry: dict) -> bool:
         if key in state["pending"]:
             return False
         for pending in state["pending"].values():
-            captures = pending.get("captures") or {"manual": {"legacy": "active"}}
+            captures = pending["captures"]
             if any(candidate != owner for candidate in captures):
                 return False
     return True

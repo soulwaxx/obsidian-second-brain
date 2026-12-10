@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Rank local wiki Markdown with BM25; optionally search cached semantic chunks."""
-import argparse
 import hashlib
 import json
 import math
@@ -9,7 +8,6 @@ from pathlib import Path
 import urllib.error
 import urllib.request
 
-from config_contract import SEMANTIC_DEFAULTS
 from module_loading import load_source
 from loopback_url import validate_loopback_url
 import semantic_profiles as _profiles
@@ -17,7 +15,6 @@ import semantic_profiles as _profiles
 _index_module = load_source("bm25_index", str(Path(__file__).with_name("bm25-index.py")))
 DEFAULT_INDEX = Path(".vault-meta/retrieval/bm25.json")
 DEFAULT_CHUNKS = Path(".vault-meta/retrieval/chunks.json")
-MAX_DOCUMENT_CHARS = 8000
 MAX_QUERY_CHARS = 4000
 MAX_SEMANTIC_CANDIDATES = 100
 RRF_K = 60
@@ -104,34 +101,6 @@ def embeddings(inputs, endpoint, model, timeout):
     return checked
 
 
-def rerank(query, results, vault, endpoint, model, timeout, prompt=None):
-    url = local_endpoint(endpoint)
-    prompt = _profiles.prompt_of(prompt)
-    inputs = [(prompt["query"] + query)[:MAX_QUERY_CHARS]]
-    for page, _ in results:
-        candidate = Path(page)
-        if candidate.is_absolute() or ".." in candidate.parts or not candidate.parts or candidate.parts[0] != "wiki":
-            raise ValueError("index contains an unsafe candidate path")
-        path = vault / candidate
-        if not _index_module.eligible(path, vault):
-            raise ValueError("index contains a reserved, hidden, or unsafe candidate")
-        source = _index_module.projection.read_source(path)
-        inputs.append((prompt["document"] + _index_module.projection.current(source))[:MAX_DOCUMENT_CHARS])
-    vectors = embeddings(inputs, url, model, timeout)
-    q = vectors[0]
-    qnorm = math.sqrt(sum(x * x for x in q))
-    if not qnorm:
-        raise ValueError("Ollama returned a zero query embedding")
-    scored = []
-    for idx, result in enumerate(results, 1):
-        vector = vectors[idx]
-        norm = math.sqrt(sum(x * x for x in vector))
-        similarity = sum(a * b for a, b in zip(q, vector)) / (qnorm * norm) if norm else -1.0
-        scored.append((result[0], result[1], similarity, idx))
-    scored.sort(key=lambda item: (-item[2], item[3]))
-    return [(page, similarity) for page, _, similarity, _ in scored]
-
-
 def _safe_cache_path(vault):
     path = vault / DEFAULT_CHUNKS
     if any((vault / part).is_symlink() for part in (".vault-meta", ".vault-meta/retrieval")) or path.is_symlink():
@@ -208,9 +177,15 @@ def _valid_semantic_pages(vault, model, endpoint, timeout, coverage=None, prompt
     cache = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(cache, dict) or cache.get("version") != chunk_module.CACHE_VERSION or not isinstance(cache.get("pages"), dict):
         raise ValueError("unsupported or malformed semantic cache")
-    scheme = chunk_module.input_scheme(prompt)
+    # Only current builds contain both the served chunks and the exact-input pool.
     held = chunk_module.cache_identity(cache)
-    if follow_cache and held and (held["model"], held["scheme"]) != (model, scheme):
+    if (held is None or not isinstance(cache.get("inputVectors"), dict)
+            or cache["inputVectors"].get("version") != 1
+            or not isinstance(cache["inputVectors"].get("vectors"), dict)):
+        status["reason"] = "cache-incompatible"
+        return report({}, cache["pages"])
+    scheme = chunk_module.input_scheme(prompt)
+    if follow_cache and (held["model"], held["scheme"]) != (model, scheme):
         status["serving"] = {"model": held["model"], "configuredModel": model}
         model, prompt, scheme = held["model"], held["prompt"], held["scheme"]
     status.update({"model": model, "prompt": prompt})
@@ -231,7 +206,8 @@ def _valid_semantic_pages(vault, model, endpoint, timeout, coverage=None, prompt
         if rel.is_absolute() or ".." in rel.parts or not rel.parts or rel.parts[0] != "wiki":
             continue
         source_path = vault / rel
-        if not _index_module.eligible(source_path, vault) or not isinstance(entry, dict):
+        if (not _index_module.eligible(source_path, vault) or not isinstance(entry, dict)
+                or not isinstance(entry.get("inputHashes"), list)):
             continue
         if entry.get("model") != model or entry.get("inputScheme") != scheme:
             continue
@@ -397,78 +373,3 @@ def hybrid_results(query, data, vault, lexical, endpoint, model, timeout, limit,
                            "start": start, "end": end, "lineStart": line_start, "lineEnd": line_end,
                            "excerpt": excerpt, "match": "bm25"})
     return output
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("query", help="natural-language query")
-    parser.add_argument("--vault", type=Path, default=Path("."), help="vault root (default: current directory)")
-    parser.add_argument("--index", type=Path, help="index file (default: .vault-meta/retrieval/bm25.json)")
-    parser.add_argument("--limit", type=int, default=10, help="maximum candidate pages (default: 10)")
-    parser.add_argument("--rerank", action="store_true", help="opt in to local Ollama embedding reranking; failures fall back to BM25")
-    parser.add_argument("--hybrid", action="store_true", help="opt in to cached semantic chunk + BM25 rank fusion")
-    parser.add_argument("--ollama-url", default="http://127.0.0.1:11434", help="local Ollama base URL (loopback only; default: http://127.0.0.1:11434)")
-    parser.add_argument("--ollama-model", help=f"already-installed embedding model (default: {SEMANTIC_DEFAULTS['model']}; no download is attempted)")
-    parser.add_argument("--prompt-profile", choices=_profiles.PROFILE_NAMES,
-                        help="embedding prompt profile (default: auto for the default model, none with --ollama-model)")
-    parser.add_argument("--timeout", type=float, default=8.0, help="Ollama request timeout in seconds (default: 8)")
-    args = parser.parse_args()
-    model = args.ollama_model if args.ollama_model is not None else SEMANTIC_DEFAULTS["model"]
-    profile = args.prompt_profile or (SEMANTIC_DEFAULTS["promptProfile"] if args.ollama_model is None else "none")
-    index = args.index or args.vault / DEFAULT_INDEX
-    try:
-        data = _index_module.load_index(index)
-        vault = args.vault.resolve()
-        results = [(page, score) for page, score in _index_module.query(data, args.query)
-                   if _index_module.eligible(vault / Path(page), vault)]
-        date = DATE.search(args.query)
-        matched = set()
-        if date:
-            exact, canonical = dated_matches(data, results, args.query, date, vault)
-            matched = exact | canonical
-            results.sort(key=lambda item: (0 if item[0] in exact else 1 if item[0] in canonical else 2, -item[1], item[0]))
-        reranked = False
-        if (args.hybrid or args.rerank) and not date:
-            try:
-                prompt = _profiles.resolve_profile(profile, model)
-                if args.hybrid:
-                    coverage = {}
-                    try:
-                        semantic = semantic_candidates(args.query, vault, args.ollama_url, model,
-                                                       args.timeout, coverage, prompt)
-                    finally:
-                        if coverage and coverage["indexed"] < coverage["total"]:
-                            print(coverage_note(coverage), file=__import__("sys").stderr)
-                    if not semantic:
-                        raise ValueError("no current compatible semantic evidence; explicit rebuild/identity verification required")
-                    hybrid = hybrid_results(args.query, data, vault, results, args.ollama_url,
-                                            model, args.timeout, args.limit, semantic=semantic)
-                    if hybrid:
-                        for rank, item in enumerate(hybrid, 1):
-                            print(f"{rank}. {item['page']}\t{item['score']:.6f}\t{item['match']}\tlines={item['lineStart']}-{item['lineEnd']} chars={item['start']}-{item['end']}\t{item['excerpt']}")
-                        return 0
-                else:
-                    results = rerank(args.query, results[:max(args.limit, 0)], vault, args.ollama_url,
-                                     model, args.timeout, prompt)
-                    reranked = True
-            except Exception as exc:
-                print(f"Semantic search unavailable ({exc}); using BM25 results.", file=__import__("sys").stderr)
-        results = results[:max(args.limit, 0)]
-        if not results:
-            print("No indexed matches; use wiki/index.md navigation.")
-            return 0
-        for rank, (page, score) in enumerate(results, 1):
-            if reranked:
-                print(f"{rank}. {page}\tcosine={score:.6f}")
-            elif date and page in matched:
-                print(f"{rank}. {page}\tbm25={score:.6f} exact_date_match")
-            else:
-                print(f"{rank}. {page}\t{score:.6f}")
-        return 0
-    except (OSError, ValueError, KeyError, TypeError, OverflowError, json.JSONDecodeError) as exc:
-        print(f"Retrieval unavailable ({exc}); use wiki/index.md navigation.", file=__import__("sys").stderr)
-        return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

@@ -127,11 +127,16 @@ then confirm this separate plan:
 obsidian-second-brain setup --vault "$VAULT" --configure --apply --confirm 'PASTE_CONFIGURE_HASH_HERE'
 ```
 
-The reviewed configuration selects the vault and sets the deprecated agent
-`features.autoCommit` field to `false`. It preserves unrelated settings,
-existing plugin schedules, and an existing choice to disable pushing. Disabling
-plugin commit squashing is an explicit proposal, not a hidden reset. Private
-settings/preimages are bound to the plan hash but not dumped in the preview.
+The reviewed configuration selects the vault and adds derived-state exclusions.
+It proposes defaults only when the Obsidian Git profile is missing; existing
+profiles, including schedules and push policy, are left unchanged. Private
+settings and preimages are bound to the plan hash but not printed.
+
+**Upgrading from 3.x:** [finish pending work first](docs/setup.md#selected-config-and-repair).
+Then remove `features.autoCommit` and `features.toc` from the selected
+integration config after reviewing the edit and before upgrading.
+They are rejected by name. Preserve all unrelated fields, including any active
+`pi` settings. Obsidian Git remains the sole version-control owner.
 
 The default config is `~/.config/obsidian-second-brain/properties.json`.
 `OBSIDIAN_AGENT_CONFIG` selects another file; `OBSIDIAN_VAULT_PATH` selects a
@@ -235,8 +240,8 @@ start says why once. With the opt-in `features.autoRecall.hybrid`, recall also r
 its BM25 candidates with the semantic cache inside the same deadline. See [docs/setup.md](docs/setup.md#local-retrieval).
 Failed changed pages are retained for repair; an unrelated historical defect is not a vault-wide veto.
 Unrelated startup/read-only shutdown does not regenerate navigation, the log or pages. Obsidian
-Git handles version control independently, including for legacy configs with
-`autoCommit: true`.
+Git handles version control independently. The integration never commits,
+pulls, or pushes.
 
 ## Query and diagnose
 
@@ -306,10 +311,9 @@ selected-conversation save rules are documented in
 
 For an explicitly requested Obsidian compatibility audit, run the separate
 read-only `scripts/obsidian_compat.py` report. It keeps OKF resolution unchanged
-and labels filesystem results separately from native resolver evidence.
-[Reviewed link migration](docs/link-migration.md) covers authored Markdown
-batches, opt-in lifecycle-owned historical destinations, and final graph checks.
-Neither diagnostics nor normal finalization implicitly migrate old history.
+and labels filesystem results separately from native resolver evidence. See
+[Obsidian link compatibility](docs/link-compatibility.md). Diagnostics and normal
+finalization do not rewrite old history.
 
 ## Connect other agents
 
@@ -330,7 +334,6 @@ manual-only agents, advises when a newer package is installed elsewhere, and rep
 | Pi | Package: extension, hooks, skills | live-validated |
 | Codex CLI | `connect` adapter `codex`: MCP entry in `~/.codex/config.toml`, rules in `~/.codex/AGENTS.md`, skills in `~/.agents/skills`, which Pi also reads and ranks above its package skills (preview note and doctor `skillsShadowed` when the Pi package is installed) ([details](docs/agents.md#codex-cli)) | fixture-tested (live-unverified) |
 | GitHub Copilot CLI and VS Code's Copilot harness | `connect` adapter `copilot-cli`: MCP entry in `~/.copilot/mcp-config.json`, rules in `~/.copilot/copilot-instructions.md`, skills; one connection covers both ([details](docs/agents.md#github-copilot)) | fixture-tested (live-unverified) |
-| VS Code's deprecated Local harness | `connect` adapter `copilot-vscode`, only for the Local harness when Copilot CLI discovery is off (do not connect it together with `copilot-cli`): MCP entry in the VS Code profile `mcp.json`, same rules file and skills | fixture-tested (live-unverified) |
 | Cursor | `connect` adapter `cursor`: MCP entry in `~/.cursor/mcp.json`, skill copies in `~/.cursor/skills`; no user rules file (Cursor keeps them in its settings), project rule printed as a snippet | fixture-tested (live-unverified) |
 | OpenCode | `connect` adapter `opencode`: MCP entry in `~/.config/opencode/opencode.json` (or an existing `opencode.jsonc`), rules block in `~/.config/opencode/AGENTS.md`, skill copies in `~/.config/opencode/skills` (names already in `~/.claude/skills` or `~/.agents/skills` are skipped); OpenCode runs MCP tools without asking by default, so `connect` writes `ask` rules for the wiki write tools into the config | fixture-tested (live-unverified) |
 | Gemini CLI, Cline, Zed, Kiro, Continue, Claude Desktop, Windsurf, other MCP clients | [Generic MCP snippets](docs/agents.md#generic-mcp-snippets) (`read` and `all`) | snippet-only |
@@ -347,8 +350,8 @@ Retrieval ships with the package; no vault-local helper installation, Ollama,
 or network service is required. From any folder:
 
 ```sh
-python3 "$PLUGIN_DIR/scripts/bm25-index.py" build --vault "$VAULT"
-python3 "$PLUGIN_DIR/scripts/retrieve.py" "query terms" --vault "$VAULT"
+node "$PLUGIN_DIR/scripts/obsidian-second-brain.mjs" build --vault "$VAULT"
+node "$PLUGIN_DIR/scripts/obsidian-second-brain.mjs" search "query terms" --vault "$VAULT"
 ```
 
 The derived cache lives under `.vault-meta/retrieval/`. Keep it and
@@ -401,16 +404,16 @@ background build keeps the cache current and a model change migrates to a new ca
 while the old vectors keep serving until it is complete. Everything is off by
 default; see [the setup guide](docs/setup.md#semantic-configuration-featuressemantic).
 `embeddinggemma-2:270m` is the default model, and `--ollama-model` selects another
-already-installed model for one call. Embedding reranking is a separate opt-in. Install/start Ollama and
-explicitly download the model before querying:
+already-installed model for one call. To opt in for a query, start Ollama and
+explicitly download the model beforehand:
 
 ```sh
 ollama pull embeddinggemma-2:270m
-python3 "$PLUGIN_DIR/scripts/retrieve.py" "query terms" --vault "$VAULT" --rerank
+node "$PLUGIN_DIR/scripts/obsidian-second-brain.mjs" search "query terms" --vault "$VAULT" --hybrid
 ```
 
-Normal retrieval makes no Ollama request. Reranking accepts loopback endpoints,
-ignores proxies, rejects redirects, and falls back to BM25 on failure. Exact
+BM25-only retrieval makes no Ollama request. Hybrid search accepts loopback
+endpoints, ignores proxies, rejects redirects, and falls back to BM25 on failure. Exact
 topic-title matches receive a ranking boost; ISO-date queries stay lexical and
 prefer matching dated notes/relevant dated sections. See
 [retrieval details](docs/setup.md#local-retrieval).

@@ -266,7 +266,7 @@ export async function createPiRunner(options) {
   if (fs.existsSync(configDir)) fail("experiment config directory already exists; refusing to overwrite host files");
   fs.mkdirSync(configDir, { recursive: true });
   const configPath = path.join(configDir, "properties.json");
-  fs.writeFileSync(configPath, JSON.stringify({ vaultPath: vault, features: { guard: true, autoCommit: false, toc: true, retrievalRefresh: false } }));
+  fs.writeFileSync(configPath, JSON.stringify({ vaultPath: vault, features: { guard: true, retrievalRefresh: false } }));
   const sessionCwd = path.join(configDir, "cwd");
   const agentDir = path.join(configDir, "empty-agent");
   fs.mkdirSync(sessionCwd);

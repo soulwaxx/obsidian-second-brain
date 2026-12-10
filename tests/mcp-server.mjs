@@ -294,10 +294,17 @@ spec.loader.exec_module(module)
 print(json.dumps({"algorithm": module.ALGORITHM, "inputScheme": module.INPUT_SCHEME}))`], { encoding: "utf8", env: { ...process.env, PYTHONPATH: path.join(root, "scripts") } }));
   const sha = (text) => createHash("sha256").update(text).digest("hex");
   fs.mkdirSync(path.join(hybridVault, ".vault-meta/retrieval"), { recursive: true });
-  fs.writeFileSync(path.join(hybridVault, ".vault-meta/retrieval/chunks.json"), JSON.stringify({ version: 1, pages: { [pageRel]: {
-    contentHash: sha(hybridPage), model: "fixture", modelDigest: "digest", inputScheme: settings.inputScheme,
-    settings: { algorithm: settings.algorithm, maxChars: 1800, targetChars: 1000 },
-    chunks: [{ text: `Title: Coffee\n${hybridPage}`, start: 0, end: hybridPage.length, sourceHash: sha(hybridPage), vector: [0, 1], strategy: settings.algorithm }] } } }));
+  const inputHash = sha(hybridPage);
+  fs.writeFileSync(path.join(hybridVault, ".vault-meta/retrieval/chunks.json"), JSON.stringify({
+    version: 1,
+    identity: { model: "fixture", modelDigest: "digest", scheme: settings.inputScheme, promptProfile: { query: "", document: "" } },
+    inputVectors: { version: 1, model: "fixture", modelDigest: "digest", scheme: settings.inputScheme, dimension: 2, options: {}, vectors: { [inputHash]: [0, 1] } },
+    pages: { [pageRel]: {
+      contentHash: sha(hybridPage), model: "fixture", modelDigest: "digest", inputScheme: settings.inputScheme, inputHashes: [inputHash],
+      settings: { algorithm: settings.algorithm, maxChars: 1800, targetChars: 1000 },
+      chunks: [{ text: `Title: Coffee\n${hybridPage}`, start: 0, end: hybridPage.length, sourceHash: sha(hybridPage), vector: [0, 1], strategy: settings.algorithm }],
+    } },
+  }));
   const hybrid = open();
   await hybrid.initialize();
   const hybridInput = { query: "espresso", vault: hybridVault, hybrid: true, ollamaModel: "fixture", timeout: 1 };

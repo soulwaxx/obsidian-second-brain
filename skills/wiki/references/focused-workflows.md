@@ -328,10 +328,9 @@ follow their existing setup or wiki-write approval workflow.
 
 For an explicitly requested native-link compatibility audit, use the separate
 read-only `scripts/obsidian_compat.py` report described in
-the package doc `docs/link-migration.md` (package-run; not available to
+the package doc `docs/link-compatibility.md` (package-run; not available to
 MCP-only agents). Keep OKF findings,
 native observations, and filesystem-only estimates distinct. The app is not
 queried automatically; never claim native graph completeness from the parser.
-Authored destination repairs use existing reviewed Markdown batches. Historical
-log destinations require the dedicated lifecycle-owned preview/apply/recovery
-command and exact owner approval, not ordinary file-tool edits.
+Authored destination repairs use guarded Markdown writes. Do not edit historical
+log destinations.

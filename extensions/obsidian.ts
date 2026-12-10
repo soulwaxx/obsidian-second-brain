@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
 const configPath = path.resolve(resolveHome(process.env.OBSIDIAN_AGENT_CONFIG?.trim()) || path.join(os.homedir(), ".config/obsidian-second-brain/properties.json"));
-type Config = { vaultPath?: string | null; features?: { guard?: boolean | null; autoCommit?: boolean | null; toc?: boolean | null; retrievalRefresh?: boolean | null } };
+type Config = { vaultPath?: string | null; features?: { guard?: boolean | null; retrievalRefresh?: boolean | null } };
 type PiToolSettings = { toolExposure: "direct" | "codemode" | "deferred"; error: string | null };
 type PiDoctorSettings = PiToolSettings & { runtimeToolExposure?: PiToolSettings["toolExposure"]; runtimeFallback?: "indirect-tools-inactive" | null };
 type SemanticSettings = { enabled: boolean; refresh: boolean; valid: boolean; error: string | null };
@@ -498,7 +498,7 @@ export default async function (pi: ExtensionAPI) {
 			const diagnostic = configDiagnosticKey();
 			if (diagnostic === lastConfigDiagnostic) return;
 			lastConfigDiagnostic = diagnostic;
-			return { message: { customType: "obsidian-config-diagnostic", content: `Obsidian wiki integration is fail-closed: ${configError}. Do not resume wiki writes. Propose the exact minimal changes to ${configPath}, preserving unrelated fields. Ask the user to approve those exact changes before editing; after approval edit only this selected config, then revalidate it in this session. Do not reset settings or enable autoCommit.`, display: false } };
+			return { message: { customType: "obsidian-config-diagnostic", content: `Obsidian wiki integration is fail-closed: ${configError}. Do not resume wiki writes. Propose the exact minimal changes to ${configPath}, preserving unrelated fields. Ask the user to approve those exact changes before editing; after approval edit only this selected config, then revalidate it in this session. Do not reset settings.`, display: false } };
 		}
 		if (!configError) lastConfigDiagnostic = null;
 		if (!knownVault) return;

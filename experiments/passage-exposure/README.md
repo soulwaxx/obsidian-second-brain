@@ -6,7 +6,7 @@ This record addresses [issue #21](https://github.com/soulwaxx/obsidian-second-br
 
 ## Hypotheses and controls
 
-The shipped code selects the highest-cosine chunk for each page before page-level rank fusion (`scripts/retrieve.py`, `score_semantic_pages` and `fuse_ranks`). Its hybrid renderer collapses whitespace and exposes the selected chunk's first 360 characters (`hybrid_results`). Both a wrong chunk and a useful chunk's hidden suffix can therefore explain a page hit without visible evidence.
+The shipped code selects the highest-cosine chunk for each page before page-level rank fusion (`scripts/retrieval.py`, `score_semantic_pages` and `fuse_ranks`). Its hybrid renderer collapses whitespace and exposes the selected chunk's first 360 characters (`hybrid_results`). Both a wrong chunk and a useful chunk's hidden suffix can therefore explain a page hit without visible evidence.
 
 The experiment injects fixed page rankings and chunk-0 winners into the shipped `hybrid_results` helper. These injected rankings deliberately recreate failure conditions; they are not measured model predictions. The chunk boundaries also come from the fixture, rather than the production semantic chunker.
 

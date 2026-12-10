@@ -41,6 +41,7 @@ with tempfile.TemporaryDirectory() as contract_temp:
         {"features": []},
         {"features": {"guard": "false"}},
         {"features": {"autoCommit": 0}},
+        *({"features": {name: value}} for name in ("autoCommit", "toc") for value in (None, True, False)),
         {"features": {"retrievalRefresh": "yes"}},
     ):
         target = Path(contract_temp) / "vault"
@@ -121,7 +122,7 @@ with tempfile.TemporaryDirectory() as temp:
     (git_vault / "wiki/nested").mkdir(parents=True)
     (git_vault / "wiki/nested/seed.md").write_text('---\ntype: note\ntitle: Seed\n---\n')
     git_config = root / "git-bootstrap-config.json"
-    git_config.write_text(json.dumps({"vaultPath": str(git_vault), "features": {"autoCommit": False}}))
+    git_config.write_text(json.dumps({"vaultPath": str(git_vault), "features": {}}))
     subprocess.run(["git", "init", "-q", str(git_vault)], check=True)
     git_plan, git_hash = preview(git_vault, git_config)
     invoke(git_vault, git_config, "--apply", "--confirm", git_hash)
@@ -173,7 +174,7 @@ with tempfile.TemporaryDirectory() as temp:
     p, h = preview(populated, cfg)
     assert note.read_text() == "user data stays untouched\n"
     assert cfg.read_text() == original
-    assert p["configStatus"] == {"configuredForVault": True, "autoCommit": True}
+    assert p["configStatus"] == {"configuredForVault": True}
     assert any(Path(item["path"]) == (populated / "wiki/index.md").resolve() for item in p["writes"])
     invoke(populated, cfg, "--apply", "--confirm", h)
     assert note.read_text() == "user data stays untouched\n"
@@ -275,21 +276,20 @@ with tempfile.TemporaryDirectory() as temp:
     config_plan = json.loads(config_plan_result.stdout)
     assert config_plan["pluginReady"]
     assert config_plan["configDifferences"]["vaultPath"] == {"from": None, "to": str(disabled_vault.resolve())}
-    assert config_plan["configDifferences"]["features.autoCommit"] == {"from": "<missing>", "to": False}
-    assert config_plan["profileDiffs"]["squashCommitsBeforePush"] == {"from": True, "to": False}
+    assert config_plan["profileDiffs"] == {}
     assert "autoSaveInterval" not in config_plan["profileDiffs"] and "autoPullInterval" not in config_plan["profileDiffs"]
-    assert "privateContentBoundToPlanHash" in next(item for item in config_plan["writes"] if item["path"].endswith("data.json"))
+    assert not any(item["path"].endswith("data.json") for item in config_plan["writes"])
     assert "unknown" not in config_plan_result.stdout and "kept" not in config_plan_result.stdout
     assert "mystery" not in config_plan_result.stdout and '"custom"' not in config_plan_result.stdout
     invoke(disabled_vault, disabled_cfg, "--configure", "--apply", "--confirm", "wrong", ok=False)
     assert disabled_cfg.read_text() == original_config
     invoke(disabled_vault, disabled_cfg, "--configure", "--apply", "--confirm", config_plan["planHash"])
     migrated = json.loads(disabled_cfg.read_text())
-    assert migrated["features"]["autoCommit"] is False and migrated["features"]["mystery"] == 7
+    assert migrated["features"]["mystery"] == 7
     profile = json.loads((plugin_dir / "data.json").read_text())
     assert profile["unknown"] == "kept" and profile["autoSaveInterval"] == 12
     assert profile["autoPullInterval"] == 3 and profile["disablePush"] is True
-    assert profile["squashCommitsBeforePush"] is False
+    assert profile["squashCommitsBeforePush"] is True
     assert json.loads((disabled_vault / ".obsidian/community-plugins.json").read_text()) == ["obsidian-git", "other-plugin"]
     assert ".vault-meta/retrieval/" in (disabled_vault / ".gitignore").read_text()
     assert ".vault-meta/lifecycle/" in (disabled_vault / ".gitignore").read_text()
@@ -309,7 +309,7 @@ with tempfile.TemporaryDirectory() as temp:
     (plugin / "manifest.json").write_text('{"id":"obsidian-git","version":"2.39.0"}')
     (no_data_vault / ".obsidian/community-plugins.json").write_text('["obsidian-git"]')
     no_data_config = root / "no-data-config.json"
-    no_data_config.write_text(json.dumps({"vaultPath": str(no_data_vault), "features": {"autoCommit": False}}))
+    no_data_config.write_text(json.dumps({"vaultPath": str(no_data_vault), "features": {}}))
     no_data_plan = json.loads(invoke(no_data_vault, no_data_config, "--configure").stdout)
     assert no_data_plan["pluginReady"]
     invoke(no_data_vault, no_data_config, "--configure", "--apply", "--confirm", no_data_plan["planHash"])
@@ -346,7 +346,7 @@ with tempfile.TemporaryDirectory() as temp:
     (ignore_plugin / "data.json").write_text("{}")
     (ignore_vault / ".obsidian/community-plugins.json").write_text('["obsidian-git"]')
     ignore_config = root / "ignore-config.json"
-    ignore_config.write_text(json.dumps({"vaultPath": str(ignore_vault), "features": {"autoCommit": False}}))
+    ignore_config.write_text(json.dumps({"vaultPath": str(ignore_vault), "features": {}}))
     ignore_plan = json.loads(invoke(ignore_vault, ignore_config, "--configure").stdout)
     assert ignore_plan["ignoreDiagnostics"] and "already tracked" in ignore_plan["ignoreDiagnostics"][0]
     assert "/.vault-meta/retrieval/" in ignore_plan["ignoreDiffs"]
@@ -384,7 +384,7 @@ with tempfile.TemporaryDirectory() as temp:
     (linked_plugin / "data.json").write_text("{}")
     (linked_vault / ".obsidian/community-plugins.json").write_text('["obsidian-git"]')
     linked_config = root / "linked-config.json"
-    linked_config.write_text(json.dumps({"vaultPath": str(linked_vault), "features": {"autoCommit": False}}))
+    linked_config.write_text(json.dumps({"vaultPath": str(linked_vault), "features": {}}))
     linked_plan = json.loads(invoke(linked_vault, linked_config, "--configure").stdout)
     assert "/.vault-meta/retrieval/" in linked_plan["ignoreDiffs"]
     assert "/.vault-meta/lifecycle/" in linked_plan["ignoreDiffs"]
@@ -454,7 +454,7 @@ with tempfile.TemporaryDirectory() as temp:
     (convention_plugin / "data.json").write_text("{}")
     (convention_vault / ".obsidian/community-plugins.json").write_text('["obsidian-git"]')
     convention_config = root / "wiki-convention-config.json"
-    convention_config.write_text(json.dumps({"vaultPath": str(convention_vault), "features": {"autoCommit": True}, "custom": "keep"}))
+    convention_config.write_text(json.dumps({"vaultPath": str(convention_vault), "features": {}, "custom": "keep"}))
     convention_plan_result = invoke(convention_vault, convention_config, "--configure")
     convention_plan = json.loads(convention_plan_result.stdout)
     wiki_writes = [entry for entry in convention_plan["writes"]
@@ -476,7 +476,7 @@ with tempfile.TemporaryDirectory() as temp:
                         for path in convention_wiki.rglob("*") if path.is_file()}
     assert convention_after == convention_before
     assert not (convention_wiki / "quickstart.md").exists()
-    assert json.loads(convention_config.read_text())["features"]["autoCommit"] is False
+    assert json.loads(convention_config.read_text())["features"] == {}
     repeated_configuration = json.loads(invoke(convention_vault, convention_config, "--configure").stdout)
     assert repeated_configuration["writes"] == []
     invoke(convention_vault, convention_config, ok=False)  # scaffold collisions still refused
@@ -582,7 +582,7 @@ with tempfile.TemporaryDirectory() as temp:
     rollback_settings.write_text('{"custom": "before"}')
     (rollback_vault / ".obsidian/community-plugins.json").write_text('["obsidian-git"]')
     rollback_config = root / "rollback-config.json"
-    rollback_config.write_text(json.dumps({"vaultPath": str(rollback_vault), "features": {"autoCommit": True}}))
+    rollback_config.write_text(json.dumps({"vaultPath": str(rollback_vault), "features": {}}))
     rollback_plan = bootstrap.plan_for(rollback_vault, rollback_config, configure=True)
     rollback_marker = rollback_vault / ".vault-meta/setup-marker"
     rollback_plan["directories"].append(str(rollback_marker.parent))
@@ -605,7 +605,7 @@ with tempfile.TemporaryDirectory() as temp:
         except ValueError as exc:
             assert "parent changed" in str(exc)
     assert injected_rollback_edit[0]
-    assert json.loads(rollback_config.read_text())["features"]["autoCommit"] is True
+    assert json.loads(rollback_config.read_text())["features"] == {}
     assert rollback_settings.read_text() == '{"external": "edit"}'
     assert rollback_marker.read_text() == "user edit to newly-created marker\\n"
     assert not (rollback_vault / "wiki").exists()
@@ -622,8 +622,14 @@ with tempfile.TemporaryDirectory() as temp:
             (swap_plugin / "data.json").write_text('{"squashCommitsBeforePush":true}')
         (swap_root / ".obsidian/community-plugins.json").write_text('["obsidian-git"]')
         swap_config = root / f"{name}-config.json"
-        swap_config.write_text(json.dumps({"vaultPath": str(swap_root), "features": {"autoCommit": False}}))
-        return swap_root, swap_plugin, swap_config, bootstrap.plan_for(swap_root, swap_config, configure=True)
+        swap_config.write_text(json.dumps({"vaultPath": str(swap_root), "features": {}}))
+        plan = bootstrap.plan_for(swap_root, swap_config, configure=True)
+        if existing_settings:
+            # Exercise the generic atomic replacement engine independently of configure,
+            # which now preserves existing plugin profiles.
+            plan["writes"].append({"path": str(swap_plugin / "data.json"), "preimage": '{"squashCommitsBeforePush":true}',
+                                   "content": '{"squashCommitsBeforePush":false}'})
+        return swap_root, swap_plugin, swap_config, plan
 
     # Reproduce the old final-check bug exactly: the second parent open used
     # to see a replaced directory and compare that new identity to itself.
@@ -708,8 +714,11 @@ with tempfile.TemporaryDirectory() as temp:
         (race_plugin / "data.json").write_text('{"squashCommitsBeforePush":true}')
         (race_vault / ".obsidian/community-plugins.json").write_text('["obsidian-git"]')
         race_config = root / f"{name}-config.json"
-        race_config.write_text(json.dumps({"vaultPath": str(race_vault), "features": {"autoCommit": False}}))
-        return race_vault, race_plugin / "data.json", race_config, bootstrap.plan_for(race_vault, race_config, configure=True)
+        race_config.write_text(json.dumps({"vaultPath": str(race_vault), "features": {}}))
+        plan = bootstrap.plan_for(race_vault, race_config, configure=True)
+        plan["writes"].append({"path": str(race_plugin / "data.json"), "preimage": '{"squashCommitsBeforePush":true}',
+                               "content": '{"squashCommitsBeforePush":false}'})
+        return race_vault, race_plugin / "data.json", race_config, plan
 
     rollback_temp_vault, rollback_temp_settings, _, rollback_temp_plan = replacement_fixture("rollback-temp-vault")
     rollback_temp_marker = rollback_temp_vault / ".trigger"
@@ -905,7 +914,7 @@ with tempfile.TemporaryDirectory() as scope_temp:
             (plugin / "manifest.json").write_text('{"id":"obsidian-git","version":"2.39.0"}')
             (vault / ".obsidian/community-plugins.json").write_text('["obsidian-git"]')
             config = vault.parent / f"config-{existing}-{number}.json"
-            config.write_text(json.dumps({"vaultPath": str(vault), "features": {"autoCommit": False}}))
+            config.write_text(json.dumps({"vaultPath": str(vault), "features": {}}))
             if existing:
                 (vault / ".vault-meta/lifecycle").mkdir(parents=True)
                 (vault / ".vault-meta/retrieval").mkdir()

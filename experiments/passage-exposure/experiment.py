@@ -15,7 +15,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from module_loading import load_source
 
-RETRIEVE = load_source("passage_retrieve", str(ROOT / "scripts/retrieve.py"))
+RETRIEVE = load_source("passage_retrieve", str(ROOT / "scripts/retrieval.py"))
 EVALUATE = load_source("passage_evaluate", str(ROOT / "scripts/evaluate-retrieval.py"))
 PROJECTION = RETRIEVE._index_module.projection
 POLICIES = ("prefix", "body-prefix", "query-paragraph", "lexical-chunk-prefix")
@@ -196,7 +196,7 @@ def experiment(timing_repeats=0):
                     "unknownResults": labels.count("unjudgeable")}
     sources = {page: digest(content["source"].encode()) for page, content in pages.items()}
     paths = [Path(__file__), HERE / "fixtures.json", ROOT / "scripts/module_loading.py",
-             ROOT / "scripts/retrieve.py", ROOT / "scripts/retrieval_projection.py", ROOT / "scripts/evaluate-retrieval.py",
+             ROOT / "scripts/retrieval.py", ROOT / "scripts/retrieval_projection.py", ROOT / "scripts/evaluate-retrieval.py",
              ROOT / "scripts/bm25-index.py"]
     report = {"experiment": fixture["revision"], "split": fixture["split"],
               "annotationAuthority": fixture["annotationAuthority"],

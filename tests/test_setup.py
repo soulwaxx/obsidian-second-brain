@@ -140,10 +140,9 @@ class SetupTests(unittest.TestCase):
         self.assertIn("(./coffee.md)", (self.vault / "wiki/index.md").read_text(encoding="utf-8"))
         self.install_plugin()
         after_plugin = json.loads(self.setup_cli().stdout)
-        self.assertEqual(after_plugin["readiness"]["reason"], "configure-not-applied")
+        self.assertEqual(after_plugin["readiness"]["reason"], "vault-not-git-worktree")
         configure = after_plugin["nextActions"][0]
-        self.assertEqual(configure["code"], "preview-configure")
-        self.assertEqual(configure["argv"][1:], [str(CLI), "setup", "--vault", str(self.vault), "--configure"])
+        self.assertEqual(configure["code"], "set-up-vault-git")
         self.assertEqual(applied["phase"], "scaffold")
 
     def test_relative_vault_resolves_from_caller_cwd_like_bootstrap(self):
@@ -176,7 +175,6 @@ class SetupTests(unittest.TestCase):
         preview = self.assert_parity("--configure")
         plan = preview["plan"]
         self.assertTrue(plan["pluginReady"])
-        self.assertEqual(plan["configDifferences"]["features.autoCommit"], {"from": "<missing>", "to": False})
         self.assertEqual(plan["configDifferences"]["vaultPath"], {"from": None, "to": str(self.vault)})
         serialized = json.dumps(preview)
         self.assertNotIn("mystery", serialized)
@@ -184,17 +182,35 @@ class SetupTests(unittest.TestCase):
         self.apply(preview, "--configure")
         config = json.loads(self.config.read_text(encoding="utf-8"))
         self.assertEqual((config["vaultPath"], config["features"], config["custom"]),
-                         (str(self.vault), {"mystery": 7, "autoRecall": auto_recall, "autoCommit": False}, 1),
+                         (str(self.vault), {"mystery": 7, "autoRecall": auto_recall}, 1),
                          "reviewed configure preserves the user's autoRecall setting")
         profile = json.loads(settings.read_text(encoding="utf-8"))
         self.assertEqual((profile["unknown"], profile["autoSaveInterval"], profile["autoPullInterval"], profile["disablePush"]),
                          ("kept", 12, 3, True), "schedules and disabled-push intent are preserved")
-        self.assertIs(profile["squashCommitsBeforePush"], False)
+        self.assertIs(profile["squashCommitsBeforePush"], True)
         self.assertEqual(json.loads((self.vault / ".obsidian/community-plugins.json").read_text()), ["obsidian-git", "other-plugin"])
         self.assertFalse((self.vault / ".git").exists(), "configure never initializes Git")
         self.assertFalse((self.vault / "wiki").exists(), "configure never scaffolds pages")
         repeat = self.assert_parity("--configure")
         self.assertEqual(repeat["plan"]["writes"], [])
+
+    def test_existing_profile_disappearing_after_read_is_not_seeded(self):
+        self.vault.mkdir()
+        settings = self.install_plugin({"owner": "preserve"})
+        bootstrap = load_source("osb_profile_race_bootstrap", str(BOOTSTRAP))
+        real_read = Path.read_text
+
+        def disappear_after_read(path, *args, **kwargs):
+            value = real_read(path, *args, **kwargs)
+            if path == settings:
+                path.unlink()
+            return value
+
+        with mock.patch.object(Path, "read_text", disappear_after_read):
+            plan = bootstrap.plan_for(self.vault, self.config, configure=True)
+        self.assertFalse(settings.exists())
+        self.assertFalse(any(item["path"] == str(settings) for item in plan["writes"]))
+        self.assertEqual(plan["profileDiffs"], {})
 
     def test_configure_in_git_vault_performs_no_git_writes(self):
         self.vault.mkdir()
@@ -203,7 +219,7 @@ class SetupTests(unittest.TestCase):
         git_dir = tree_snapshot(self.vault / ".git")
         preview = self.assert_parity("--configure")
         self.apply(preview, "--configure")
-        self.assertEqual(json.loads(self.config.read_text(encoding="utf-8"))["features"], {"autoCommit": False})
+        self.assertNotIn("features", json.loads(self.config.read_text(encoding="utf-8")))
         self.assertEqual(tree_snapshot(self.vault / ".git"), git_dir, "no staging, commit, or Git config writes")
         status = subprocess.run(["git", "-C", str(self.vault), "status", "--porcelain"], text=True,
                                 capture_output=True, check=True, env=self.env).stdout
@@ -287,12 +303,13 @@ class SetupTests(unittest.TestCase):
         routed = json.loads(self.setup_cli("--configure").stdout)
         direct = self.direct("--configure", "--apply", "--confirm", routed["planHash"])
         self.assertEqual(direct.returncode, 0, direct.stderr)
-        self.assertIs(json.loads(self.config.read_text(encoding="utf-8"))["features"]["autoCommit"], False)
+        self.assertEqual(json.loads(self.config.read_text(encoding="utf-8"))["vaultPath"], str(self.vault))
 
     def test_concurrent_owner_settings_edit_survives_failed_apply(self):
         self.vault.mkdir()
-        self.write_config({"vaultPath": str(self.vault), "features": {"autoCommit": True}})
-        settings = self.install_plugin({"custom": "before"})
+        self.write_config({"vaultPath": None, "custom": "before"})
+        settings = self.install_plugin()
+        settings.unlink(missing_ok=True)
         config_bytes = self.config.read_bytes()
         preview = json.loads(self.setup_cli("--configure").stdout)
         sys.modules.pop("obsidian_cli_bootstrap", None)
@@ -306,7 +323,7 @@ class SetupTests(unittest.TestCase):
 
             def owner_edits_after_replacement(path, identity):
                 # The Obsidian app rewrites settings after bootstrap replaced them.
-                if path == settings.parent and not injected and json.loads(settings.read_text()) == planned:
+                if path == settings.parent and not injected and settings.exists() and json.loads(settings.read_text()) == planned:
                     injected.append(True)
                     settings.write_text('{"external": "edit"}', encoding="utf-8")
                     return False
@@ -373,8 +390,7 @@ class SetupTests(unittest.TestCase):
         self.install_plugin({"disablePush": True})
         self.write_config({"vaultPath": str(self.vault)})
         configure = self.setup_cli("--configure", json_output=False)
-        self.assertIn("Config features.autoCommit: \"<missing>\" -> false\n", configure.stdout)
-        self.assertIn("(private content bound to the plan hash)", configure.stdout)
+        self.assertNotIn("features.autoCommit", configure.stdout)
         self.assertNotIn("disablePush", configure.stdout, "preserved settings are not proposed changes")
         self.assertIn("--configure --apply --confirm", configure.stdout)
         noop = self.setup_cli(json_output=False)

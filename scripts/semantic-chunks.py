@@ -539,33 +539,16 @@ def _prompt_options(prompt):
 
 
 def cache_identity(cache):
-    """``{model, scheme, modelDigest, prompt}`` the cache was built for, or None for an empty or unreadable one.
-
-    Caches written before the ``identity`` map are read from ``inputVectors`` or the first page (raw text)."""
-    if not isinstance(cache, dict):
-        return None
-    found = cache.get("identity")
+    """Read the identity of a current cache from its own header, never from page vectors."""
+    found = cache.get("identity") if isinstance(cache, dict) else None
     if not (isinstance(found, dict) and isinstance(found.get("model"), str) and isinstance(found.get("scheme"), str)):
-        vectors = cache.get("inputVectors")
-        found = vectors if (isinstance(vectors, dict) and isinstance(vectors.get("model"), str)
-                            and isinstance(vectors.get("scheme"), str)) else None
-        if found is None and isinstance(cache.get("pages"), dict):
-            entry = next((e for e in cache["pages"].values()
-                          if isinstance(e, dict) and isinstance(e.get("model"), str) and isinstance(e.get("inputScheme"), str)), None)
-            found = {"model": entry["model"], "scheme": entry["inputScheme"], "modelDigest": entry.get("modelDigest")} if entry else None
-    if found is None:
         return None
-    options = found.get("options")
     prompt = found.get("promptProfile")
-    if prompt is None and isinstance(options, dict):
-        prompt = options.get("promptProfile")
-    prompt = profiles.prompt_of(prompt if isinstance(prompt, dict) else None)
+    if not isinstance(prompt, dict):
+        return None
+    prompt = profiles.prompt_of(prompt)
     if input_scheme(prompt) != found["scheme"]:
-        # The recorded prefixes do not produce the recorded scheme (a cache from before profiles has none):
-        # only the raw namespace can be reconstructed.
-        if found["scheme"] != INPUT_SCHEME:
-            return None
-        prompt = profiles.prompt_of(None)
+        return None
     return {"model": found["model"], "scheme": found["scheme"], "modelDigest": found.get("modelDigest"), "prompt": prompt}
 
 
@@ -762,21 +745,26 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
     served = output
     served_identity = _INDEX.output_identity(served)
     work, migrating, initial_identity = served, False, served_identity
+    held = read_identity(served)
+    empty = {"version": CACHE_VERSION, "pages": {}}
     old = None
-    if served == _INDEX.safe_output(vault, DEFAULT_CACHE):
-        # The identity header decides without parsing the cache (a legacy cache can be hundreds of MiB); only a
-        # cache without one is parsed to find out what it was built for, and a migration never reads the old cache.
-        held = read_identity(served)
+    if held is None:
+        # Without a recognizable header, validate the envelope before touching
+        # the file. Do not recover legacy identity from pages or vector pools.
+        old = _load_cache(served)
+        held = cache_identity(old)
         if held is None:
-            old = _load_cache(served)
-            held = cache_identity(old)
-        if held and (held["model"], held["scheme"]) != (model, scheme):
-            work, migrating = _INDEX.safe_output(vault, NEXT_CACHE), True
-            initial_identity = _INDEX.output_identity(work)
-            try:
-                old = _load_cache(work)  # resumes an interrupted migration
-            except (OSError, ValueError):
-                old = {"version": CACHE_VERSION, "pages": {}}  # unreadable leftover: start over, replacing it
+            old = empty
+    if (served == _INDEX.safe_output(vault, DEFAULT_CACHE) and held
+            and (held["model"], held["scheme"]) != (model, scheme)):
+        work, migrating = _INDEX.safe_output(vault, NEXT_CACHE), True
+        initial_identity = _INDEX.output_identity(work)
+        try:
+            old = _load_cache(work)
+            if cache_identity(old) is None:
+                old = empty
+        except (OSError, ValueError):
+            old = empty  # unreadable migration work can be replaced on the next publish
     if old is None:
         old = _load_cache(served)
     settings = _settings(max_chars, target_chars)

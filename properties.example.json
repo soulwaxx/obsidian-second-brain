@@ -3,8 +3,6 @@
   "pi": { "toolExposure": "direct" },
   "features": {
     "guard": true,
-    "toc": true,
-    "autoCommit": false,
     "retrievalRefresh": true,
     "autoRecall": { "enabled": false, "maxResults": 3, "tokenBudget": 800, "hybrid": false },
     "semantic": {

@@ -10,7 +10,6 @@
 | Pi | Package: extension with native `wiki_*` tools, hooks, skills | live-validated (`npm run test:pi-runtime`) |
 | Codex CLI (`codex`) | `connect` adapter: MCP entry in `~/.codex/config.toml`, rules in `~/.codex/AGENTS.md`, skills in `~/.agents/skills` ([details](#codex-cli)) | fixture-tested (live-unverified) |
 | GitHub Copilot CLI and VS Code's Copilot harness (`copilot-cli`) | `connect` adapter: MCP entry in `~/.copilot/mcp-config.json`, rules in `~/.copilot/copilot-instructions.md`, skills in `~/.copilot/skills`; one connection covers Copilot CLI and VS Code ([details](#github-copilot)) | fixture-tested (live-unverified) |
-| VS Code's deprecated Local harness (`copilot-vscode`) | `connect` adapter, only for the Local harness when Copilot CLI discovery is off: MCP entry in the VS Code user-profile `mcp.json`, the same rules file and skills as `copilot-cli`; do not connect both ([details](#github-copilot)) | fixture-tested (live-unverified) |
 | Cursor | `connect` adapter `cursor` (#68): MCP entry in `~/.cursor/mcp.json`, skill copies in `~/.cursor/skills`; [project rule snippet](#cursor) | fixture-tested (live-unverified) |
 | OpenCode | `connect` adapter `opencode` (#69): MCP entry in `~/.config/opencode/opencode.json` (or an existing `opencode.jsonc`), rules block in `~/.config/opencode/AGENTS.md`, skill copies in `~/.config/opencode/skills`, `ask` rules for the wiki write tools written into the config ([details](#opencode)) | fixture-tested (live-unverified) |
 | Gemini CLI, Cline, Zed, Kiro, Continue, Claude Desktop, Windsurf, any other MCP client | [Generic MCP snippet](#generic-mcp-snippets) | snippet-only |
@@ -213,39 +212,22 @@ Notes:
 
 ## GitHub Copilot
 
-Copilot is two adapters, because one adapter has one MCP file: `connect copilot-cli` and `connect copilot-vscode`. **Connect `copilot-cli` for VS Code's Copilot harness**: it covers Copilot CLI and VS Code. **Use `copilot-vscode` only for VS Code's deprecated Local harness** (removal announced for February 2027) when Copilot CLI discovery is off. **Do not connect both**: the preview carries a duplicate-registration note when both are selected or one is already connected. Both are fixture-tested (live-unverified): `tests/test_connect_copilot.py` runs them in a temporary `HOME`; neither the `copilot` binary nor VS Code is run, and detection only checks that the configuration directory exists. Paths and keys were checked against the official documentation in November 2026 (live runs are recorded by #72).
+Use `connect copilot-cli` for Copilot CLI and VS Code's Copilot harness. Detection checks the configuration directory; it never runs the agent.
 
-| | `copilot-cli` | `copilot-vscode` |
-| --- | --- | --- |
-| Use for | Copilot CLI and VS Code's Copilot harness | VS Code's deprecated Local harness, when Copilot CLI discovery is off |
-| Detected by | `$COPILOT_HOME`, else `~/.copilot` | VS Code user data folder: `~/Library/Application Support/Code/User` (macOS), `~/.config/Code/User` (Linux), `%APPDATA%\Code\User` (Windows, untested) |
-| MCP file | `<COPILOT_HOME or ~/.copilot>/mcp-config.json`, key `mcpServers` | `<user data>/mcp.json`, key `servers` |
-| MCP entry | `{"type": "local", "command": <node>, "args": [<root>/scripts/obsidian-second-brain.mjs, "mcp", "--tools", "all"], "env": {"PYTHON": …}, "tools": ["*"]}` | `{"type": "stdio", "command": <node>, "args": […], "env": {"PYTHON": …}}` |
-| Rules file | `<COPILOT_HOME or ~/.copilot>/copilot-instructions.md`, no front matter | the same file; the block is written once and removed with the last adapter that owns it |
-| Skills | `<COPILOT_HOME or ~/.copilot>/skills/` | the same directory, shared with `copilot-cli` |
-| Printed snippets | none (user-level rules are written) | `.github/copilot-instructions.md` (the rules), never written |
+| Piece | Target |
+| --- | --- |
+| Detection | `$COPILOT_HOME`, otherwise `~/.copilot` |
+| MCP file | `mcp-config.json` in that directory, key `mcpServers` |
+| MCP entry | Local server, the reviewed Node path and package launcher, and `tools: ["*"]` |
+| Rules | `copilot-instructions.md` in that directory, plain Markdown |
+| Skills | `skills/` in that directory |
 
-`env` also carries `OBSIDIAN_AGENT_CONFIG` when it is set at connect time; without it `env` holds only `PYTHON`. `tools: ["*"]` makes every tool of the server available and, per the VS Code documentation, does not bypass approvals.
+The server's `env` carries `PYTHON` and, when selected at connect time, `OBSIDIAN_AGENT_CONFIG`. The available-tool list does not bypass host approvals. Keep `wiki_batch_apply` on manual approval; a broad allow rule can bypass the host prompt, not the skill's review requirement.
 
-Sources:
+Before upgrading from 3.x, users of the retired `copilot-vscode` adapter should use the previous package to preview and confirm `connect copilot-vscode --remove`. Then use the supported `copilot-cli` adapter with VS Code's Copilot harness. The new package never rewrites VS Code's old profile-level `mcp.json`.
 
-- Copilot CLI MCP: <https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers> and <https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference#mcp-server-configuration> (`mcpServers`; local servers take `type` `local` or `stdio`, `command`, `args` and a required `tools`; `env` supports `$VAR` expansion).
-- Copilot CLI instructions: <https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions> (`$HOME/.copilot/copilot-instructions.md` and `$HOME/.copilot/instructions/**/*.instructions.md`; `COPILOT_HOME` replaces `$HOME/.copilot` for both).
-- Copilot CLI skills and directory: <https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills> (`~/.copilot/skills/`) and <https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference> (`COPILOT_HOME` overrides the whole configuration directory, which lists `skills/`). The skills pages themselves do not spell out `COPILOT_HOME`; `connect` applies it to skills by that directory reference.
-- VS Code MCP: <https://code.visualstudio.com/docs/agents/reference/mcp-configuration> (native destinations `$COPILOT_HOME/mcp-config.json` or `~/.copilot/mcp-config.json` and workspace-root `.mcp.json`, both with `mcpServers`; "for new Copilot configurations, use these native destinations, not `.vscode/mcp.json` or profile `mcp.json`", which use the Local harness's `servers` format; GitHub Copilot CLI discovery, `chat.mcp.discovery.enabled`, is on by default) and <https://code.visualstudio.com/docs/configure/settings#_settings-file-locations> (the user data folder per OS; the profile `mcp.json` sits in it).
-- VS Code instructions and skills: <https://code.visualstudio.com/docs/agents/reference/custom-instructions-reference#_user-instructions> (Copilot harness: `~/.copilot/copilot-instructions.md` for general guidance and `~/.copilot/instructions/**/*.instructions.md` for modular instructions; Local: instructions in the VS Code user profile, created through the Agent Customizations editor) and <https://code.visualstudio.com/docs/agent-customization/agent-skills> (`~/.copilot/skills/`).
+`COPILOT_HOME` must be visible to the VS Code process to select a nondefault directory. See the [Copilot CLI config directory reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) and [VS Code MCP configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration). The adapter is fixture-tested in a temporary `HOME`; real client and host-approval behavior are not live-verified.
 
-What the documentation changes about "VS Code":
-
-- VS Code has a **Copilot harness** and a deprecated **Local harness**. The Copilot harness reads `~/.copilot/mcp-config.json` itself, the file `copilot-cli` wires, and also takes eligible entries from the profile `mcp.json` by forwarding. The Local harness reads the profile `mcp.json` and, with Copilot CLI discovery on (the default), `~/.copilot/mcp-config.json` too. So `copilot-cli` alone reaches both harnesses, and connecting both adapters registers `obsidian-wiki` twice. If you do need `copilot-vscode` (Local harness, discovery off), connect it without `copilot-cli`. Plan for `copilot-vscode` to become unnecessary once the Local harness is gone.
-- The rules go to `copilot-instructions.md`, the Copilot harness's general user instructions file, which is not scoped to the files a chat works with (an `applyTo` file would be: in Copilot sessions `applyTo` targets files the agent works with, so it can miss a wiki-only chat). The Local harness keeps its user instructions in the VS Code profile, created through the Agent Customizations editor. The documentation names no file there and `connect` writes none; paste the rules into that editor, or use the repository-level `.github/copilot-instructions.md` snippet (read by both harnesses), which `connect` prints and never writes. Without either, the rules are also in the MCP server's own instructions, which VS Code retrieves on demand.
-- There is no workspace MCP snippet. The documented workspace-level destination is a root `.mcp.json` with `mcpServers`, for server definitions shared with a team; our entry holds machine-specific paths and is written to the user-level file instead.
-- `COPILOT_HOME` moves the Copilot CLI files for sure. It applies to VS Code only when VS Code's own process environment has it: an editor launched from the Dock or Finder does not inherit variables from your shell and reads `~/.copilot`. Set it where VS Code starts (or start VS Code from that shell). Whether VS Code reads it that way is not live-verified (#72).
-- No XDG override is documented for VS Code's user data folder, so `copilot-vscode` uses `~/.config/Code/User` on Linux regardless of `XDG_CONFIG_HOME`. VS Code Insiders (`Code - Insiders`) and profiles other than the default are not wired; paste the printed entry there by hand.
-
-JSONC: VS Code opens `mcp.json` as JSON with Comments, so comments and trailing commas are valid there and not rare. `connect` follows the framework rule and refuses a file that is not strict JSON (`config-unparseable`), writes nothing for the whole selection, and prints the exact `servers` entry to add by hand. The official pages above do not state that `mcp.json` accepts comments; this comes from VS Code's JSON-with-Comments file handling and is not live-verified.
-
-Approvals: both clients ask before they call an MCP tool by default (Copilot CLI: MCP tool calls follow the session's permission rules; VS Code: Manual permissions, unless a tool is pre-approved). Apply is therefore guarded by the client prompt as well as the rules block, but a broad approval removes it: `--allow-all`/`--allow-tool` in the CLI, and **Allow all**, **Autopilot**, or trusting the whole `obsidian-wiki` server (**Chat: Manage Tool Approval**) in VS Code. Keep `wiki_batch_apply` on manual approval. Whether the real clients prompt for these tools is the claim of their documentation and is not live-verified (#72).
 
 ## OpenCode
 

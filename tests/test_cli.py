@@ -47,8 +47,8 @@ class CliTests(unittest.TestCase):
         report = json.loads(result.stdout)
         self.assertEqual(report["vault"], str(self.vault.resolve()))
         self.assertTrue(report["config"]["valid"])
-        self.assertFalse(report["retrieval"]["indexExists"])
-        self.assertFalse(report["lifecycle"]["pending"])
+        self.assertFalse(report["readiness"]["diagnostics"]["retrieval"]["indexExists"])
+        self.assertFalse(report["readiness"]["diagnostics"]["lifecycle"]["pending"])
         self.assertEqual(before, sorted(str(path.relative_to(self.vault)) for path in self.vault.rglob("*")))
         self.assertFalse((self.vault / ".vault-meta").exists())
 
@@ -248,10 +248,10 @@ class CliTests(unittest.TestCase):
                 result = self.run_cli("doctor", "--json")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 report = json.loads(result.stdout)
-                self.assertEqual(report["lifecycle"]["state"], "unavailable")
-                self.assertIn("JSON object", report["lifecycle"]["error"])
-                self.assertIn("cacheExclusions", report)
-                self.assertIn("retrieval", report)
+                self.assertEqual(report["readiness"]["diagnostics"]["lifecycle"]["state"], "unavailable")
+                self.assertIn("JSON object", report["readiness"]["diagnostics"]["lifecycle"]["error"])
+                self.assertIn("cacheExclusions", report["readiness"]["diagnostics"])
+                self.assertIn("retrieval", report["readiness"]["diagnostics"])
                 self.assertEqual(state_path.read_bytes(), payload)
 
     def test_doctor_json_reports_malformed_config_shapes_without_crashing(self):
@@ -269,9 +269,9 @@ class CliTests(unittest.TestCase):
                 report = json.loads(result.stdout)
                 self.assertFalse(report["config"]["valid"])
                 self.assertTrue(report["config"]["error"])
-                self.assertIn("retrieval", report)
+                self.assertIn("retrieval", report["readiness"]["diagnostics"])
                 if isinstance(invalid, dict) and isinstance(invalid.get("vaultPath"), str) and not isinstance(invalid.get("features"), dict):
-                    self.assertIsNone(report["retrieval"]["automaticRefreshEnabled"])
+                    self.assertIsNone(report["readiness"]["diagnostics"]["retrieval"]["automaticRefreshEnabled"])
 
     def test_doctor_reports_automatic_refresh_defaults_for_valid_feature_settings(self):
         for features, expected in (
@@ -290,7 +290,7 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 report = json.loads(result.stdout)
                 self.assertTrue(report["config"]["valid"], report)
-                self.assertIs(expected, report["retrieval"]["automaticRefreshEnabled"])
+                self.assertIs(expected, report["readiness"]["diagnostics"]["retrieval"]["automaticRefreshEnabled"])
 
     def test_blank_vault_override_falls_back_to_config_like_hook(self):
         self.env["OBSIDIAN_VAULT_PATH"] = ""
@@ -316,8 +316,8 @@ class CliTests(unittest.TestCase):
         result = self.run_cli("doctor", "--json")
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
-        self.assertTrue(report["lifecycle"]["pending"])
-        self.assertEqual(report["lifecycle"]["count"], 1)
+        self.assertTrue(report["readiness"]["diagnostics"]["lifecycle"]["pending"])
+        self.assertEqual(report["readiness"]["diagnostics"]["lifecycle"]["count"], 1)
         self.assertEqual(state_path.read_bytes(), before)
 
     def test_doctor_and_search_freshness_match_case_insensitive_indexer_discovery(self):
@@ -331,8 +331,8 @@ class CliTests(unittest.TestCase):
         doctor = self.run_cli("doctor", "--json")
         self.assertEqual(doctor.returncode, 0, doctor.stderr)
         doctor_data = json.loads(doctor.stdout)
-        self.assertTrue(doctor_data["retrieval"]["ready"], doctor_data)
-        self.assertEqual(doctor_data["retrieval"]["freshness"], "current-by-hash")
+        self.assertTrue(doctor_data["readiness"]["diagnostics"]["retrieval"]["ready"], doctor_data)
+        self.assertEqual(doctor_data["readiness"]["diagnostics"]["retrieval"]["freshness"], "current-by-hash")
         search = self.run_cli("search", "espresso", "--json")
         self.assertEqual(search.returncode, 0, search.stderr)
         search_data = json.loads(search.stdout)
@@ -375,8 +375,8 @@ class CliTests(unittest.TestCase):
             os.utime(page, ns=(initial_index_time + 3_000_000_000, initial_index_time + 3_000_000_000))
         before = snapshot()
         doctor, search = freshness_reports()
-        self.assertTrue(doctor["retrieval"]["ready"], doctor)
-        self.assertEqual(doctor["retrieval"]["freshness"], "current-by-hash")
+        self.assertTrue(doctor["readiness"]["diagnostics"]["retrieval"]["ready"], doctor)
+        self.assertEqual(doctor["readiness"]["diagnostics"]["retrieval"]["freshness"], "current-by-hash")
         self.assertEqual(search["freshness"], "current-by-hash")
         self.assertEqual(snapshot(), before, "doctor/search must not write while ignoring tokenless pages")
 
@@ -385,7 +385,7 @@ class CliTests(unittest.TestCase):
         os.utime(empty_page, ns=(initial_index_time + 4_000_000_000, initial_index_time + 4_000_000_000))
         before = snapshot()
         doctor, search = freshness_reports()
-        self.assertEqual(doctor["retrieval"]["freshness"], "stale")
+        self.assertEqual(doctor["readiness"]["diagnostics"]["retrieval"]["freshness"], "stale")
         self.assertEqual(search["freshness"], "stale")
         self.assertEqual(snapshot(), before)
 
@@ -400,7 +400,7 @@ class CliTests(unittest.TestCase):
         os.utime(coffee, ns=(built_index_time + 4_000_000_000, built_index_time + 4_000_000_000))
         before = snapshot()
         doctor, search = freshness_reports()
-        self.assertEqual(doctor["retrieval"]["freshness"], "stale")
+        self.assertEqual(doctor["readiness"]["diagnostics"]["retrieval"]["freshness"], "stale")
         self.assertEqual(search["freshness"], "stale")
         self.assertEqual(snapshot(), before)
 
@@ -412,7 +412,7 @@ class CliTests(unittest.TestCase):
         coffee.unlink()
         before = snapshot()
         doctor, search = freshness_reports()
-        self.assertEqual(doctor["retrieval"]["freshness"], "stale")
+        self.assertEqual(doctor["readiness"]["diagnostics"]["retrieval"]["freshness"], "stale")
         self.assertEqual(search["freshness"], "stale")
         self.assertEqual(snapshot(), before)
 
@@ -428,8 +428,8 @@ class CliTests(unittest.TestCase):
         result = self.run_cli("doctor", "--json")
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
-        self.assertFalse(report["cacheExclusions"]["effective"], report["cacheExclusions"])
-        self.assertIn("not effectively ignored", report["cacheExclusions"]["detail"])
+        self.assertFalse(report["readiness"]["diagnostics"]["cacheExclusions"]["effective"], report["readiness"]["diagnostics"]["cacheExclusions"])
+        self.assertIn("not effectively ignored", report["readiness"]["diagnostics"]["cacheExclusions"]["detail"])
         exposed = subprocess.run(
             ["git", "-C", str(self.vault), "check-ignore", "--no-index", "-q", "--", ".vault-meta/lifecycle/state.json"],
             check=False,

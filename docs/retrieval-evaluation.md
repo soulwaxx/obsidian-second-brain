@@ -52,10 +52,6 @@ provenance. Record model residency and filesystem/backend conditions separately.
 Do not infer inference-server hardware from the client or a forwarded loopback
 endpoint.
 
-The optional `--legacy-page-head` requires `--live-semantic` and is a separately
-labeled, expensive legacy rerank probe. It embeds page heads on each request;
-it is not cached cosine reranking and never runs as an automatic fallback.
-
 ## Gold version 1
 
 Gold is a JSON object with `version: 1`, a nonempty `revision`, and nonempty

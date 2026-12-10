@@ -95,7 +95,7 @@ class SemanticChunkTests(unittest.TestCase):
             AliasEmbeddingHandler.document_inputs = []
             AliasEmbeddingHandler.query_calls = 0
             retrieval = load_source(
-                "alias_retrieval", str(ROOT / "scripts/retrieve.py"))
+                "alias_retrieval", str(ROOT / "scripts/retrieval.py"))
             try:
                 built = chunks.build(vault, url, "fixture", max_chars=180, target_chars=100)
                 self.assertEqual(built["indexed"], 1)
@@ -434,6 +434,7 @@ class SemanticChunkTests(unittest.TestCase):
                     self.assertIn("Indexed 1 Markdown pages", result.stdout)
                     self.assertIn("Semantic chunks unavailable", result.stderr)
                     self.assertNotIn("Traceback", result.stderr)
+                    self.assertEqual(json.loads(cache_path.read_text(encoding="utf-8")), malformed)
                     self.assertTrue((vault / ".vault-meta/retrieval/bm25.json").is_file())
 
     def test_context_ignores_backtick_and_tilde_fenced_heading_comments(self):

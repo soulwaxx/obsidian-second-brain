@@ -898,7 +898,7 @@ class MigrationTests(Base):
                 self.assertEqual((result["status"], result["embedRequests"]), ("stopped", 1), result)
                 self.assertEqual(len(Ollama.embeds), 1)
 
-    def test_a_migration_never_parses_the_served_cache_only_one_without_an_identity_header_is(self):
+    def test_a_migration_does_not_load_the_old_cache_and_rebuilds_headerless_caches(self):
         self.write_config(self.semantic(model="model-b"))
         chunks = load_source("semantic_config_chunks_spy", str(SCRIPTS / "semantic-chunks.py"))
         loaded = []
@@ -911,17 +911,19 @@ class MigrationTests(Base):
         Ollama.poison = "beta topic"
         built = chunks.build(self.vault, self.url, "model-b", prompt=None)
         self.assertEqual(built["migration"], "in-progress")
-        self.assertNotIn("chunks.json", loaded, "the identity header decides; the old cache is not parsed")
-        self.assertIn("chunks.next.json", loaded, "only the resumable work cache is read")
-        # A cache without the identity header (legacy) is parsed once to learn what it was built for.
+        self.assertEqual(loaded, ["chunks.next.json"], "only the resumable work cache is read")
+        # Validate a headerless envelope once, but never recover its vectors or
+        # serve it as the old side of a model migration.
         legacy = self.cache()
         del legacy["identity"]
         (self.vault / ".vault-meta/retrieval/chunks.json").write_text(json.dumps(legacy, sort_keys=True), encoding="utf-8")
         loaded.clear()
         Ollama.poison = None
         built = chunks.build(self.vault, self.url, "model-b", prompt=None)
-        self.assertEqual(built["migration"], "complete")
-        self.assertEqual(loaded.count("chunks.json"), 1)
+        self.assertIsNone(built["migration"])
+        self.assertEqual(loaded, ["chunks.json"])
+        self.assertGreater(built["embeddedInputs"], 0)
+        self.assertEqual(self.cache()["identity"]["model"], "model-b")
         # A cache for the configured model is loaded to be reused.
         loaded.clear()
         chunks.build(self.vault, self.url, "model-b", prompt=None)

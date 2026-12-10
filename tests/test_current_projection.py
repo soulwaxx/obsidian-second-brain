@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import retrieval_projection as P
 from module_loading import load_source
 B = load_source("projection_bm25", str(ROOT / "scripts/bm25-index.py"))
-R = load_source("projection_retrieve", str(ROOT / "scripts/retrieve.py"))
+R = load_source("projection_retrieve", str(ROOT / "scripts/retrieval.py"))
 C = load_source("projection_chunks", str(ROOT / "scripts/semantic-chunks.py"))
 CLI = load_source("projection_cli", str(ROOT / "scripts/obsidian-second-brain.py"))
 
@@ -131,17 +131,16 @@ class ProjectionTests(unittest.TestCase):
         self.assertNotIn("Later evidence", excerpt)
         self.assertEqual((start, end), (5, 5))
 
-    def test_legacy_rerank_projects_superseded_spans_before_embedding(self):
+    def test_semantic_build_projects_superseded_spans_before_embedding(self):
         with tempfile.TemporaryDirectory() as tmp:
             vault = Path(tmp).resolve()
             (vault / "wiki").mkdir()
-            page = vault / "wiki/archive.md"
-            page.write_text("# Archive\n~~Quota was ten~~\nCurrent quota is twenty.\n")
+            (vault / "wiki/archive.md").write_text("# Archive\n~~Quota was ten~~\nCurrent quota is twenty.\n")
             sent = []
-            with patch.object(R, "embeddings", side_effect=lambda inputs, *args: (sent.extend(inputs) or [[1.0, 0.0] for _ in inputs])):
-                R.rerank("quota", [("wiki/archive.md", 1.0)], vault, "http://127.0.0.1:11434", "fixture", 1)
-            self.assertIn("Current quota is twenty", sent[1])
-            self.assertNotIn("Quota was ten", sent[1])
+            with patch.object(C, "model_digest", return_value="verified"), patch.object(C, "embeddings", side_effect=lambda inputs, *args: (sent.extend(inputs) or [[1.0, 0.0] for _ in inputs])):
+                C.build(vault, "http://127.0.0.1:11434", "fixture")
+            self.assertIn("Current quota is twenty", " ".join(sent))
+            self.assertNotIn("Quota was ten", " ".join(sent))
 
     def test_discovery_resolution_error_preserves_cache_and_freshness_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -218,7 +217,9 @@ class ProjectionTests(unittest.TestCase):
             data = json.loads(index.read_text())
             data.pop("projectionScheme")
             index.write_text(json.dumps(data))
-            self.assertEqual(CLI.search(vault, "statement", 10)["freshness"], "stale-projection")
+            response = CLI.search(vault, "statement", 10)
+            self.assertEqual(response["fallback"], "navigation")
+            self.assertIn("rebuild with build", response["reason"])
             with patch.object(C, "model_digest", return_value="verified"), patch.object(C, "embeddings", side_effect=lambda inputs, *a: [[1., 0.] for _ in inputs]):
                 # A single text unit is sufficient for this fixture.
                 C.build(vault, "http://127.0.0.1:1", "fixture")
@@ -230,6 +231,19 @@ class ProjectionTests(unittest.TestCase):
             cm = load_source("projection_identity", str(ROOT / "scripts/semantic-chunks.py"))
             with patch.object(r, "load_source", return_value=cm), patch.object(cm, "model_digest", return_value="verified"):
                 self.assertEqual(r._valid_semantic_pages(vault, "fixture", "http://127.0.0.1:1", 1)[1], {})
+            # A pre-pool cache must not trigger service calls or serve old evidence.
+            cache.pop("inputVectors")
+            path.write_text(json.dumps(cache))
+            status = {}
+            with patch.object(r, "load_source", return_value=C), patch.object(C, "model_digest", side_effect=AssertionError("obsolete cache reached service")):
+                self.assertEqual(r._valid_semantic_pages(vault, "fixture", "http://127.0.0.1:1", 1, status=status)[1], {})
+            self.assertEqual(status["reason"], "cache-incompatible")
+            B.build(vault)
+            with patch.object(r, "load_source", return_value=C), patch.object(C, "model_digest", side_effect=AssertionError("obsolete cache reached service")):
+                result = CLI.search(vault, "statement", 10, True, ollama_model="fixture")
+            self.assertEqual(result["fallback"], "bm25")
+            self.assertEqual(result["fallbackReason"], "cache-incompatible")
+            self.assertEqual(result["results"][0]["path"], "wiki/note.md")
 
 
 if __name__ == "__main__":

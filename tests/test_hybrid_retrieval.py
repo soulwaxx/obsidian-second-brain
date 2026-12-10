@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import subprocess
@@ -15,7 +16,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from module_loading import load_source
-RETRIEVE = ROOT / "scripts/retrieve.py"
+RETRIEVE = ROOT / "scripts/retrieval.py"
 CLI = ROOT / "scripts/obsidian-second-brain.py"
 INDEXER = ROOT / "scripts/bm25-index.py"
 CHUNKS = load_source("hybrid_fixture_chunks", str(ROOT / "scripts/semantic-chunks.py"))
@@ -81,7 +82,7 @@ class QueryEmbedding(BaseHTTPRequestHandler):
             self.send_response(503)
             self.end_headers()
             return
-        vectors = [[0.0, 1.0] if "paraphrase" in value.casefold() else [1.0, 0.0]
+        vectors = [[0.0, 1.0] if "paraphrase" in value.casefold() or "semantic target" in value.casefold() or "uncomplicated cure" in value.casefold() else [1.0, 0.0]
                    for value in payload["input"]]
         body = json.dumps({"embeddings": vectors}).encode()
         self.send_response(200)
@@ -103,7 +104,6 @@ class HybridRetrievalTests(unittest.TestCase):
         self.target_text = "# Semantic Target\nuncomplicated cure explanation\n"
         target.write_text(self.target_text, encoding="utf-8")
         self.build_index()
-        self.write_cache()
         QueryEmbedding.calls = 0
         QueryEmbedding.tags_calls = []
         QueryEmbedding.post_paths = []
@@ -117,6 +117,12 @@ class HybridRetrievalTests(unittest.TestCase):
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.url = f"http://127.0.0.1:{self.server.server_port}"
+        self.write_cache()
+        QueryEmbedding.calls = 0
+        QueryEmbedding.tags_calls = []
+        QueryEmbedding.post_paths = []
+        QueryEmbedding.requested_models = []
+        QueryEmbedding.requested_inputs = []
 
     def tearDown(self):
         self.server.shutdown()
@@ -129,66 +135,59 @@ class HybridRetrievalTests(unittest.TestCase):
                        check=True, capture_output=True)
 
     def write_cache(self):
-        page = self.vault / "wiki/semantic-target.md"
-        text = page.read_text(encoding="utf-8")
-        chunk = {"text": "Title: Semantic Target\\n" + text, "start": 0, "end": len(text),
-                 "sourceHash": hashlib.sha256(text.encode()).hexdigest(), "vector": [0.0, 1.0],
-                 "strategy": CHUNKS.ALGORITHM}
-        lexical_path = self.vault / "wiki/lexical.md"
-        lexical_text = lexical_path.read_text(encoding="utf-8")
-        lexical_chunk = {"text": "Title: Lexical\\n" + lexical_text, "start": 0, "end": len(lexical_text),
-                         "sourceHash": hashlib.sha256(lexical_text.encode()).hexdigest(), "vector": [1.0, 0.0],
-                         "strategy": CHUNKS.ALGORITHM}
-        settings = {"algorithm": CHUNKS.ALGORITHM, "maxChars": 1800, "targetChars": 1000}
-        cache = {"version": 1, "pages": {
-            "wiki/semantic-target.md": {"contentHash": hashlib.sha256(text.encode()).hexdigest(), "model": "fixture",
-                "modelDigest": "digest", "settings": settings, "chunks": [chunk], "inputScheme": CHUNKS.INPUT_SCHEME},
-            "wiki/lexical.md": {"contentHash": hashlib.sha256(lexical_text.encode()).hexdigest(), "model": "fixture",
-                "modelDigest": "digest", "settings": settings, "chunks": [lexical_chunk], "inputScheme": CHUNKS.INPUT_SCHEME}}}
-        path = self.vault / ".vault-meta/retrieval/chunks.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(cache), encoding="utf-8")
+        result = CHUNKS.build(self.vault, self.url, "fixture")
+        self.assertEqual(result["indexed"], 2)
 
     def retrieve(self, *options):
-        return subprocess.run([sys.executable, str(RETRIEVE), "paraphrase solution",
-                               "--vault", str(self.vault), *options], text=True, capture_output=True)
+        result = subprocess.run([sys.executable, str(CLI), "search", "paraphrase solution",
+                                 "--vault", str(self.vault), "--json", *options], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
 
     def test_explicit_hybrid_finds_semantic_page_outside_lexical_candidates_and_groups_pages(self):
         lexical = self.retrieve("--limit", "1")
         self.assertEqual(QueryEmbedding.calls, 0, "default lexical search is service-free")
-        self.assertIn("wiki/lexical.md", lexical.stdout)
+        self.assertEqual(lexical["results"][0]["path"], "wiki/lexical.md")
         hybrid = self.retrieve("--hybrid", "--limit", "10", "--ollama-url", self.url, "--ollama-model", "fixture")
-        self.assertEqual(hybrid.returncode, 0, hybrid.stderr)
-        semantic_line = next(line for line in hybrid.stdout.splitlines() if "wiki/semantic-target.md" in line)
-        self.assertIn("\tsemantic\t", semantic_line)
-        self.assertIn("lines=1-2 chars=0-", semantic_line)
+        target = next(item for item in hybrid["results"] if item["path"] == "wiki/semantic-target.md")
+        self.assertEqual(target["match"], "semantic")
+        self.assertEqual((target["lineStart"], target["lineEnd"], target["charStart"]), (1, 2, 0))
         self.assertEqual(QueryEmbedding.calls, 1)
         repeated = self.retrieve("--hybrid", "--limit", "10", "--ollama-url", self.url, "--ollama-model", "fixture")
-        self.assertEqual(repeated.stdout, hybrid.stdout, "fused ranking and ties are deterministic")
+        self.assertEqual(repeated["results"], hybrid["results"], "fused ranking and ties are deterministic")
+
+    def test_incomplete_page_record_does_not_discard_valid_hybrid_evidence(self):
+        cache_path = self.vault / CHUNKS.DEFAULT_CACHE
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        del cache["pages"]["wiki/lexical.md"]["inputHashes"]
+        CHUNKS.publish_cache(self.vault, cache)
+        result = self.retrieve("--hybrid", "--ollama-url", self.url, "--ollama-model", "fixture")
+        self.assertEqual(result["fallback"], "hybrid")
+        self.assertEqual(result["semanticCoverage"]["indexed"], 1)
+        matches = {item["path"]: item["match"] for item in result["results"]}
+        self.assertEqual(matches["wiki/semantic-target.md"], "semantic")
+        self.assertEqual(matches["wiki/lexical.md"], "bm25")
 
     def test_stale_chunk_is_excluded_but_rebuilt_page_level_bm25_is_current(self):
         target = self.vault / "wiki/semantic-target.md"
         target.write_text("# Updated\nparaphrase solution now lexical\n", encoding="utf-8")
         self.build_index()
         result = self.retrieve("--hybrid", "--ollama-url", self.url, "--ollama-model", "fixture")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        target_line = next(line for line in result.stdout.splitlines() if "semantic-target.md" in line)
-        self.assertNotIn("\tsemantic\t", target_line, "stale vector cannot be evidence")
-        self.assertIn("wiki/semantic-target.md", result.stdout, "fresh page-level BM25 includes changed content")
+        target_result = next(item for item in result["results"] if item["path"] == "wiki/semantic-target.md")
+        self.assertEqual(target_result["match"], "bm25", "stale vector cannot be evidence")
 
     def test_installed_model_digest_change_invalidates_cached_vectors_via_localhost(self):
         QueryEmbedding.model_digest = "new-digest"
         result = self.retrieve("--hybrid", "--ollama-url", self.url.replace("127.0.0.1", "localhost"),
                                "--ollama-model", "fixture")
-        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(QueryEmbedding.tags_calls)
         self.assertTrue(all(path == "/api/tags" for path in QueryEmbedding.tags_calls))
-        self.assertNotIn("wiki/semantic-target.md", result.stdout,
+        self.assertNotIn("wiki/semantic-target.md", [item["path"] for item in result["results"]],
                          "vectors from a previous installed model digest are not candidates")
         QueryEmbedding.model_digest = "digest"
         valid = self.retrieve("--hybrid", "--ollama-url", self.url.replace("127.0.0.1", "localhost"),
                               "--ollama-model", "fixture")
-        self.assertIn("wiki/semantic-target.md", valid.stdout)
+        self.assertIn("wiki/semantic-target.md", [item["path"] for item in valid["results"]])
         self.assertTrue(QueryEmbedding.post_paths)
         self.assertTrue(all(path == "/api/embed" for path in QueryEmbedding.post_paths))
         self.assertTrue(all(path == "/api/tags" for path in QueryEmbedding.tags_calls))
@@ -205,9 +204,8 @@ class HybridRetrievalTests(unittest.TestCase):
         QueryEmbedding.calls = 0
         QueryEmbedding.post_paths = []
         result = self.retrieve("--hybrid", "--ollama-url", self.url, "--ollama-model", "fixture")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("wiki/lexical.md", result.stdout, "page BM25 remains usable during metadata outage")
-        self.assertNotIn("wiki/semantic-target.md", result.stdout)
+        self.assertIn("wiki/lexical.md", [item["path"] for item in result["results"]], "page BM25 remains usable during metadata outage")
+        self.assertNotIn("wiki/semantic-target.md", [item["path"] for item in result["results"]])
         self.assertEqual(QueryEmbedding.calls, 0,
                          "unverifiable cache identity is rejected before semantic query ranking")
         self.assertEqual(cache_path.read_bytes(), cached_before,
@@ -215,9 +213,8 @@ class HybridRetrievalTests(unittest.TestCase):
 
         QueryEmbedding.tags_failing = False
         restored = self.retrieve("--hybrid", "--ollama-url", self.url, "--ollama-model", "fixture")
-        self.assertEqual(restored.returncode, 0, restored.stderr)
-        self.assertIn("wiki/lexical.md", restored.stdout)
-        self.assertNotIn("wiki/semantic-target.md", restored.stdout,
+        self.assertIn("wiki/lexical.md", [item["path"] for item in restored["results"]])
+        self.assertNotIn("wiki/semantic-target.md", [item["path"] for item in restored["results"]],
                          "restored v2 metadata invalidates the still-cached v1 vectors")
         self.assertEqual(QueryEmbedding.calls, 0)
         self.assertEqual(cache_path.read_bytes(), cached_before)
@@ -253,6 +250,65 @@ class HybridRetrievalTests(unittest.TestCase):
                     chunks_module._request(origin, "/api/tags", timeout=1)
             build_opener.assert_not_called()
 
+    def test_hybrid_bypasses_proxies_rejects_remote_and_does_not_follow_redirects(self):
+        env = {**os.environ, "HTTP_PROXY": "http://127.0.0.1:1", "http_proxy": "http://127.0.0.1:1",
+               "NO_PROXY": "", "no_proxy": ""}
+        command = [sys.executable, str(CLI), "search", "paraphrase solution", "--vault", str(self.vault),
+                   "--json", "--hybrid", "--ollama-model", "fixture"]
+        result = subprocess.run(command + ["--ollama-url", self.url], env=env, text=True, capture_output=True, check=True)
+        self.assertEqual(json.loads(result.stdout)["fallback"], "hybrid")
+        self.assertEqual(QueryEmbedding.calls, 1)
+        remote = subprocess.run(command + ["--ollama-url", "http://example.com"], env=env, text=True, capture_output=True, check=True)
+        response = json.loads(remote.stdout)
+        self.assertEqual(response["fallback"], "bm25")
+        self.assertIn("wiki/lexical.md", [item["path"] for item in response["results"]])
+        self.assertEqual(QueryEmbedding.calls, 1)
+
+        class RedirectTarget(BaseHTTPRequestHandler):
+            calls = 0
+            def do_POST(self):
+                type(self).calls += 1
+                self.send_response(200)
+                self.end_headers()
+            def log_message(self, *_):
+                pass
+
+        target = HTTPServer(("127.0.0.1", 0), RedirectTarget)
+        target_thread = threading.Thread(target=target.serve_forever, daemon=True)
+        target_thread.start()
+        class RedirectEmbed(BaseHTTPRequestHandler):
+            posts = 0
+            def do_GET(self):
+                body = json.dumps({"models": [{"name": "fixture", "digest": "digest"}]}).encode()
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+            def do_POST(self):
+                type(self).posts += 1
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{target.server_port}/api/embed")
+                self.end_headers()
+            def log_message(self, *_):
+                pass
+        redirect = HTTPServer(("127.0.0.1", 0), RedirectEmbed)
+        redirect_thread = threading.Thread(target=redirect.serve_forever, daemon=True)
+        redirect_thread.start()
+        try:
+            redirected = subprocess.run(command + ["--ollama-url", f"http://127.0.0.1:{redirect.server_port}"],
+                                        env=env, text=True, capture_output=True, check=True)
+            response = json.loads(redirected.stdout)
+            self.assertEqual(response["fallback"], "bm25")
+            self.assertIn("wiki/lexical.md", [item["path"] for item in response["results"]])
+            self.assertEqual(RedirectEmbed.posts, 1)
+            self.assertEqual(RedirectTarget.calls, 0)
+        finally:
+            redirect.shutdown()
+            redirect_thread.join()
+            redirect.server_close()
+            target.shutdown()
+            target_thread.join()
+            target.server_close()
+
     def test_metadata_get_uses_query_timeout_and_falls_back_to_bm25(self):
         DelayedTagsHandler.started = threading.Event()
         DelayedTagsHandler.release = threading.Event()
@@ -263,7 +319,7 @@ class HybridRetrievalTests(unittest.TestCase):
         url = f"http://127.0.0.1:{server.server_port}"
         process = None
         try:
-            process = subprocess.Popen([sys.executable, str(RETRIEVE), "paraphrase solution",
+            process = subprocess.Popen([sys.executable, str(CLI), "search", "paraphrase solution", "--json",
                                         "--vault", str(self.vault), "--hybrid", "--ollama-url", url,
                                         "--ollama-model", "fixture", "--timeout", "0.05"],
                                        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -275,8 +331,11 @@ class HybridRetrievalTests(unittest.TestCase):
                 process.communicate()
                 self.fail("metadata GET ignored the supplied short timeout (default timeout would be much longer)")
             self.assertEqual(process.returncode, 0, stderr)
-            self.assertIn("wiki/lexical.md", stdout, "metadata timeout keeps page-level BM25 results")
-            self.assertNotIn("wiki/semantic-target.md", stdout)
+            response = json.loads(stdout)
+            self.assertEqual(response["fallback"], "bm25")
+            self.assertEqual(response["fallbackReason"], "timeout")
+            self.assertIn("wiki/lexical.md", [item["path"] for item in response["results"]])
+            self.assertNotIn("wiki/semantic-target.md", [item["path"] for item in response["results"]])
             self.assertEqual(DelayedTagsHandler.embed_calls, 0,
                              "unknown model identity must not proceed to query-vector ranking")
         finally:
@@ -294,20 +353,23 @@ class HybridRetrievalTests(unittest.TestCase):
         self.build_index()
         QueryEmbedding.failing = True
         result = self.retrieve("--hybrid", "--ollama-url", self.url, "--ollama-model", "fixture")
-        self.assertEqual(result.returncode, 0)
-        self.assertIn("Semantic search unavailable", result.stderr)
-        self.assertIn("wiki/semantic-target.md", result.stdout)
+        self.assertEqual(result["fallback"], "bm25")
+        self.assertIn("semanticError", result)
+        self.assertIn("wiki/semantic-target.md", [item["path"] for item in result["results"]])
 
     def test_date_search_remains_lexical_and_never_contacts_service(self):
         (self.vault / "wiki/meeting-2026-05-12.md").write_text(
             "# Meeting 2026-05-12\nparaphrase solution", encoding="utf-8")
         self.build_index()
-        result = subprocess.run([sys.executable, str(RETRIEVE), "meeting 2026-05-12", "--vault", str(self.vault),
+        result = subprocess.run([sys.executable, str(CLI), "search", "meeting 2026-05-12", "--json", "--vault", str(self.vault),
                                  "--hybrid", "--ollama-url", self.url, "--ollama-model", "fixture"],
-                                text=True, capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(result.stdout.startswith("1. wiki/meeting-2026-05-12.md"), result.stdout)
+                                text=True, capture_output=True, check=True)
+        response = json.loads(result.stdout)
+        self.assertEqual(response["results"][0]["path"], "wiki/meeting-2026-05-12.md")
+        self.assertEqual(response["results"][0]["match"], "exact-date")
+        self.assertEqual(response["fallbackReason"], "date-query")
         self.assertEqual(QueryEmbedding.calls, 0)
+        self.assertEqual(QueryEmbedding.tags_calls, [])
 
     def test_embedding_defaults_use_embeddinggemma_for_all_build_and_search_entrypoints(self):
         model = "embeddinggemma-2:270m"
@@ -327,7 +389,6 @@ class HybridRetrievalTests(unittest.TestCase):
         cache_path = self.vault / ".vault-meta/retrieval/chunks.json"
         before = cache_path.read_bytes()
         for command in (
-            [sys.executable, str(RETRIEVE), "paraphrase solution"],
             [sys.executable, str(CLI), "search", "paraphrase solution", "--config", config, "--json"],
             ["node", str(ROOT / "scripts/obsidian-second-brain.mjs"), "search", "paraphrase solution",
              "--config", config, "--json"],
@@ -335,10 +396,7 @@ class HybridRetrievalTests(unittest.TestCase):
             result = subprocess.run(command + ["--vault", str(self.vault), "--hybrid", "--ollama-url", self.url],
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            if "--json" in command:
-                self.assertEqual(json.loads(result.stdout)["fallback"], "hybrid")
-            else:
-                self.assertIn("\tsemantic\t", result.stdout)
+            self.assertEqual(json.loads(result.stdout)["fallback"], "hybrid")
         with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
             module = load_source("default_model_cli", str(CLI))
             response = module.search(self.vault.resolve(), "paraphrase solution", 10,
@@ -348,43 +406,31 @@ class HybridRetrievalTests(unittest.TestCase):
         self.assertEqual(cache_path.read_bytes(), before, "queries do not rebuild or migrate caches")
         self.assertTrue(all(path == "/api/embed" for path in QueryEmbedding.post_paths), "no model pull")
 
-    def test_legacy_rerank_uses_default_prefixes_but_preserves_explicit_model_inputs(self):
-        default = self.retrieve("--rerank", "--ollama-url", self.url)
-        explicit = self.retrieve("--rerank", "--ollama-url", self.url, "--ollama-model", "embeddinggemma-2:270m")
-        for result in (default, explicit):
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("cosine=", result.stdout)
-        self.assertEqual(QueryEmbedding.requested_models, ["embeddinggemma-2:270m"] * 2)
-        prefixed, raw = QueryEmbedding.requested_inputs
-        self.assertEqual(len(raw), 2)
-        self.assertEqual(raw[0], "paraphrase solution")
-        self.assertEqual(prefixed, ["task: search result | query: " + raw[0], "title: none | text: " + raw[1]])
-
-    def test_legacy_retrieve_preserves_raw_explicit_model_and_accepts_profile_override(self):
+    def test_hybrid_accepts_profile_override(self):
         model = "embeddinggemma-2:270m"
         QueryEmbedding.model_name = model
         args = ("--hybrid", "--ollama-url", self.url, "--ollama-model", model)
         CHUNKS.build(self.vault, self.url, model)
-        raw = self.retrieve(*args)
-        self.assertEqual(raw.returncode, 0, raw.stderr)
-        self.assertIn("\tsemantic\t", raw.stdout)
+        raw = self.retrieve(*args, "--prompt-profile", "none")
+        self.assertEqual(raw["fallback"], "hybrid")
+        self.assertEqual(QueryEmbedding.requested_inputs[-1], ["paraphrase solution"])
 
         config = str(self.vault / "absent-fixture-config.json")
         subprocess.run([sys.executable, str(INDEXER), "build", "--vault", str(self.vault),
                         "--semantic-chunks", "--ollama-url", self.url, "--config", config],
                        check=True, capture_output=True)
         auto = self.retrieve(*args, "--prompt-profile", "auto")
-        self.assertEqual(auto.returncode, 0, auto.stderr)
-        self.assertIn("\tsemantic\t", auto.stdout)
+        self.assertEqual(auto["fallback"], "hybrid")
+        self.assertEqual(QueryEmbedding.requested_inputs[-1], ["task: search result | query: paraphrase solution"])
 
     def test_default_model_preserves_old_model_cache_and_explicit_nomic_override(self):
         old_model = "nomic-embed-text"
         QueryEmbedding.model_name = old_model + ":latest"
         cache_path = self.vault / ".vault-meta/retrieval/chunks.json"
-        cache = json.loads(cache_path.read_text())
-        for entry in cache["pages"].values():
-            entry["model"] = old_model
-        cache_path.write_text(json.dumps(cache))
+        CHUNKS.build(self.vault, self.url, old_model)
+        QueryEmbedding.calls = 0
+        QueryEmbedding.post_paths = []
+        QueryEmbedding.requested_models = []
         before = cache_path.read_bytes()
         config = str(self.vault / "absent-fixture-config.json")
         command = ["node", str(ROOT / "scripts/obsidian-second-brain.mjs"), "search", "paraphrase solution",
@@ -485,7 +531,7 @@ class HybridRetrievalTests(unittest.TestCase):
         cache["pages"]["wiki/../outside.md"] = cache["pages"].pop("wiki/semantic-target.md")
         cache_path.write_text(json.dumps(cache))
         result = self.retrieve("--hybrid", "--ollama-url", self.url, "--ollama-model", "fixture")
-        self.assertNotIn("outside.md", result.stdout)
+        self.assertNotIn("wiki/../outside.md", [item["path"] for item in result["results"]])
 
 
 if __name__ == "__main__":

@@ -51,10 +51,9 @@ remove it from Git.
 ## Configure Obsidian Git
 
 Install and enable Obsidian Git in Settings > Community Plugins. Then use the
-reviewed `--configure` setup step to select the vault and merge the supported
-profile. It preserves unrelated settings, existing schedules, and an existing
-choice to disable pushing. The proposed change to disable commit squashing is
-shown explicitly; review it before applying.
+reviewed `--configure` setup step to select the vault, add ignore rules and
+seed a profile if absent. Existing profiles, including schedules, squashing,
+and push policy, are left unchanged.
 
 The default profile uses a five-minute debounce after file edits stop, combined
 commit-and-sync, and pull every eight minutes/on startup. A zero *separate*
@@ -62,9 +61,8 @@ push interval does not disable pushing in combined mode. Continuous edits can
 postpone a debounced backup. Obsidian Git may pull while an agent is working;
 keep one wiki writer and review conflicts instead of discarding changes.
 
-The agent integration's `autoCommit` field is deprecated. `--configure` sets it
-to `false`; even a legacy `true` value never authorizes agent Git operations.
-Configuration repair remains explicit and narrow as described in `SKILL.md`.
+The agent integration never performs Git writes. Configuration repair remains
+explicit and narrow as described in `SKILL.md`.
 
 ## Remote and Privacy
 

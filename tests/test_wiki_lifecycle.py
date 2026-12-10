@@ -19,7 +19,7 @@ ROOT = Path(os.environ.get("OSB_TEST_PACKAGE_ROOT", SOURCE_ROOT)).resolve(strict
 HELPER = ROOT / "scripts/wiki_lifecycle.py"
 MIDDLEWARE = ROOT / "skills/wiki/scripts/okf_mw"
 BM25 = ROOT / "scripts/bm25-index.py"
-RETRIEVE = ROOT / "scripts/retrieve.py"
+RETRIEVE = ROOT / "scripts/obsidian-second-brain.py"
 sys.path.insert(0, str(ROOT / "scripts"))
 import wiki_lifecycle
 
@@ -346,7 +346,7 @@ with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-test-") as tmp:
     assert subprocess.check_output(["git", "-C", str(vault), "rev-parse", "HEAD"], text=True).strip() != head
 
     # Package-owned retrieval works without any vault-local scripts directory.
-    result = run(RETRIEVE, "UniqueSearchTerm Quasar Updated", "--vault", vault)
+    result = run(RETRIEVE, "search", "UniqueSearchTerm Quasar Updated", "--vault", vault)
     assert "brand-new.md" in result.stdout
     assert not (vault / "scripts").exists()
 
@@ -414,11 +414,15 @@ with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-legacy-deletion-retry-")
     assert legacy_entry["log_date"] == "2026-10-06" and "log_format_version" not in legacy_entry
 
     retry_args = type("FinalizeArgs", (), {"vault": str(vault), "middleware": str(MIDDLEWARE), "retrieval_script": None, "owner": None, "recover_owner": None})()
-    wiki_lifecycle.finalize(retry_args)
-    assert log.read_bytes() == old_bytes, "retry must preserve the already-published legacy Update entry"
-    assert "**Deletion**" not in log.read_text()
-    assert log.read_text().count("(/base.md)") == 1
-    assert not json.loads((vault / ".vault-meta/lifecycle/state.json").read_text())["pending"]
+    state_before_retry = (vault / ".vault-meta/lifecycle/state.json").read_bytes()
+    try:
+        wiki_lifecycle.finalize(retry_args)
+    except wiki_lifecycle.LifecycleError as exc:
+        assert "obsolete pending log retry" in str(exc)
+    else:
+        raise AssertionError("markerless retry must be refused")
+    assert log.read_bytes() == old_bytes
+    assert (vault / ".vault-meta/lifecycle/state.json").read_bytes() == state_before_retry
 
 with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-update-fails-before-log-delete-retry-") as tmp:
     root = Path(tmp)
@@ -561,7 +565,7 @@ with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-no-git-") as tmp:
     finalize(vault, retrieve=True)
     assert "[No Git Wiki](./local-only.md)" in (vault / "wiki/index.md").read_text()
     assert not (vault / ".git").exists()
-    assert "local-only.md" in run(RETRIEVE, "No Git Wiki", "--vault", vault).stdout
+    assert "local-only.md" in run(RETRIEVE, "search", "No Git Wiki", "--vault", vault).stdout
 
 with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-owned-capture-") as tmp:
     root = Path(tmp)
@@ -825,12 +829,6 @@ with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-upgrade-retry-") as tmp:
         else:
             raise AssertionError("injected second-sync failure did not fail finalization")
     log = vault / "wiki/log.md"
-    published = log.read_text()
-    for verb, rel in (("Creation", "nested folder/naïve #?%[x].md"), ("Update", "base.md")):
-        current = "./" + quote(rel, safe="/")
-        assert f"({current})." in published, published
-        published = published.replace(f"({current}).", f"(/{quote(rel)}).")
-    log.write_text(published)
     log_before_retry = log.read_bytes()
     class UpgradeRetryDay:
         @staticmethod
@@ -839,11 +837,9 @@ with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-upgrade-retry-") as tmp:
 
     with patch.object(wiki_lifecycle, "datetime", UpgradeRetryDay):
         wiki_lifecycle.finalize(args)
-    assert log.read_bytes() == log_before_retry, "upgrade retry must preserve legacy bullets byte-for-byte"
+    assert log.read_bytes() == log_before_retry, "current retry must preserve published bullets byte-for-byte"
     state = json.loads((vault / ".vault-meta/lifecycle/state.json").read_text())
     assert not state["pending"], "successful upgrade retry must clear pending state"
-    assert log.read_text().count(baseline_log_bullet("Creation", "nested folder/naïve #?%[x].md")) == 1
-    assert log.read_text().count(baseline_log_bullet("Update", "base.md")) == 1
 
 with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-log-relative-links-") as tmp:
     vault_root = Path(tmp)
@@ -874,6 +870,18 @@ with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-log-relative-links-") as
     assert "* Historical entry, unchanged.\n" in content
     wiki_lifecycle.safe_log_update(log, entries, "2026-10-04")
     assert log.read_bytes() == first, "relative-link retry must be byte-for-byte idempotent"
+
+with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-legacy-log-not-deduped-") as tmp:
+    log = (Path(tmp) / "log.md").resolve()
+    old = baseline_log_bullet("Creation", "base.md")
+    log.write_text("# Directory Update Log\n\n## 2026-10-04\n" + old + "\n")
+    wiki_lifecycle.safe_log_update(log, [("Creation", "base.md")], "2026-10-04")
+    content = log.read_text()
+    assert old in content
+    assert "[base\\.md](./base.md)" in content
+    before = log.read_bytes()
+    wiki_lifecycle.safe_log_update(log, [("Creation", "base.md")], "2026-10-04")
+    assert log.read_bytes() == before
 
 with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-log-identity-controls-") as tmp:
     log = (Path(tmp) / "log.md").resolve()
@@ -1023,5 +1031,20 @@ with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-busy-merge-") as tmp:
     merged = wiki_lifecycle.merge_out_of_band(vault, MIDDLEWARE, owner, lambda capture_owner: capture_owner == owner, busy_report)
     assert merged == {} and busy_report.get("busy") is True, (merged, busy_report)
     assert (vault / ".vault-meta/lifecycle" / wiki_lifecycle.snapshot_name(owner)).exists(), "busy merge keeps the snapshot"
+
+# Obsolete pre-ownership pending records fail closed without modifying state.
+with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-obsolete-capture-") as tmp:
+    vault, _ = setup(Path(tmp))
+    vault = vault.resolve()
+    _, state_path, _ = wiki_lifecycle.layout(vault, True)
+    state_path.write_text(json.dumps({"version": 1, "vault": str(vault), "pending": {str(vault / "wiki/base.md"): {"changed": True}}}))
+    before = state_path.read_bytes()
+    try:
+        wiki_lifecycle.load_state(state_path, vault)
+    except wiki_lifecycle.LifecycleError as exc:
+        assert "obsolete or malformed pending capture" in str(exc)
+    else:
+        raise AssertionError("pre-ownership state must be refused")
+    assert state_path.read_bytes() == before
 
 print("wiki lifecycle durable-state regressions PASS")

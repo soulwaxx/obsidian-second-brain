@@ -153,7 +153,7 @@ def _local_reference(resource: str, vault: Path) -> str:
         os.close(parent_fd)
 
 
-def _references(metadata: dict[str, Any], vault: Path, records: dict[str, dict]) -> list[dict[str, Any]]:
+def _references(metadata: dict[str, Any], vault: Path, records: dict[str, dict], bundle_version: str | None) -> list[dict[str, Any]]:
     entries = metadata.get("sources", [])
     if entries is None:
         entries = []
@@ -169,7 +169,7 @@ def _references(metadata: dict[str, Any], vault: Path, records: dict[str, dict])
     source_records = {identity: record for identity, record in records.items() if record["kind"] == "source"}
     for entry in entries:
         if isinstance(entry, str):
-            result.append({"id": None, "resource": entry, "state": "legacy-source-unchecked"})
+            result.append({"id": None, "resource": entry, "state": "invalid-legacy-provenance" if bundle_version == "0.3" else "legacy-source-unchecked"})
             continue
         if not isinstance(entry, dict):
             result.append({"id": None, "resource": None, "state": "invalid-source-reference",
@@ -330,6 +330,7 @@ def build_report(vault: Path, as_of: str | date | None = None) -> dict[str, Any]
     wiki = vault / "wiki"
     if not wiki.is_dir() or wiki.is_symlink():
         raise ReportError("wiki directory is missing or symlinked")
+    bundle_version = _VALIDATOR._bundle_version(wiki / "index.md", wiki)
     records, ledger = _load_ledger(vault)
     candidates = sorted(path for path in wiki.rglob("*") if path.is_file() and path.name.casefold().endswith(".md")
                         and _INDEX.eligible(path, vault))
@@ -358,7 +359,7 @@ def build_report(vault: Path, as_of: str | date | None = None) -> dict[str, Any]
             freshness_issues.append("invalid-stale-after")
         else:
             freshness_status = "stale" if expiry < report_date else "current-through-as-of"
-        references = _references(metadata, vault, records)
+        references = _references(metadata, vault, records, bundle_version)
         citations = _citations(text, metadata)
         claims = _claims(metadata, records)
         issues = list(freshness_issues)
