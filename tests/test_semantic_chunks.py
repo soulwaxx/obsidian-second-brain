@@ -434,6 +434,7 @@ class SemanticChunkTests(unittest.TestCase):
                     self.assertIn("Indexed 1 Markdown pages", result.stdout)
                     self.assertIn("Semantic chunks unavailable", result.stderr)
                     self.assertNotIn("Traceback", result.stderr)
+                    self.assertEqual(json.loads(cache_path.read_text(encoding="utf-8")), malformed)
                     self.assertTrue((vault / ".vault-meta/retrieval/bm25.json").is_file())
 
     def test_context_ignores_backtick_and_tilde_fenced_heading_comments(self):

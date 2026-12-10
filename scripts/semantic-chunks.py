@@ -746,21 +746,27 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
     served_identity = _INDEX.output_identity(served)
     work, migrating, initial_identity = served, False, served_identity
     held = read_identity(served)
+    empty = {"version": CACHE_VERSION, "pages": {}}
+    old = None
+    if held is None:
+        # Without a recognizable header, validate the envelope before touching
+        # the file. Do not recover legacy identity from pages or vector pools.
+        old = _load_cache(served)
+        held = cache_identity(old)
+        if held is None:
+            old = empty
     if (served == _INDEX.safe_output(vault, DEFAULT_CACHE) and held
             and (held["model"], held["scheme"]) != (model, scheme)):
         work, migrating = _INDEX.safe_output(vault, NEXT_CACHE), True
         initial_identity = _INDEX.output_identity(work)
-    # Obsolete caches without a bounded identity header are rebuilt, not loaded.
-    # A model/profile migration never parses the served cache.
-    work_identity = read_identity(work) if migrating else held
-    old = {"version": CACHE_VERSION, "pages": {}}
-    if work_identity is not None:
         try:
             old = _load_cache(work)
+            if cache_identity(old) is None:
+                old = empty
         except (OSError, ValueError):
-            if not migrating:
-                raise
-            # An unreadable migration work file can be replaced on the next publish.
+            old = empty  # unreadable migration work can be replaced on the next publish
+    if old is None:
+        old = _load_cache(served)
     settings = _settings(max_chars, target_chars)
     try:
         digest = model_digest(endpoint, model, timeout)

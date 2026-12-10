@@ -132,8 +132,9 @@ It proposes defaults only when the Obsidian Git profile is missing; existing
 profiles, including schedules and push policy, are left unchanged. Private
 settings and preimages are bound to the plan hash but not printed.
 
-**Upgrading from 3.x:** remove `features.autoCommit` and `features.toc` from the
-selected integration config after reviewing the edit and before upgrading.
+**Upgrading from 3.x:** [finish pending work first](docs/setup.md#selected-config-and-repair).
+Then remove `features.autoCommit` and `features.toc` from the selected
+integration config after reviewing the edit and before upgrading.
 They are rejected by name. Preserve all unrelated fields, including any active
 `pi` settings. Obsidian Git remains the sole version-control owner.
 

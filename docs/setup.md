@@ -137,10 +137,14 @@ repair, and obtain approval of those changes before editing only the selected
 config. Preserve unrelated fields and revalidate in the same session. Do not
 repeat an unchanged repair proposal or reset other agent/plugin settings.
 
-When upgrading from 3.x, review and remove `features.autoCommit` and
-`features.toc` from the selected integration config before installing the new
-package. These keys are rejected by name, even if set to `null`. Preserve all
-unrelated settings, including any active `pi` configuration.
+Before upgrading from 3.x, finish or recover any pending lifecycle work and
+reviewed batches with that release. A batch's approval binds the exact config
+bytes, so changing the config can prevent recovery of an unfinished batch.
+Use doctor to confirm there are no unfinished or unreadable journals and no
+pending lifecycle work before editing the config. Then review and remove
+`features.autoCommit` and `features.toc` before installing the new package.
+These keys are rejected by name, even if set to `null`. Preserve all unrelated
+settings, including any active `pi` configuration.
 
 ## 5. Use the wiki from the source workspace
 

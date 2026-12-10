@@ -911,11 +911,9 @@ class MigrationTests(Base):
         Ollama.poison = "beta topic"
         built = chunks.build(self.vault, self.url, "model-b", prompt=None)
         self.assertEqual(built["migration"], "in-progress")
-        self.assertEqual(loaded, [], "no whole cache is needed for a fresh migration")
-        built = chunks.build(self.vault, self.url, "model-b", prompt=None)
-        self.assertEqual(built["migration"], "in-progress")
         self.assertEqual(loaded, ["chunks.next.json"], "only the resumable work cache is read")
-        # A cache without the current header is rebuilt without parsing its page vectors.
+        # Validate a headerless envelope once, but never recover its vectors or
+        # serve it as the old side of a model migration.
         legacy = self.cache()
         del legacy["identity"]
         (self.vault / ".vault-meta/retrieval/chunks.json").write_text(json.dumps(legacy, sort_keys=True), encoding="utf-8")
@@ -923,7 +921,7 @@ class MigrationTests(Base):
         Ollama.poison = None
         built = chunks.build(self.vault, self.url, "model-b", prompt=None)
         self.assertIsNone(built["migration"])
-        self.assertEqual(loaded, [])
+        self.assertEqual(loaded, ["chunks.json"])
         self.assertGreater(built["embeddedInputs"], 0)
         self.assertEqual(self.cache()["identity"]["model"], "model-b")
         # A cache for the configured model is loaded to be reused.
