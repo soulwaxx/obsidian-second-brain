@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 
+from config_contract import SEMANTIC_DEFAULTS
 from module_loading import load_source
 import semantic_profiles as PROFILES
 
@@ -334,10 +335,14 @@ def summarize(rows):
     return summary
 
 
-def evaluate(vault, gold, *, live=False, model="qwen3-embedding:4b", endpoint="http://127.0.0.1:11434",
+def evaluate(vault, gold, *, live=False, model=None, endpoint="http://127.0.0.1:11434",
              timeout=8, ks=(1, 3, 10), cutoff=10, candidate_sizes=(10, 20, 50), repeats=1, condition="unspecified",
              legacy=False, prompt=None):
     vault = Path(vault).resolve()
+    if model is None:
+        model = SEMANTIC_DEFAULTS["model"]
+        if prompt is None:
+            prompt = PROFILES.resolve_profile(SEMANTIC_DEFAULTS["promptProfile"], model)
     prompt = PROFILES.prompt_of(prompt)
     validate_gold(gold, vault)
     manifest = corpus_manifest(vault)
@@ -570,7 +575,7 @@ def main():
     parser.add_argument("--live-semantic", action="store_true")
     parser.add_argument("--legacy-page-head", action="store_true", help="separate expensive legacy rerank probe; requires --live-semantic")
     parser.add_argument("--config", help="config JSON path whose features.semantic supplies the model, URL, timeout and prompt profile defaults")
-    parser.add_argument("--ollama-model", help="default: features.semantic.model (qwen3-embedding:4b)")
+    parser.add_argument("--ollama-model", help=f"default: features.semantic.model ({SEMANTIC_DEFAULTS['model']})")
     parser.add_argument("--ollama-url", help="default: features.semantic.ollamaUrl (http://127.0.0.1:11434)")
     parser.add_argument("--prompt-profile", choices=PROFILES.PROFILE_NAMES, help="default: features.semantic.promptProfile (auto)")
     parser.add_argument("--timeout", type=float, help="default: features.semantic.queryTimeout (8)")

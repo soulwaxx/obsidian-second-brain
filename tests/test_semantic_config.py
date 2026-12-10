@@ -198,7 +198,7 @@ class ConfigTests(Base):
         import config_contract as contract
         settings = contract.semantic_settings({})
         self.assertEqual({key: settings[key] for key in contract.SEMANTIC_DEFAULTS}, {
-            "enabled": False, "model": "qwen3-embedding:4b", "ollamaUrl": "http://127.0.0.1:11434", "promptProfile": "auto",
+            "enabled": False, "model": "embeddinggemma-2:270m", "ollamaUrl": "http://127.0.0.1:11434", "promptProfile": "auto",
             "queryTimeout": 8, "batchSize": 16, "batchTimeout": 60, "refresh": False})
         self.assertEqual((settings["valid"], settings["error"]), (True, None))
         full = contract.semantic_settings({"features": {"semantic": {"enabled": True, "model": "m", "ollamaUrl": "http://localhost:1",
@@ -318,14 +318,63 @@ class ProfileTests(Base):
         self.assertNotEqual(nomic, CHUNKS.input_scheme({"query": "search_query: ", "document": ""}))
         self.standard_pages()
         self.build_index()
-        # The owner's default (qwen3-embedding:4b, auto) is raw text, so its namespace does not change.
+        # A config that pins qwen3-embedding:4b (auto) stays raw text, so its namespace does not change.
         Ollama.models = {"qwen3-embedding:4b": "digest-q"}
-        self.write_config({"enabled": True, "ollamaUrl": self.url})
+        self.write_config({"enabled": True, "model": "qwen3-embedding:4b", "ollamaUrl": self.url})
         self.build_semantic()
         cache = self.cache()
         self.assertEqual(cache["inputScheme"], CHUNKS.INPUT_SCHEME)
         self.assertEqual(cache["inputVectors"]["options"], {})
         self.assertEqual({entry["inputScheme"] for entry in cache["pages"].values()}, {CHUNKS.INPUT_SCHEME})
+
+    def test_default_model_is_embeddinggemma_with_its_profile_and_a_pinned_qwen3_keeps_its_raw_namespace(self):
+        # Row A13 of #86 (#97 fix 14): the default model and its auto profile; a config that sets the previous
+        # default keeps raw text and the unchanged cache namespace.
+        import config_contract as contract
+        import semantic_profiles as profiles
+        defaults = profiles.resolve(contract.semantic_settings({}))
+        self.assertEqual((defaults["model"], defaults["profile"]["name"]), ("embeddinggemma-2:270m", "embeddinggemma"))
+        self.assertEqual(defaults["prompt"], profiles.PROFILES["embeddinggemma"])
+        pinned = profiles.resolve(contract.semantic_settings({"features": {"semantic": {"model": "qwen3-embedding:4b"}}}))
+        self.assertEqual((pinned["model"], pinned["profile"]["name"], pinned["prompt"]), ("qwen3-embedding:4b", "none", {"query": "", "document": ""}))
+        self.assertEqual(CHUNKS.input_scheme(pinned["prompt"]), CHUNKS.INPUT_SCHEME)
+        self.assertNotEqual(CHUNKS.input_scheme(defaults["prompt"]), CHUNKS.INPUT_SCHEME)
+        # The shipped CLI reads the same values: doctor with no model, then a build that embeds with the default.
+        self.standard_pages()
+        self.build_index()
+        self.write_config({"enabled": True, "ollamaUrl": self.url})
+        semantic = json.loads(self.cli("doctor", "--json", "--skip-okf-upgrade").stdout)["semantic"]
+        self.assertEqual((semantic["model"], semantic["resolvedProfile"]), ("embeddinggemma-2:270m", "embeddinggemma"))
+        Ollama.models = {"embeddinggemma-2:270m": "digest-g"}
+        self.build_semantic()
+        self.assertEqual({model for model, _ in Ollama.embeds}, {"embeddinggemma-2:270m"})
+        self.assertEqual({entry["model"] for entry in self.cache()["pages"].values()}, {"embeddinggemma-2:270m"})
+        self.assertEqual(self.cache()["inputScheme"], CHUNKS.input_scheme(profiles.PROFILES["embeddinggemma"]))
+        self.write_config({"enabled": True, "model": "qwen3-embedding:4b", "ollamaUrl": self.url})
+        semantic = json.loads(self.cli("doctor", "--json", "--skip-okf-upgrade").stdout)["semantic"]
+        self.assertEqual((semantic["model"], semantic["resolvedProfile"]), ("qwen3-embedding:4b", "none"))
+
+    def test_an_upgrade_from_an_omitted_qwen3_default_keeps_serving_or_says_how_to_rebuild(self):
+        # A config without model and a cache built by the previous default (qwen3-embedding:4b, raw).
+        self.standard_pages()
+        self.build_index()
+        Ollama.models = {"qwen3-embedding:4b": "digest-q"}
+        self.write_config({"enabled": True, "model": "qwen3-embedding:4b", "ollamaUrl": self.url})
+        self.build_semantic()
+        self.write_config({"enabled": True, "ollamaUrl": self.url})
+        doctor = self.cli("doctor", "--skip-okf-upgrade").stdout
+        self.assertIn("cache built for another model or profile", doctor)
+        self.assertIn("build --semantic-chunks", doctor)
+        served = self.search("alpha")
+        self.assertEqual((served["fallback"], served["semanticServing"]["model"]), ("hybrid", "qwen3-embedding:4b"),
+                         "the old cache keeps serving while its model verifies")
+        Ollama.models = {}
+        lost = self.search("alpha")
+        self.assertEqual((lost["fallback"], lost["fallbackReason"]), ("bm25", "model-unverified"))
+        self.assertIn("build --semantic-chunks", lost["semanticError"])
+        override = self.search("alpha", "--ollama-model", "another-model")
+        self.assertEqual(override["fallback"], "bm25")
+        self.assertNotIn("build --semantic-chunks", override["semanticError"])
 
     def test_document_and_query_prefixes_are_sent_and_never_stored_in_chunk_text(self):
         self.standard_pages()

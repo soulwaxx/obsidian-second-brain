@@ -36,7 +36,7 @@ python3 scripts/evaluate-retrieval.py \
 python3 scripts/evaluate-retrieval.py \
   --vault /absolute/path/to/disposable-vault \
   --gold /absolute/path/to/private-gold.json \
-  --live-semantic --ollama-model qwen3-embedding:4b \
+  --live-semantic --ollama-model embeddinggemma-2:270m \
   --candidate-sizes 10 20 50 --cutoff 10 --repeats 3 \
   --condition warm > /private/path/live-report.json
 ```

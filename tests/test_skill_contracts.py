@@ -410,7 +410,7 @@ with open(os.environ["PYTHON_CALLS"], "a", encoding="utf-8") as out:
         invocations = [json.loads(line) for line in calls.read_text().splitlines()]
         assert len(invocations) == 2, (document, invocations)
         assert invocations[0] == ['PACKAGE_DIR/scripts/obsidian-second-brain.py', 'build', '--vault', 'VAULT_ROOT', '--semantic-chunks', '--ollama-model', 'MODEL'], (document, invocations)
-        assert invocations[1] == ['PACKAGE_DIR/scripts/retrieve.py', 'query terms', '--vault', 'VAULT_ROOT', '--hybrid', '--ollama-model', 'MODEL'], (document, invocations)
+        assert invocations[1] == ['PACKAGE_DIR/scripts/obsidian-second-brain.py', 'search', 'query terms', '--vault', 'VAULT_ROOT', '--hybrid', '--ollama-model', 'MODEL'], (document, invocations)
         assert all('\\\\' not in arg for invocation in invocations for arg in invocation)
 
 # Claude Code removes the Agent tool's `effort` property while

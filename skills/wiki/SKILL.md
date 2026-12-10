@@ -218,8 +218,8 @@ query, not documents or the legacy page-head shortlist. ISO-date queries stay le
 ```sh
 python3 <package-dir>/scripts/obsidian-second-brain.py build --vault <vault-root> \
   --semantic-chunks --ollama-model <installed-model>
-python3 <package-dir>/scripts/retrieve.py "query terms" --vault <vault-root> \
-  --hybrid --ollama-model <installed-model>
+python3 <package-dir>/scripts/obsidian-second-brain.py search "query terms" \
+  --vault <vault-root> --hybrid --ollama-model <installed-model>
 ```
 
 Do not install/download a model or send retrieval content to a remote service.
@@ -251,19 +251,19 @@ is separate from the deterministic boundary benchmark and normal CI.
 BM25 indexes Markdown directly; `contextual-prefix.py` is a hook-compatible
 no-op, not contextual or model-augmented indexing. Embedding reranking is
 optional and requires Ollama running locally plus an already-installed model.
-Install it explicitly with `ollama pull qwen3-embedding:4b`, then opt in per query:
+Install it explicitly with `ollama pull embeddinggemma-2:270m`, then opt in per query:
 
 ```sh
 python3 <package-dir>/scripts/retrieve.py "query terms" --vault <vault-root> --rerank
 ```
 
 Without `--rerank` or `--hybrid`, retrieval makes no Ollama request or download.
-Embedding operations default to `qwen3-embedding:4b`; `--ollama-model` can select
+Embedding operations default to `embeddinggemma-2:270m`; `--ollama-model` can select
 another installed model. Rebuild semantic chunks explicitly after a model change;
 old-model vectors are not compatible. Reranking
 uses Ollama's local `POST /api/embed` endpoint with `model` and `input` (see
 [Ollama Embed API](https://docs.ollama.com/api/embed)); model installation is
-explicit ([qwen3-embedding:4b](https://ollama.com/library/qwen3-embedding:4b)). The
+explicit ([embeddinggemma-2:270m](https://ollama.com/library/embeddinggemma-2)). The
 client restricts requests to localhost/loopback, disables proxies and rejects
 redirects; there is no remote egress or automatic model download. If reranking
 is unavailable it keeps BM25 results. Missing/invalid index state and retrieval
