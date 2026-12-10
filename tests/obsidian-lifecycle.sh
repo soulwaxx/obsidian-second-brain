@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'rc=$?; printf "lifecycle check failed at line %s (exit %s)\n" "$LINENO" "$rc" >&2; exit "$rc"' ERR
 
 hook=${1:?hook path required}
 middleware=${2:?middleware path required}
@@ -707,11 +708,13 @@ printf -- '---\ntype: note\ntitle: Heal Two\n---\n# Heal Two\n\nsecond\n' >"$hea
 heal_start >/dev/null
 jq -e '.sourceHashes | has("wiki/heal-two.md")' "$heal/.vault-meta/retrieval/bm25.json" >/dev/null
 [ "$(find "$heal/.vault-meta" -type f | grep -vc '/retrieval/')" = 0 ]
-# A current index is not rebuilt.
-heal_index_before=$(stat -f %m "$heal/.vault-meta/retrieval/bm25.json" 2>/dev/null || stat -c %Y "$heal/.vault-meta/retrieval/bm25.json")
+# A current index is not rebuilt. Use just its mtime: GNU stat -f can emit
+# filesystem counters to stdout even when the BSD-style invocation fails.
+heal_index_mtime() { python3 -c 'import os, sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$heal/.vault-meta/retrieval/bm25.json"; }
+heal_index_before=$(heal_index_mtime)
 sleep 1
 heal_start >/dev/null
-[ "$(stat -f %m "$heal/.vault-meta/retrieval/bm25.json" 2>/dev/null || stat -c %Y "$heal/.vault-meta/retrieval/bm25.json")" = "$heal_index_before" ]
+[ "$(heal_index_mtime)" = "$heal_index_before" ]
 # retrievalRefresh=false: a stale index is left alone.
 printf '{"vaultPath":"%s","features":{"retrievalRefresh":false}}\n' "$heal" >"$heal_config"
 printf -- '---\ntype: note\ntitle: Heal Three\n---\n# Heal Three\n' >"$heal/wiki/heal-three.md"
