@@ -104,7 +104,7 @@ class Fixture(unittest.TestCase):
         subprocess.run([sys.executable, str(SYNC), str(vault)], check=True, env=self.env, capture_output=True)
         self.git(vault, "add", ".")
         self.git(vault, "commit", "-qm", "sync")
-        self.config.write_text(json.dumps({"vaultPath": str(vault), "features": {"autoCommit": False}}), encoding="utf-8")
+        self.config.write_text(json.dumps({"vaultPath": str(vault)}), encoding="utf-8")
         return vault
 
     def write_mapping(self, value=None, name="mapping.json"):
@@ -294,7 +294,7 @@ class Apply(Fixture):
     def test_changed_config_stales_the_plan(self):
         vault = self.make_vault()
         plan = self.plan(vault, "--mapping", self.write_mapping())
-        self.config.write_text(json.dumps({"vaultPath": str(vault), "features": {"autoCommit": False, "retrievalRefresh": False}}), encoding="utf-8")
+        self.config.write_text(json.dumps({"vaultPath": str(vault), "features": {"retrievalRefresh": False}}), encoding="utf-8")
         result = self.run_cli(vault, "--mapping", self.write_mapping(), "--apply", "--confirm", plan["planHash"], "--json")
         self.assertEqual(json.loads(result.stdout)["code"], "stale-plan")
 

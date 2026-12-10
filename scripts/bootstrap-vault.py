@@ -48,7 +48,6 @@ def config_path() -> Path:
 def config_text(vault: Path) -> str:
     return json.dumps({
         "vaultPath": str(vault),
-        "features": {"autoCommit": False},
     }, indent=2) + "\n"
 
 
@@ -137,30 +136,21 @@ def plan_for(vault: Path, config: Path, configure: bool = False) -> dict:
         if configured and Path(configured).expanduser().resolve() != vault.resolve():
             raise ValueError(f"existing agent config points elsewhere; preserving it: {config}")
         if configured:
-            features = data.get("features") or {}
-            config_status = {"configuredForVault": True, "autoCommit": features.get("autoCommit", True)}
+            config_status = {"configuredForVault": True}
         if configure:
             migrated = dict(data)
             if migrated.get("vaultPath") != str(vault):
                 config_differences["vaultPath"] = {
                     "from": migrated.get("vaultPath", "<missing>"), "to": str(vault)}
                 migrated["vaultPath"] = str(vault)
-            features = dict(migrated.get("features") or {})
-            if features.get("autoCommit") is not False:
-                config_differences["features.autoCommit"] = {
-                    "from": features.get("autoCommit", "<missing>"), "to": False}
-                features["autoCommit"] = False
-            if "features" in migrated or features:
-                migrated["features"] = features
             if config_differences:
                 writes[str(config)] = {"content": json.dumps(migrated, indent=2) + "\n",
                                        "preimage": config.read_text(encoding="utf-8")}
-            config_status = {"configuredForVault": True, "autoCommit": False, "migration": True}
+            config_status = {"configuredForVault": True, "migration": True}
     elif configure:
-        config_differences = {"vaultPath": {"from": "<missing>", "to": str(vault)},
-                              "features.autoCommit": {"from": "<missing>", "to": False}}
+        config_differences = {"vaultPath": {"from": "<missing>", "to": str(vault)}}
         writes[str(config)] = ctext
-        config_status = {"configuredForVault": True, "autoCommit": False, "migration": False}
+        config_status = {"configuredForVault": True, "migration": False}
 
     # Obsidian Git is operator-installed. Preview readiness without requiring it
     # for the independent wiki scaffold.
@@ -168,7 +158,8 @@ def plan_for(vault: Path, config: Path, configure: bool = False) -> dict:
     plugin_errors = [message for _, message in obsidian_git_diagnostics(vault)]
     profile_diffs = {}
     if configure and not plugin_errors:
-        if settings_path.exists():
+        profile_exists = settings_path.exists()
+        if profile_exists:
             try:
                 settings = json.loads(settings_path.read_text(encoding="utf-8"))
                 if not isinstance(settings, dict):
@@ -177,23 +168,9 @@ def plan_for(vault: Path, config: Path, configure: bool = False) -> dict:
                 raise ValueError(f"cannot read Obsidian Git settings: {exc}")
         else:
             settings = {}
-        updated = dict(settings)
-        for key, default in OBSIDIAN_GIT_PROFILE.items():
-            # Preserve schedules and disabled-push intent; expose the proposed
-            # squash preference even where an existing value differs.
-            if key not in settings:
-                updated[key] = default
-            elif key == "squashCommitsBeforePush" and settings[key] != default:
-                updated[key] = default
-            elif key == "disablePush" and settings[key] is True:
-                updated[key] = True
-            if updated.get(key) != settings.get(key):
-                profile_diffs[key] = {"from": settings.get(key, "<missing>"), "to": updated[key]}
-        if profile_diffs:
-            settings_write = {"content": json.dumps(updated, indent=2) + "\n"}
-            if settings_path.exists():
-                settings_write["preimage"] = settings_path.read_text(encoding="utf-8")
-            writes[str(settings_path)] = settings_write
+        if not profile_exists:
+            profile_diffs = {key: {"from": "<missing>", "to": value} for key, value in OBSIDIAN_GIT_PROFILE.items()}
+            writes[str(settings_path)] = {"content": json.dumps(OBSIDIAN_GIT_PROFILE, indent=2) + "\n"}
 
     ignore_path = vault / ".gitignore"
     ignore_lines = ["/.vault-meta/retrieval/", "/.vault-meta/lifecycle/",

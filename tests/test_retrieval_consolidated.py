@@ -1,34 +1,23 @@
 """Retrieval regressions for dated sections in canonical wiki pages."""
 import json
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-class AdversarialOllama(BaseHTTPRequestHandler):
-    requests = 0
-
-    def do_POST(self):
-        type(self).requests += 1
-        inputs = json.loads(self.rfile.read(int(self.headers["Content-Length"])))['input']
-        vectors = [[1, 0]] + [[0, 1] if '# Cashflow Manager\n' in text else [1, 0] for text in inputs[1:]]
-        body = json.dumps({'embeddings': vectors}).encode()
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *_):
-        pass
+def search(vault, query, *options):
+    result = subprocess.run([sys.executable, str(ROOT / 'scripts/obsidian-second-brain.py'),
+                             'search', query, '--vault', str(vault), '--json', *options],
+                            capture_output=True, text=True, check=True)
+    return json.loads(result.stdout)
 
 
 class ConsolidatedRetrievalTests(unittest.TestCase):
-    def test_canonical_page_wins_topic_and_dated_query_with_rerank(self):
+    def test_canonical_page_wins_topic_and_dated_query_with_hybrid_date_policy(self):
         with tempfile.TemporaryDirectory() as directory:
             vault = Path(directory)
             (vault / 'wiki/sources').mkdir(parents=True)
@@ -40,29 +29,12 @@ class ConsolidatedRetrievalTests(unittest.TestCase):
                 encoding='utf-8')
             subprocess.run([sys.executable, str(ROOT / 'scripts/bm25-index.py'), 'build', '--vault', str(vault)], check=True, capture_output=True)
 
-            def retrieve(query, *options):
-                result = subprocess.run([sys.executable, str(ROOT / 'scripts/retrieve.py'), query, '--vault', str(vault), *options], capture_output=True, text=True, check=True)
-                return result.stdout
-
-            self.assertTrue(retrieve('cashflow manager').startswith('1. wiki/cashflow-manager.md'))
-            dated = 'cashflow manager 2026-04-25'
-            self.assertTrue(retrieve(dated).startswith('1. wiki/cashflow-manager.md'))
-            server = HTTPServer(('127.0.0.1', 0), AdversarialOllama)
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            AdversarialOllama.requests = 0
-            try:
-                ranked = retrieve(dated, '--rerank', '--ollama-url', f'http://127.0.0.1:{server.server_port}')
-                self.assertTrue(ranked.startswith('1. wiki/cashflow-manager.md'), ranked)
-                self.assertEqual(AdversarialOllama.requests, 0)
-                generic = retrieve('cashflow manager', '--rerank', '--ollama-url', f'http://127.0.0.1:{server.server_port}')
-                self.assertTrue(generic.startswith('1. wiki/sources/cashflow-manager-repo.md'), generic)
-                self.assertIn('\tcosine=', generic)
-                self.assertEqual(AdversarialOllama.requests, 1)
-            finally:
-                server.shutdown()
-                thread.join()
-                server.server_close()
+            ordinary = search(vault, 'cashflow manager')
+            self.assertEqual(ordinary['results'][0]['path'], 'wiki/cashflow-manager.md')
+            dated = search(vault, 'cashflow manager 2026-04-25', '--hybrid',
+                           '--ollama-url', 'http://127.0.0.1:1')
+            self.assertEqual(dated['results'][0]['path'], 'wiki/cashflow-manager.md')
+            self.assertEqual(dated['fallbackReason'], 'date-query')
 
     def test_qualifiers_keep_exact_dated_note_first_and_rank_relevant_section(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -85,25 +57,25 @@ class ConsolidatedRetrievalTests(unittest.TestCase):
             subprocess.run([sys.executable, str(ROOT / 'scripts/bm25-index.py'), 'build', '--vault', str(vault)], check=True, capture_output=True)
 
             def retrieve(query):
-                return subprocess.run([sys.executable, str(ROOT / 'scripts/retrieve.py'), query, '--vault', str(vault)], check=True, capture_output=True, text=True).stdout
+                return search(vault, query)['results']
 
             exact = retrieve('cashflow manager 2026-04-25 auth forecast')
-            self.assertTrue(exact.startswith('1. wiki/cashflow-manager-2026-04-25.md'), exact)
-            self.assertIn('exact_date_match', exact.splitlines()[0])
+            self.assertEqual(exact[0]['path'], 'wiki/cashflow-manager-2026-04-25.md', exact)
+            self.assertEqual(exact[0]['match'], 'exact-date')
             date_first = retrieve('2026-04-25 cashflow manager auth forecast')
-            self.assertTrue(date_first.startswith('1. wiki/cashflow-manager-2026-04-25.md'), date_first)
-            self.assertIn('exact_date_match', date_first.splitlines()[0])
+            self.assertEqual(date_first[0]['path'], 'wiki/cashflow-manager-2026-04-25.md', date_first)
+            self.assertEqual(date_first[0]['match'], 'exact-date')
             date_first_without_qualifiers = retrieve('2026-04-25 cashflow manager')
-            self.assertTrue(date_first_without_qualifiers.startswith('1. wiki/cashflow-manager-2026-04-25.md'), date_first_without_qualifiers)
+            self.assertEqual(date_first_without_qualifiers[0]['path'], 'wiki/cashflow-manager-2026-04-25.md', date_first_without_qualifiers)
 
             (wiki / 'cashflow-manager-2026-04-25.md').unlink()
             subprocess.run([sys.executable, str(ROOT / 'scripts/bm25-index.py'), 'build', '--vault', str(vault)], check=True, capture_output=True)
             section = retrieve('cashflow manager 2026-04-25 billing migration')
-            self.assertTrue(section.startswith('1. wiki/cashflow-manager.md'), section)
-            self.assertIn('exact_date_match', section.splitlines()[0])
+            self.assertEqual(section[0]['path'], 'wiki/cashflow-manager.md', section)
+            self.assertEqual(section[0]['match'], 'canonical-date-section')
             date_first_section = retrieve('2026-04-25 cashflow manager billing migration')
-            self.assertTrue(date_first_section.startswith('1. wiki/cashflow-manager.md'), date_first_section)
-            self.assertIn('exact_date_match', date_first_section.splitlines()[0])
+            self.assertEqual(date_first_section[0]['path'], 'wiki/cashflow-manager.md', date_first_section)
+            self.assertEqual(date_first_section[0]['match'], 'canonical-date-section')
 
     def test_standalone_dated_filename_matches_without_canonical_title(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -121,7 +93,7 @@ class ConsolidatedRetrievalTests(unittest.TestCase):
             subprocess.run([sys.executable, str(ROOT / 'scripts/bm25-index.py'), 'build', '--vault', str(vault)], check=True, capture_output=True)
 
             def retrieve(query):
-                return subprocess.run([sys.executable, str(ROOT / 'scripts/retrieve.py'), query, '--vault', str(vault)], check=True, capture_output=True, text=True).stdout
+                return search(vault, query)['results']
 
             for query in (
                 'cashflow manager 2026-04-25',
@@ -131,8 +103,8 @@ class ConsolidatedRetrievalTests(unittest.TestCase):
             ):
                 with self.subTest(query=query):
                     output = retrieve(query)
-                    self.assertTrue(output.startswith('1. wiki/cashflow-manager-2026-04-25.md'), output)
-                    self.assertIn('exact_date_match', output.splitlines()[0])
+                    self.assertEqual(output[0]['path'], 'wiki/cashflow-manager-2026-04-25.md', output)
+                    self.assertEqual(output[0]['match'], 'exact-date')
 
     def test_standalone_exact_date_keeps_priority_over_longer_canonical_title(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -154,16 +126,10 @@ class ConsolidatedRetrievalTests(unittest.TestCase):
                 '2026-04-25 cashflow manager auth forecast',
             ):
                 with self.subTest(query=query):
-                    result = subprocess.run(
-                        [sys.executable, str(ROOT / 'scripts/retrieve.py'), query, '--vault', str(vault)],
-                        check=True, capture_output=True, text=True).stdout
-                    lines = result.splitlines()
-                    self.assertTrue(lines[0].startswith('1. wiki/cashflow-manager-2026-04-25.md'), result)
-                    self.assertIn('exact_date_match', lines[0])
-                    scores = {
-                        line.split()[1]: float(line.split('bm25=')[1].split()[0])
-                        for line in lines if 'bm25=' in line
-                    }
+                    result = search(vault, query)['results']
+                    self.assertEqual(result[0]['path'], 'wiki/cashflow-manager-2026-04-25.md', result)
+                    self.assertEqual(result[0]['match'], 'exact-date')
+                    scores = {item['path']: item['score'] for item in result}
                     self.assertGreater(
                         scores['wiki/cashflow-manager-2026-04-25.md'],
                         scores['wiki/auth-forecast.md'], result)
@@ -191,12 +157,9 @@ class ConsolidatedRetrievalTests(unittest.TestCase):
                 '2026-04-25 cashflow manager review',
             ):
                 with self.subTest(query=query):
-                    result = subprocess.run(
-                        [sys.executable, str(ROOT / 'scripts/retrieve.py'), query, '--vault', str(vault)],
-                        check=True, capture_output=True, text=True).stdout
-                    self.assertTrue(
-                        result.startswith('1. wiki/cashflow-manager-2026-04-25.md'), result)
-                    self.assertIn('exact_date_match', result.splitlines()[0])
+                    result = search(vault, query)['results']
+                    self.assertEqual(result[0]['path'], 'wiki/cashflow-manager-2026-04-25.md', result)
+                    self.assertEqual(result[0]['match'], 'exact-date')
 
     def test_relevant_canonical_section_survives_longer_undated_title(self):
         queries = (
@@ -227,9 +190,7 @@ class ConsolidatedRetrievalTests(unittest.TestCase):
                 subprocess.run([sys.executable, str(ROOT / 'scripts/bm25-index.py'), 'build', '--vault', str(vault)], check=True, capture_output=True)
                 outputs = []
                 for query in queries:
-                    outputs.append(subprocess.run(
-                        [sys.executable, str(ROOT / 'scripts/retrieve.py'), query, '--vault', str(vault)],
-                        check=True, capture_output=True, text=True).stdout)
+                    outputs.append(search(vault, query)['results'])
                 return outputs
 
         scenarios = (
@@ -242,21 +203,18 @@ class ConsolidatedRetrievalTests(unittest.TestCase):
         for label, title, has_exact_note, control in scenarios:
             for query, output in zip(queries, retrieve_for_competitor(title, has_exact_note)):
                 with self.subTest(scenario=label, query=query):
-                    pages = [line.split('\t', 1)[0].split('. ', 1)[1]
-                             for line in output.splitlines()]
+                    pages = [item['path'] for item in output]
                     canonical_rank = pages.index('wiki/cashflow-manager.md')
                     if has_exact_note:
                         self.assertEqual(pages[0], 'wiki/cashflow-manager-2026-04-25.md', output)
                         self.assertEqual(canonical_rank, 1, output)
                     else:
                         self.assertEqual(canonical_rank, 0, output)
-                    self.assertIn('exact_date_match', output.splitlines()[canonical_rank])
+                    self.assertEqual(output[canonical_rank]['match'], 'canonical-date-section')
                     if not control:
-                        score = lambda line: float(line.split('\t', 1)[1].split()[0].removeprefix('bm25='))
-                        self.assertLess(
-                            score(output.splitlines()[1 if has_exact_note else 0]),
-                            score(next(line for line in output.splitlines() if 'wiki/longer.md' in line)),
-                            output)
+                        self.assertLess(output[canonical_rank]['score'],
+                                        next(item['score'] for item in output if item['path'] == 'wiki/longer.md'),
+                                        output)
 
     def test_qualifiers_do_not_promote_partial_dated_filename_topics(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -271,11 +229,8 @@ class ConsolidatedRetrievalTests(unittest.TestCase):
             (wiki / 'manager-2026-04-25.md').write_text(
                 '# Manager\nManager billing migration details.\n', encoding='utf-8')
             subprocess.run([sys.executable, str(ROOT / 'scripts/bm25-index.py'), 'build', '--vault', str(vault)], check=True, capture_output=True)
-            result = subprocess.run([
-                sys.executable, str(ROOT / 'scripts/retrieve.py'),
-                'cashflow manager 2026-04-25 billing migration', '--vault', str(vault)],
-                check=True, capture_output=True, text=True).stdout
-            self.assertTrue(result.startswith('1. wiki/cashflow-manager.md'), result)
+            result = search(vault, 'cashflow manager 2026-04-25 billing migration')['results']
+            self.assertEqual(result[0]['path'], 'wiki/cashflow-manager.md', result)
 
     def test_mixed_case_markdown_suffix_is_indexed_and_retrievable(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -284,10 +239,8 @@ class ConsolidatedRetrievalTests(unittest.TestCase):
             wiki.mkdir()
             (wiki / 'Upper.MD').write_text('# Case Needle\nDistinctive retrieval token.\n', encoding='utf-8')
             subprocess.run([sys.executable, str(ROOT / 'scripts/bm25-index.py'), 'build', '--vault', str(vault)], check=True, capture_output=True)
-            result = subprocess.run([
-                sys.executable, str(ROOT / 'scripts/retrieve.py'), 'distinctive', '--vault', str(vault)],
-                check=True, capture_output=True, text=True).stdout
-            self.assertTrue(result.startswith('1. wiki/Upper.MD'), result)
+            result = search(vault, 'distinctive')['results']
+            self.assertEqual(result[0]['path'], 'wiki/Upper.MD', result)
 
     def test_exact_dated_filename_takes_precedence_over_canonical_section(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -300,8 +253,9 @@ class ConsolidatedRetrievalTests(unittest.TestCase):
             (wiki / 'cashflow-manager-2026-04-25.md').write_text(
                 '# Session 2026-04-25\nCashflow Manager follow-up.\n', encoding='utf-8')
             subprocess.run([sys.executable, str(ROOT / 'scripts/bm25-index.py'), 'build', '--vault', str(vault)], check=True, capture_output=True)
-            result = subprocess.run([sys.executable, str(ROOT / 'scripts/retrieve.py'), 'cashflow manager 2026-04-25', '--vault', str(vault)], check=True, capture_output=True, text=True)
-            self.assertTrue(result.stdout.startswith('1. wiki/cashflow-manager-2026-04-25.md'), result.stdout)
+            result = search(vault, 'cashflow manager 2026-04-25')['results']
+            self.assertEqual(result[0]['path'], 'wiki/cashflow-manager-2026-04-25.md')
+            self.assertEqual(result[0]['match'], 'exact-date')
 
 
 if __name__ == '__main__':

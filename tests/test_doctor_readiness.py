@@ -23,12 +23,12 @@ from module_loading import load_source  # noqa: E402
 
 CLI_MODULE = load_source("doctor_readiness_cli", str(CLI))
 
-LEGACY_KEYS = {"config", "dependencies", "vault", "cacheExclusions", "lifecycle", "retrieval"}
-VAULT_KEYS = {"vaultExists", "wikiExists", "batches"}
+LEGACY_KEYS = {"config", "dependencies", "vault"}
+VAULT_KEYS = {"batches"}
 NEW_KEYS = {"schemaVersion", "capabilities", "readiness", "autoRecall", "semantic", "connect", "pi", "okfUpgrade"}
 OKF_UPGRADE_KEYS = {"declared", "target", "skipped", "ready", "complete", "reason", "pagesScanned", "counts", "informational", "nextActions"}
 OKF_BLOCKING = {"statusOutOfVocabulary", "legacySources", "sourcesWithoutResource", "naiveTimestamps", "verifiedMissingByAt", "fallbackOnlyPaths"}
-DEPENDENCY_KEYS = {"python", "pythonMinimum", "pythonSupported", "pythonError", "retrieval", "pyyaml", "git", "jq"}
+DEPENDENCY_KEYS = {"python", "pythonMinimum", "pythonSupported", "pythonError", "pyyaml", "git", "jq"}
 CAPABILITIES = ["lexicalSearch", "spanReads", "sectionReads", "evidenceReport", "reviewedWrites", "sourceChecks", "semanticRerank"]
 STAGES = ["package", "vaultSelected", "scaffold", "workflow", "pendingContent", "pendingRetrieval"]
 ACTION_CODES = {
@@ -94,7 +94,7 @@ class DoctorReadinessTests(unittest.TestCase):
 
     def configure(self):
         self.scaffold()
-        self.write_config({"vaultPath": str(self.vault), "features": {"autoCommit": False}})
+        self.write_config({"vaultPath": str(self.vault), "features": {}})
         self.install_plugin()
         subprocess.run(["git", "init", "-q", str(self.vault)], check=True, env=self.env)
         (self.vault / ".gitignore").write_text("\n".join(IGNORE_LINES) + "\n", encoding="utf-8")
@@ -144,12 +144,13 @@ class DoctorReadinessTests(unittest.TestCase):
             self.assertFalse(FORBIDDEN_TOKENS & set(action["argv"]), action)  # never --apply or --confirm
             self.assertFalse(action["manual"] or action["mutates"] or action["requiresReview"], action)
             self.assertTrue((ROOT / action["doc"].split("#")[0]).is_file(), action)
-        self.assertEqual(report["schemaVersion"], 1)
+        self.assertEqual(report["schemaVersion"], 2)
         self.assertEqual(sorted(report["capabilities"]), sorted(CAPABILITIES))
         for name, capability in report["capabilities"].items():
             self.assertIn(capability["state"], {"ready", "supported", "stale", "unavailable", "unknown"}, name)
             self.assertEqual(capability["reason"] is None, capability["state"] == "ready", (name, capability))
         readiness = report["readiness"]
+        self.assertEqual(set(readiness["diagnostics"]), {"cacheExclusions", "lifecycle", "retrieval"})
         self.assertEqual([stage["name"] for stage in readiness["stages"]], STAGES)
         first = next((stage for stage in readiness["stages"] if stage["status"] != "ok"), None)
         self.assertEqual(readiness["stage"], first["name"] if first else "ready")
@@ -312,8 +313,9 @@ class DoctorReadinessTests(unittest.TestCase):
         self.scaffold()
         self.install_plugin()
         report = self.doctor()
-        self.assertEqual(report["readiness"]["reason"], "configure-not-applied")
-        run_suggestion(report, "preview-configure")
+        self.assertEqual(report["readiness"]["reason"], "vault-not-git-worktree")
+        subprocess.run(["git", "init", "-q", str(self.vault)], check=True, env=self.env)
+        run_suggestion(self.doctor(), "preview-configure")
 
     def test_symlinked_wiki_and_retrieval_cache_are_reported_as_unsafe(self):
         self.configure()
@@ -368,7 +370,7 @@ class DoctorReadinessTests(unittest.TestCase):
 
     def test_workflow_configuration_states(self):
         self.scaffold()
-        self.write_config({"vaultPath": str(self.vault), "features": {"autoCommit": False}})
+        self.write_config({"vaultPath": str(self.vault), "features": {}})
         report = self.doctor()
         self.assertEqual(report["readiness"]["reason"], "obsidian-git-missing")
         self.assertEqual(self.codes(report), ["install-obsidian-git"])
@@ -385,10 +387,10 @@ class DoctorReadinessTests(unittest.TestCase):
         report = self.doctor("--vault", str(self.vault))
         self.assertEqual(report["readiness"]["reason"], "config-selects-other-vault")
         self.assertEqual(self.codes(report), ["review-config-selection"])
-        for features in ({}, {"autoCommit": True}, None):
+        for features in ({}, None):
             self.write_config({"vaultPath": str(self.vault), **({"features": features} if features is not None else {})})
-            self.assertEqual(self.doctor()["readiness"]["reason"], "configure-not-applied")
-        self.write_config({"vaultPath": str(self.vault), "features": {"autoCommit": False}})
+            self.assertEqual(self.doctor()["readiness"]["reason"], "vault-not-git-worktree")
+        self.write_config({"vaultPath": str(self.vault)})
         report = self.doctor()
         self.assertEqual(report["readiness"]["reason"], "vault-not-git-worktree")
         self.assertEqual(self.codes(report), ["set-up-vault-git"])
@@ -432,7 +434,7 @@ class DoctorReadinessTests(unittest.TestCase):
         self.assertEqual(self.states(report)["spanReads"], ("ready", None))
         state_path = self.vault / ".vault-meta/lifecycle/state.json"
         state_path.parent.mkdir(parents=True)
-        state_path.write_text(json.dumps({"version": 1, "vault": str(self.vault), "pending": {"wiki/coffee.md": {"changed": True}}}))
+        state_path.write_text(json.dumps({"version": 1, "vault": str(self.vault), "pending": {"wiki/coffee.md": {"changed": True, "captures": {"test": {"tool": "active"}}}}}))
         report = self.doctor()
         self.assertEqual((report["readiness"]["stage"], report["readiness"]["reason"]), ("pendingContent", "lifecycle-pending"))
         self.assertEqual(self.codes(report), ["finish-wiki-session"])
@@ -496,8 +498,8 @@ class DoctorReadinessTests(unittest.TestCase):
         self.write_config({"vaultPath": str(self.vault)})
         with mock.patch("shutil.which", lambda name, *a, **k: None if name == "git" else real_which(name, *a, **k)):
             report = self.doctor_in_process()
-        self.assertEqual((report["readiness"]["reason"], self.codes(report)), ("configure-not-applied", ["install-git"]))
-        self.write_config({"vaultPath": str(self.vault), "features": {"autoCommit": False}})
+        self.assertEqual((report["readiness"]["reason"], self.codes(report)), ("git-missing", ["install-git"]))
+        self.write_config({"vaultPath": str(self.vault), "features": {}})
         with mock.patch("shutil.which", lambda name, *a, **k: None if name == "jq" else real_which(name, *a, **k)):
             report = self.doctor_in_process()
         self.assertEqual(report["readiness"]["reason"], "jq-missing")
@@ -524,9 +526,11 @@ class DoctorReadinessTests(unittest.TestCase):
         self.build()
         report = self.doctor()
         self.assertEqual(report["config"], {"path": str(self.config), "valid": True, "exists": True, "error": None})
-        self.assertEqual((report["vault"], report["vaultExists"], report["wikiExists"]), (str(self.vault), True, True))
-        self.assertEqual(report["retrieval"]["freshness"], "current-by-hash")
-        self.assertEqual(report["lifecycle"], {"pending": False, "count": 0, "state": "clean"})
+        self.assertEqual(report["vault"], str(self.vault))
+        self.assertNotIn("vaultExists", report)
+        self.assertNotIn("wikiExists", report)
+        self.assertEqual(report["readiness"]["diagnostics"]["retrieval"]["freshness"], "current-by-hash")
+        self.assertEqual(report["readiness"]["diagnostics"]["lifecycle"], {"pending": False, "count": 0, "state": "clean"})
         human = self.run_cli("doctor")
         self.assertEqual(human.returncode, 0, human.stderr)
         lines = human.stdout.splitlines()

@@ -132,7 +132,7 @@ MCP-only agent each is **not available here; run it from Claude, Pi or the CLI**
 vault setup and configuration, retrieval index builds (including semantic
 chunks), source capture, source observations and baselines, evidence-ledger
 batches, the `source-record` generator, evidence reports, link-graph lint and the link-compatibility audit,
-link migration, the reviewed `okf-upgrade` vault migration (report, plan, apply, recover),
+the reviewed `okf-upgrade` vault migration (report, plan, apply, recover),
 shell-write guard/validate/capture/record/finalize helpers,
 `batch-rollback`, and `obsidian-cli` transport. Say so briefly, suggest those
 clients, and continue with the parts of the task the tools do cover.

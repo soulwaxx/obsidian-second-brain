@@ -303,20 +303,19 @@ def load_index(path):
     for word, entries in terms.items():
         if not isinstance(word, str) or not isinstance(entries, dict) or any(p not in lengths or type(n) is not int or n <= 0 or n > MAX_COUNT for p, n in entries.items()):
             raise ValueError("malformed postings")
-    if "projectionScheme" in data:
-        if data["projectionScheme"] != projection.SCHEME:
-            raise ValueError("unsupported retrieval projection")
-        history_lengths, history_terms = data.get("historicalLengths"), data.get("historicalTerms")
-        history_titles = data.get("historicalTitles", {})
-        if (not isinstance(history_lengths, dict) or not isinstance(history_titles, dict) or any(page not in history_lengths or not isinstance(words, list)
-                or any(not isinstance(word, str) for word in words) for page, words in history_titles.items())):
-            raise ValueError("malformed historical titles")
-        if (not isinstance(history_lengths, dict) or not isinstance(history_terms, dict)
-                or any(type(n) is not int or not 0 < n <= MAX_COUNT for n in history_lengths.values())
-                or any(not isinstance(word, str) or not isinstance(entries, dict)
-                       or any(p not in history_lengths or type(n) is not int or not 0 < n <= MAX_COUNT for p, n in entries.items())
-                       for word, entries in history_terms.items())):
-            raise ValueError("malformed historical postings")
+    if data.get("projectionScheme") != projection.SCHEME:
+        raise ValueError("unsupported retrieval projection; rebuild with build")
+    history_lengths, history_terms = data.get("historicalLengths"), data.get("historicalTerms")
+    history_titles = data.get("historicalTitles", {})
+    if (not isinstance(history_lengths, dict) or not isinstance(history_titles, dict) or any(page not in history_lengths or not isinstance(words, list)
+            or any(not isinstance(word, str) for word in words) for page, words in history_titles.items())):
+        raise ValueError("malformed historical titles")
+    if (not isinstance(history_lengths, dict) or not isinstance(history_terms, dict)
+            or any(type(n) is not int or not 0 < n <= MAX_COUNT for n in history_lengths.values())
+            or any(not isinstance(word, str) or not isinstance(entries, dict)
+                   or any(p not in history_lengths or type(n) is not int or not 0 < n <= MAX_COUNT for p, n in entries.items())
+                   for word, entries in history_terms.items())):
+        raise ValueError("malformed historical postings")
     source_hashes = data.get("sourceHashes")
     if source_hashes is not None and (not isinstance(source_hashes, dict)
             or any(not isinstance(page, str) or not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)

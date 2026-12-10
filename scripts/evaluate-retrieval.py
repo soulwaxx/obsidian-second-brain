@@ -282,7 +282,7 @@ def cache_provenance(vault):
                     continue
                 result[name]["settings"] = data.get("settings")
                 result[name]["buildStats"] = data.get("buildStats")
-                result[name]["embeddingInputScheme"] = data.get("inputScheme", "raw-units-pooled-v1")
+                result[name]["embeddingInputScheme"] = data.get("inputScheme")
     return result
 
 
@@ -337,7 +337,7 @@ def summarize(rows):
 
 def evaluate(vault, gold, *, live=False, model=None, endpoint="http://127.0.0.1:11434",
              timeout=8, ks=(1, 3, 10), cutoff=10, candidate_sizes=(10, 20, 50), repeats=1, condition="unspecified",
-             legacy=False, prompt=None):
+             prompt=None):
     vault = Path(vault).resolve()
     if model is None:
         model = SEMANTIC_DEFAULTS["model"]
@@ -383,7 +383,6 @@ def evaluate(vault, gold, *, live=False, model=None, endpoint="http://127.0.0.1:
             result_depth = max(cutoff, *ks)
             methods = {"bm25": response["results"][:result_depth]}
             latencies = []
-            legacy_latencies = []
             fixed_coverage = {}
             compatible_pages = 0
             semantic_status = "not-requested"
@@ -429,15 +428,6 @@ def evaluate(vault, gold, *, live=False, model=None, endpoint="http://127.0.0.1:
                         fixed_coverage[size] = {"requestedCandidates": len(requested), "withCompatibleVectors": len(fixed)}
                         methods[f"fixed-rrf-{size}"] = rendered(fixed, fixed_semantic)
                         methods[f"fixed-cosine-{size}"] = rendered([], fixed_semantic)
-                    if legacy:
-                        before = time.perf_counter()
-                        ranked = R.rerank(query, lexical[:result_depth], vault, endpoint, model, timeout)
-                        # The legacy CLI exposes page ranks, not an answer
-                        # passage. Its document representation is the page head.
-                        methods["legacy-page-head"] = [{"path": p, "score": score, "charStart": 0,
-                            "charEnd": min(R.MAX_DOCUMENT_CHARS, len((vault / p).read_text())),
-                            "excerpt": ""} for p, score in ranked]
-                        legacy_latencies.append(time.perf_counter() - before)
                 except Exception as exc:
                     semantic_status, query_error = "failed", str(exc)
                     methods = {"bm25": methods["bm25"]}
@@ -453,11 +443,10 @@ def evaluate(vault, gold, *, live=False, model=None, endpoint="http://127.0.0.1:
                          "candidateCoverage": page_metrics(response["results"], acceptable, candidate_sizes, cutoff),
                          "semanticStatus": semantic_status, "error": query_error, "freshness": response["freshness"],
                          "latencySeconds": latencies, "bm25LatencySeconds": lexical_latencies,
-                         "legacyLatencySeconds": legacy_latencies, "fixedSemanticCoverage": fixed_coverage,
+                         "fixedSemanticCoverage": fixed_coverage,
                          "compatibleSemanticPages": compatible_pages,
                          "latencyDistributions": {"bm25": latency_distribution(lexical_latencies),
-                             "queryEmbeddingAndCandidateScoring": latency_distribution(latencies),
-                             "legacyPageHead": latency_distribution(legacy_latencies)},
+                             "queryEmbeddingAndCandidateScoring": latency_distribution(latencies)},
                          "condition": condition})
     if corpus_manifest(vault) != manifest or cache_provenance(vault) != caches:
         raise ValueError("corpus/cache drift during evaluation; results are not comparable")
@@ -573,7 +562,6 @@ def main():
     parser.add_argument("--vault", required=True, type=Path)
     parser.add_argument("--gold", required=True, type=Path)
     parser.add_argument("--live-semantic", action="store_true")
-    parser.add_argument("--legacy-page-head", action="store_true", help="separate expensive legacy rerank probe; requires --live-semantic")
     parser.add_argument("--config", help="config JSON path whose features.semantic supplies the model, URL, timeout and prompt profile defaults")
     parser.add_argument("--ollama-model", help=f"default: features.semantic.model ({SEMANTIC_DEFAULTS['model']})")
     parser.add_argument("--ollama-url", help="default: features.semantic.ollamaUrl (http://127.0.0.1:11434)")
@@ -587,8 +575,6 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.cutoff <= 100 or args.repeats < 1 or any(not 1 <= n <= 100 for n in args.candidate_sizes):
         parser.error("cutoff/candidates must be 1–100 and repeats positive")
-    if args.legacy_page_head and not args.live_semantic:
-        parser.error("--legacy-page-head requires --live-semantic")
     try:
         gold_bytes = args.gold.read_bytes()
         config, config_error = CLI.load_config(CLI.config_path(args.config))
@@ -597,7 +583,7 @@ def main():
         report = evaluate(args.vault, json.loads(gold_bytes), live=args.live_semantic, prompt=options["prompt"],
                           model=options["model"], endpoint=options["url"], timeout=options["timeout"],
                           cutoff=args.cutoff, candidate_sizes=args.candidate_sizes,
-                          repeats=args.repeats, condition=args.condition, legacy=args.legacy_page_head)
+                          repeats=args.repeats, condition=args.condition)
         if args.gold.read_bytes() != gold_bytes:
             raise ValueError("gold file drift during evaluation")
         report["provenance"]["goldFileHash"] = digest(gold_bytes)

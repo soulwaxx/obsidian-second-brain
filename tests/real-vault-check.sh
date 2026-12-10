@@ -340,9 +340,10 @@ class Check:
     def doctor(self, result, doc):
         capabilities = {f"capability.{name}": safe_code(item["state"]) for name, item in doc["capabilities"].items()
                         if SAFE.fullmatch(name)}
+        diagnostics = doc["readiness"]["diagnostics"]
         data = {"configValid": doc["config"]["valid"], "stage": safe_code(doc["readiness"]["stage"]),
-                "stageReason": safe_code(doc["readiness"]["reason"]), "retrievalReady": doc["retrieval"]["ready"],
-                "lifecycleState": safe_code(doc["lifecycle"]["state"]),
+                "stageReason": safe_code(doc["readiness"]["reason"]), "retrievalReady": diagnostics["retrieval"]["ready"],
+                "lifecycleState": safe_code(diagnostics["lifecycle"]["state"]),
                 "unfinishedBatches": doc["batches"]["unfinishedCount"],
                 "pythonSupported": doc["dependencies"]["pythonSupported"], **capabilities}
         return result.code == 0 and doc["config"]["valid"] is True, data

@@ -108,6 +108,11 @@ def load_state(path: Path, vault: Path) -> dict:
         os.close(parent)
     if not isinstance(state, dict) or state.get("version") != 1 or state.get("vault") != str(vault) or not isinstance(state.get("pending"), dict):
         raise LifecycleError("lifecycle state has an incompatible or changed vault boundary")
+    for entry in state["pending"].values():
+        if not isinstance(entry, dict) or not isinstance(entry.get("captures"), dict) or not entry["captures"]:
+            raise LifecycleError("obsolete or malformed pending capture; state retained")
+        if entry.get("log_date") and entry.get("log_format_version") != 1:
+            raise LifecycleError("obsolete pending log retry; state retained")
     if "retrieval" in state:
         obligation = state["retrieval"]
         if (not isinstance(obligation, dict) or not isinstance(obligation.get("owner"), str)
@@ -184,7 +189,7 @@ def capture(args: argparse.Namespace) -> None:
     with locked(lock_path):
         state = load_state(state_path, vault)
         for other_key, other_entry in state["pending"].items():
-            other_captures = other_entry.get("captures") or {"manual": {"legacy": "active"}}
+            other_captures = other_entry["captures"]
             if any(candidate != owner for candidate in other_captures):
                 raise LifecycleError(
                     "another writer session owns pending wiki work; refusing a concurrent capture "
@@ -346,7 +351,6 @@ def safe_log_update(log: Path, entries: list[tuple[str, str]], today: str) -> No
     title = "# Directory Update Log"
     prose = {"Creation": "Added", "Update": "Revised", "Deletion": "Removed"}
     bullets = []
-    legacy_bullets = []
     from urllib.parse import quote
     for verb, rel in entries:
         # wiki/log.md lives at the wiki root, so page paths are relative to it.
@@ -355,10 +359,8 @@ def safe_log_update(log: Path, entries: list[tuple[str, str]], today: str) -> No
         if verb == "Deletion":
             # Deletions describe the event without adding a link to a missing target.
             bullets.append(f"* **Deletion**: Removed {label}.")
-            legacy_bullets.append(bullets[-1])
         else:
             bullets.append(f"* **{verb}**: {prose[verb]} [{label}]({href}).")
-            legacy_bullets.append(f"* **{verb}**: {prose[verb]} [{label}](/{quote(rel)}).")
     parent_path = log.parent
     try:
         parent_fd = secure_dir(parent_path)
@@ -386,8 +388,7 @@ def safe_log_update(log: Path, entries: list[tuple[str, str]], today: str) -> No
             section_end = next((i for i in range(section_start + 1, len(lines))
                                 if lines[i].startswith("## ")), len(lines))
             existing = set(lines[section_start + 1:section_end])
-            add = [bullet for bullet, legacy in zip(bullets, legacy_bullets)
-                   if bullet not in existing and legacy not in existing]
+            add = [bullet for bullet in bullets if bullet not in existing]
             if add:
                 insert_at = section_start + 1
                 while insert_at < section_end and not lines[insert_at].strip():
@@ -701,7 +702,7 @@ def merge_out_of_band(vault: Path, middleware: Path, owner: str, in_group, repor
                 return {}
             state = load_state(state_path, vault)
             if any(not in_group(capture_owner) for entry in state["pending"].values()
-                   for capture_owner in (entry.get("captures") or {"manual": {}})):
+                   for capture_owner in entry["captures"]):
                 report["busy"] = True
                 return {}
             before = snapshot["pages"]
@@ -836,10 +837,7 @@ def finalize(args: argparse.Namespace) -> None:
         all_pending = state["pending"]
 
         def captures_for(entry: dict) -> dict[str, dict[str, str]]:
-            captures = entry.get("captures")
-            # Pre-ownership ledger entries are recoverable only through the
-            # explicit manual CLI boundary, never by a frontend session.
-            return captures if isinstance(captures, dict) and captures else {"manual": {"legacy": "active"}}
+            return entry["captures"]
 
         foreign = sorted({capture_owner for entry in all_pending.values()
                           for capture_owner in captures_for(entry) if not in_group(capture_owner)})
@@ -920,30 +918,17 @@ def finalize(args: argparse.Namespace) -> None:
             except ValueError as exc:
                 raise LifecycleError("pending path escaped captured vault boundary") from exc
             current = digest(page)
-            legacy_deletion_retry = False
             if current is None:
-                if entry.get("existed"):
-                    if entry.get("log_date") and not entry.get("log_format_version"):
-                        # A pre-marker pending deletion may already have an Update
-                        # bullet; replay that legacy event rather than adding history.
-                        log_item = ("Update", rel)
-                        legacy_deletion_retry = True
-                    else:
-                        log_item = ("Deletion", rel)
-                        legacy_deletion_retry = False
-                else:
-                    log_item = None
+                log_item = ("Deletion", rel) if entry.get("existed") else None
             elif current != entry.get("before"):
                 log_item = ("Update" if entry.get("existed") else "Creation", rel)
-                legacy_deletion_retry = False
             else:
                 log_item = None
-                legacy_deletion_retry = False
             if log_item:
                 if not entry.get("log_date"):
                     entry["log_date"] = today
                     log_metadata_persisted = True
-                if not legacy_deletion_retry and entry.get("log_format_version") != 1:
+                if entry.get("log_format_version") != 1:
                     entry["log_format_version"] = 1
                     log_metadata_persisted = True
                 log_entries.setdefault(entry["log_date"], []).append(log_item)

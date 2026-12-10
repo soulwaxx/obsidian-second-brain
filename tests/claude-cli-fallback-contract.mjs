@@ -101,7 +101,7 @@ const server = createServer((req, res) => {
       assert.equal(report.vault, fs.realpathSync(vault));
       if (active.type === "health") {
         assert.equal(report.config.valid, true, output);
-        assert.equal(report.retrieval.indexExists, false, "doctor did not build an index");
+        assert.equal(report.readiness.diagnostics.retrieval.indexExists, false, "doctor did not build an index");
       } else {
         assert.equal(report.query, "espresso");
         assert.equal(report.fallback, "navigation");

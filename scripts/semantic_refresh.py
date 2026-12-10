@@ -102,7 +102,7 @@ def run(vault: Path, config_path: Path) -> dict[str, Any]:
             pass
         options = semantic_profiles.resolve(settings)
         chunks = load_source("refresh_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
-        retrieve = load_source("refresh_retrieve", str(Path(__file__).with_name("retrieve.py")))
+        retrieve = load_source("refresh_retrieve", str(Path(__file__).with_name("retrieval.py")))
         try:
             url = chunks.local_endpoint(options["url"])
         except ValueError as exc:

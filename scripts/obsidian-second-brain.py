@@ -21,13 +21,13 @@ from module_loading import load_source
 import semantic_profiles
 
 INDEX_MODULE = load_source("obsidian_cli_bm25", str(Path(__file__).with_name("bm25-index.py")))
-RETRIEVAL_MODULE = load_source("obsidian_cli_retrieve", str(Path(__file__).with_name("retrieve.py")))
+RETRIEVAL_MODULE = load_source("obsidian_cli_retrieve", str(Path(__file__).with_name("retrieval.py")))
 LIFECYCLE_MODULE = load_source("obsidian_cli_lifecycle", str(Path(__file__).with_name("wiki_lifecycle.py")))
 DEFAULT_CONFIG = Path.home() / ".config/obsidian-second-brain/properties.json"
 DEFAULT_INDEX = Path(".vault-meta/retrieval/bm25.json")
 MAX_EXCERPT = 360
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
-DOCTOR_SCHEMA_VERSION = 1
+DOCTOR_SCHEMA_VERSION = 2
 SEMANTIC_CACHE = Path(".vault-meta/retrieval/chunks.json")
 SETUP_DOC = "docs/setup.md"
 AGENTS_DOC = "docs/agents.md"
@@ -95,7 +95,6 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
         "dependencies": {"python": sys.version.split()[0], "pythonMinimum": "3.14",
                          "pythonSupported": sys.version_info >= (3, 14),
                          "pythonError": None if sys.version_info >= (3, 14) else "Python 3.14 or newer is required; select a supported Python environment for both clients.",
-                         "retrieval": True,
                          "pyyaml": importlib.util.find_spec("yaml") is not None,
                          "git": bool(shutil.which("git")), "jq": bool(shutil.which("jq"))},
         "vault": str(vault) if vault else None,
@@ -104,7 +103,7 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
         checks.update({"cacheExclusions": {"applicable": False, "effective": None, "detail": "no vault selected"},
                        "lifecycle": {"pending": False, "count": 0, "state": "unavailable: no vault selected"},
                        "retrieval": {"ready": False, "indexExists": False, "reason": "no vault selected"}})
-        return add_okf_upgrade(add_readiness(checks, config_file, config, config_error, vault), vault, okf_upgrade)
+        return public_doctor(add_okf_upgrade(add_readiness(checks, config_file, config, config_error, vault), vault, okf_upgrade))
     wiki = vault / "wiki"
     checks["vaultExists"] = vault.is_dir() and not vault.is_symlink()
     checks["wikiExists"] = wiki.is_dir() and not wiki.is_symlink()
@@ -165,7 +164,14 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
     if retry.get("pending") or retry.get("error"):
         retrieval.update({"ready": False, "reason": "published wiki batch has a pending retrieval refresh" if retry.get("pending") else retry["error"]})
     checks["retrieval"] = retrieval
-    return add_okf_upgrade(add_readiness(checks, config_file, config, config_error, vault), vault, okf_upgrade)
+    return public_doctor(add_okf_upgrade(add_readiness(checks, config_file, config, config_error, vault), vault, okf_upgrade))
+
+
+def public_doctor(checks: dict[str, Any]) -> dict[str, Any]:
+    checks["readiness"]["diagnostics"] = {key: checks.pop(key) for key in ("cacheExclusions", "lifecycle", "retrieval")}
+    checks.pop("vaultExists", None)
+    checks.pop("wikiExists", None)
+    return checks
 
 
 def add_semantic_probe(output: dict[str, Any], url: str, model: str, timeout: float) -> None:
@@ -342,7 +348,6 @@ def _next_actions(reason: str, vault: Path | None, config_file: Path) -> list[di
         "wiki-unsafe": [_action("inspect-wiki-path", "Inspect the wiki path; setup refuses a symlinked or non-directory wiki.", "2-scaffold-a-new-wiki", manual=True)],
         "config-missing": [configure],
         "config-vault-null": [configure],
-        "configure-not-applied": [configure],
         "cache-exclusions-ineffective": [configure],
         "config-path-unsafe": [_action("inspect-config-path", "Setup refuses a symlinked agent config path; select a non-symlinked OBSIDIAN_AGENT_CONFIG path.", "selected-config-and-repair", manual=True)],
         "config-selects-other-vault": [_action("review-config-selection", "The config selects another vault; it is preserved, never retargeted automatically.", "selected-config-and-repair", manual=True)],
@@ -450,7 +455,6 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
         obsidian = vault / ".obsidian"
         plugin = obsidian / "plugins/obsidian-git"
         exclusions = checks["cacheExclusions"]
-        features = config.get("features") if isinstance(config, dict) else None
         status, reason, detail = "ok", None, "configured; Obsidian Git schedules sync independently and its app state is not probed"
         # Order follows setup: blockers that refuse any preview, then the
         # operator-installed plugin that configuration apply requires, then config.
@@ -466,8 +470,6 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
             status, reason, detail = "blocked", "config-missing", "no integration config exists yet"
         elif configured is None:
             status, reason, detail = "blocked", "config-vault-null", "the config does not select a vault"
-        elif not (isinstance(features, dict) and features.get("autoCommit") is False):
-            status, reason, detail = "blocked", "configure-not-applied", "the reviewed configuration has not been applied"
         elif not deps["git"]:
             status, reason, detail = "blocked", "git-missing", "git is not installed"
         elif not exclusions.get("applicable"):
@@ -814,7 +816,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
             exact, canonical = RETRIEVAL_MODULE.dated_matches(data, candidates, query, date_match, vault)
             candidates.sort(key=lambda item: (0 if item[0] in exact else 1 if item[0] in canonical else 2, -item[1], item[0]))
         freshness_state = freshness(index, list(data["lengths"]), vault)
-        response["projection"] = data.get("projectionScheme", "legacy-unprojected")
+        response["projection"] = data["projectionScheme"]
         response["view"] = "historical" if date_match else "current"
         semantic = []
         semantic_error = None
@@ -829,11 +831,13 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
                     follow_cache=options["enabled"] and options["modelFromConfig"] and prompt_profile is None)
                 if not semantic:
                     semantic_error = "no current compatible semantic evidence (missing/stale cache or unverified installed model identity)"
+                    fallback_reason = status.get("reason") or "cache-incompatible"
                     if options["modelFromConfig"] and prompt_profile is None and ollama_url is None:
                         semantic_error += "; ensure the configured model is installed, then run `build --semantic-chunks`"
+                    elif fallback_reason in {"cache-incompatible", "cache-missing"}:
+                        semantic_error += "; run `build --semantic-chunks` with matching model, profile and endpoint options, or retry without overrides"
                     else:
                         semantic_error += "; use the same model, profile and endpoint for build and search, or retry without overrides"
-                    fallback_reason = status.get("reason") or "cache-incompatible"
             except Exception as exc:
                 semantic_error = str(exc)
                 fallback_reason = _semantic_failure(exc)
@@ -1347,8 +1351,8 @@ def main() -> int:
         if args.command == "doctor":
             print(f"Vault: {output['vault'] or 'not selected'}")
             print(f"Config: {'valid' if output['config']['valid'] else 'invalid'} ({output['config']['path']})")
-            print(f"Retrieval: {'ready' if output['retrieval']['ready'] else output['retrieval']['reason']}")
-            print(f"Lifecycle: {output['lifecycle']['state']}")
+            print(f"Retrieval: {'ready' if output['readiness']['diagnostics']['retrieval']['ready'] else output['readiness']['diagnostics']['retrieval']['reason']}")
+            print(f"Lifecycle: {output['readiness']['diagnostics']['lifecycle']['state']}")
             recall = output["autoRecall"]
             # Off by default: the human report is unchanged until recall is enabled or invalid.
             if recall["enabled"] or not recall["valid"]:
@@ -1371,7 +1375,7 @@ def main() -> int:
                 print(f"Pi tool exposure: {pi['toolExposure']}")
             if pi["error"]:
                 print(pi["error"], file=sys.stderr)
-            print(f"Cache exclusions: {output['cacheExclusions']['detail']}")
+            print(f"Cache exclusions: {output['readiness']['diagnostics']['cacheExclusions']['detail']}")
             readiness = output["readiness"]
             print(f"Stage: {readiness['stage']}" + (f" ({readiness['reason']})" if readiness["reason"] else ""))
             for name, capability in output["capabilities"].items():

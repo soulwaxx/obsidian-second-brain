@@ -24,9 +24,9 @@ try {
     "extensions/obsidian.ts", "hooks/obsidian-session.sh", "hooks/hooks.json",
     "agents/pi/wiki-vault.md", "agents/pi/nicobailon/wiki-vault.md", "agents/wiki-vault.md",
     "scripts/module_loading.py", "scripts/config_contract.py", "scripts/semantic_profiles.py", "scripts/loopback_url.py", "scripts/semantic_refresh.py", "scripts/semantic-chunks.py", "scripts/auto_recall.py", "scripts/wiki_lifecycle.py", "scripts/bash_wiki_warning.py", "scripts/bootstrap-vault.py",
-    "scripts/bm25-index.py", "scripts/retrieve.py", "scripts/contextual-prefix.py", "scripts/evaluate-retrieval.py", "scripts/retrieval_projection.py",
+    "scripts/bm25-index.py", "scripts/retrieval.py", "scripts/evaluate-retrieval.py", "scripts/retrieval_projection.py",
     "scripts/obsidian-second-brain.py", "scripts/obsidian-second-brain.mjs", "scripts/pi_wiki_tools.py", "scripts/evidence_reports.py", "scripts/evidence_ledger.py", "scripts/wiki_batch.py", "scripts/source_baselines.py", "scripts/source_drift.py", "scripts/retrieval_reads.py",
-    "scripts/obsidian_compat.py", "scripts/wiki_migrate.py", "scripts/wiki_history.py",
+    "scripts/obsidian_compat.py",
     "scripts/connect.py", "scripts/connect_adapters/__init__.py", "scripts/connect_adapters/spec.py",
     "skills/wiki/SKILL.md", "skills/wiki-query/SKILL.md", "skills/wiki-save/SKILL.md",
     "skills/wiki-ingest/SKILL.md", "skills/wiki-research/SKILL.md", "skills/wiki-health/SKILL.md",
@@ -35,11 +35,17 @@ try {
     "skills/wiki/scripts/okf_mw/guard.py", "skills/wiki/scripts/okf_mw/validate.py",
     "skills/wiki/scripts/okf_mw/sync.py", "skills/wiki/scripts/okf_mw/lint.py",
     "skills/wiki/scripts/okf_mw/okf_paths.py", "skills/wiki/scripts/okf_mw/ownership.py",
-    "docs/setup.md", "docs/link-migration.md", "docs/pi-tools.md", "docs/mcp.md", "docs/agents.md", "docs/source-baselines.md", "docs/source-drift.md",
+    "docs/setup.md", "docs/link-compatibility.md", "docs/pi-tools.md", "docs/mcp.md", "docs/agents.md", "docs/source-baselines.md", "docs/source-drift.md",
   ]) {
     assert.ok(files.has(resource), `missing npm resource: ${resource}`);
   }
-  assert.ok(!files.has("scripts/provision-retrieval.py"), "retired helper-copy provisioner must not ship");
+  for (const resource of [
+    "scripts/provision-retrieval.py", "scripts/retrieve.py", "scripts/contextual-prefix.py",
+    "scripts/wiki_migrate.py", "scripts/wiki_history.py", "scripts/connect_adapters/copilot_vscode.py",
+    "docs/link-migration.md",
+  ]) {
+    assert.ok(!files.has(resource), `retired npm resource must not ship: ${resource}`);
+  }
   for (const name of fs.readdirSync(path.join(root, "skills/wiki/references"))) {
     if (name.endsWith(".md")) assert.ok(files.has(`skills/wiki/references/${name}`), `missing skill reference: ${name}`);
   }
@@ -100,7 +106,7 @@ try {
   const cli = path.join(prefix, "node_modules/.bin/obsidian-second-brain");
   const doctor = JSON.parse(run(cli, ["doctor", "--json", "--config", path.join(work, "missing-config.json"), "--vault", cliVault], { cwd: work, encoding: "utf8" }));
   assert.equal(doctor.vault, fs.realpathSync(cliVault));
-  assert.equal(doctor.retrieval.indexExists, false, "installed doctor must not build a retrieval index");
+  assert.equal(doctor.readiness.diagnostics.retrieval.indexExists, false, "installed doctor must not build a retrieval index");
   const loadedSkill = path.join(installed, "skills/wiki-query/SKILL.md");
   const packageRootFromSkill = path.resolve(path.dirname(loadedSkill), "../..");
   assert.equal(packageRootFromSkill, installed, "loaded skill path must derive the active package root");
@@ -109,7 +115,7 @@ try {
     "doctor", "--json", "--config", path.join(work, "missing-config.json"), "--vault", cliVault,
   ], { cwd: work, encoding: "utf8" }));
   assert.equal(packageRelativeDoctor.vault, fs.realpathSync(cliVault));
-  assert.equal(packageRelativeDoctor.retrieval.indexExists, false, "package-relative doctor must remain read-only");
+  assert.equal(packageRelativeDoctor.readiness.diagnostics.retrieval.indexExists, false, "package-relative doctor must remain read-only");
   // The installed `connect` lists exactly the registered adapters, prints both generic MCP
   // profiles with this package's absolute launcher path, and writes nothing to the isolated HOME.
   const connectHome = path.join(work, "connect-home");
@@ -131,7 +137,7 @@ try {
   const nativeDoctor = JSON.parse(run(process.execPath, [path.join(installed, "scripts/obsidian-second-brain.mjs"), "--pi-tool", "doctor", JSON.stringify({ vault: cliVault })], { cwd: work, encoding: "utf8" }));
   assert.equal(nativeDoctor.operation, "doctor");
   assert.equal(nativeDoctor.payload.vault, fs.realpathSync(cliVault), "packed native tool uses explicit vault without npm bin lookup");
-  assert.equal(nativeDoctor.payload.schemaVersion, 1, "packed native doctor passes readiness through");
+  assert.equal(nativeDoctor.payload.schemaVersion, 2, "packed native doctor passes readiness through");
   // The installed MCP server runs from a cwd outside package and vault with the same payloads as the bridge.
   const mcpClient = startMcp({ launcher: path.join(installed, "scripts/obsidian-second-brain.mjs"), cwd: work, env });
   try {
@@ -169,7 +175,7 @@ try {
   fs.mkdirSync(readinessCwd);
   for (const command of [[cli], [process.execPath, path.join(installed, "scripts/obsidian-second-brain.mjs")]]) {
     const report = JSON.parse(run(command[0], [...command.slice(1), "doctor", "--json", "--config", path.join(work, "missing-config.json"), "--vault", readinessVault], { cwd: readinessCwd, encoding: "utf8" }));
-    assert.equal(report.schemaVersion, 1);
+    assert.equal(report.schemaVersion, 2);
     assert.equal(report.readiness.stages[0].root, installedRoot, "doctor reports the installed package root");
     assert.deepEqual([report.readiness.stage, report.readiness.reason], ["workflow", "config-missing"]);
     assert.equal(report.capabilities.spanReads.state, "ready");
@@ -301,7 +307,7 @@ try {
   assert.match(evaluatorHelp, /--vault/);
   assert.match(evaluatorHelp, /--gold/);
   run("python3", ["tests/test_retrieval_evaluation.py"], { env: { ...env, OSB_EVALUATOR_PATH: path.join(installed, "scripts/evaluate-retrieval.py") }, stdio: "inherit" });
-  for (const suite of ["test_wiki_lifecycle.py", "test_obsidian_compat.py", "test_wiki_migrate.py", "test_wiki_history.py"]) {
+  for (const suite of ["test_wiki_lifecycle.py", "test_obsidian_compat.py"]) {
     run("python3", [`tests/${suite}`], {
       env: { ...env, OSB_TEST_PACKAGE_ROOT: installed }, stdio: "inherit",
     });

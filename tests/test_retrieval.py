@@ -2,41 +2,15 @@ import importlib.util
 import json
 import os
 import shutil
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-
-
-class Ollama(BaseHTTPRequestHandler):
-    status = 200
-    redirect = None
-    seen = 0
-    inputs = []
-
-    def do_POST(self):
-        type(self).seen += 1
-        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
-        type(self).inputs = body.get("input", [])
-        if type(self).redirect:
-            self.send_response(302)
-            self.send_header("Location", type(self).redirect)
-            self.end_headers()
-            return
-        vectors = [[1, 0]] + ([[0, 1], [0.8, 0.6]] if len(type(self).inputs) == 3 else [])
-        self.send_response(type(self).status)
-        self.end_headers()
-        self.wfile.write(json.dumps({"embeddings": vectors}).encode())
-
-    def log_message(self, *_):
-        pass
 
 
 class RetrievalTests(unittest.TestCase):
@@ -56,7 +30,10 @@ class RetrievalTests(unittest.TestCase):
         subprocess.run([sys.executable, str(ROOT / "scripts/bm25-index.py"), "build", "--vault", str(self.vault)], check=True, capture_output=True)
 
     def retrieve(self, query="espresso beans", *extra, env=None):
-        return subprocess.run([sys.executable, str(ROOT / "scripts/retrieve.py"), query, "--vault", str(self.vault), *extra], text=True, capture_output=True, env=env)
+        result = subprocess.run([sys.executable, str(ROOT / "scripts/obsidian-second-brain.py"), "search", query,
+                                 "--vault", str(self.vault), "--json", *extra], text=True, capture_output=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
 
     def test_index_output_cannot_overwrite_user_pages(self):
         note = self.vault / "wiki/quickstart.md"
@@ -70,15 +47,15 @@ class RetrievalTests(unittest.TestCase):
 
     def test_ranking_and_rebuild_update(self):
         result = self.retrieve()
-        self.assertEqual(result.returncode, 0)
-        self.assertTrue(result.stdout.startswith("1. wiki/coffee.md"), result.stdout)
+        self.assertEqual(result["results"][0]["path"], "wiki/coffee.md")
         (self.vault / "wiki" / "coffee.md").unlink()
         self.build()
         result = self.retrieve("espresso")
-        self.assertIn("No indexed matches", result.stdout)
+        self.assertEqual(result["results"], [])
+        self.assertEqual(result["fallback"], "navigation")
         (self.vault / "wiki" / "new.md").write_text("espresso beans", encoding="utf-8")
         subprocess.run([sys.executable, str(ROOT / "scripts/bm25-index.py"), "update", "--vault", str(self.vault)], check=True, capture_output=True)
-        self.assertTrue(self.retrieve().stdout.startswith("1. wiki/new.md"))
+        self.assertEqual(self.retrieve()["results"][0]["path"], "wiki/new.md")
 
     def test_canonical_title_outranks_dated_snapshots_for_undated_query(self):
         canonical = self.vault / "wiki/cashflow-manager.md"
@@ -97,34 +74,46 @@ class RetrievalTests(unittest.TestCase):
         self.build()
 
         undated = self.retrieve("cashflow manager")
-        self.assertEqual(undated.returncode, 0)
-        undated_pages = [line.split("\t", 1)[0] for line in undated.stdout.splitlines()]
+        undated_pages = [item["path"] for item in undated["results"]]
         canonical_rank = next((rank for rank, page in enumerate(undated_pages, 1)
                                if page.endswith("wiki/cashflow-manager.md")), None)
-        self.assertIsNotNone(canonical_rank, undated.stdout)
-        self.assertLessEqual(canonical_rank, 3, undated.stdout)
+        self.assertIsNotNone(canonical_rank, undated)
+        self.assertLessEqual(canonical_rank, 3, undated)
 
         dated = self.retrieve("cashflow manager 2026-09-15")
-        self.assertEqual(dated.returncode, 0)
-        self.assertTrue(dated.stdout.startswith("1. wiki/cashflow-manager-2026-09-15.md"), dated.stdout)
+        self.assertEqual(dated["results"][0]["path"], "wiki/cashflow-manager-2026-09-15.md")
+        self.assertEqual(dated["results"][0]["match"], "exact-date")
+
+    def test_quoted_query_and_search_bounds(self):
+        query = '"espresso beans"'
+        quoted = self.retrieve(query)
+        self.assertEqual(quoted["query"], query)
+        self.assertEqual(quoted["results"][0]["path"], "wiki/coffee.md")
+        self.assertEqual(self.retrieve("coffee mars", "--limit", "1")["results"][0]["path"], "wiki/coffee.md")
+        self.assertEqual(len(self.retrieve("coffee mars", "--limit", "1")["results"]), 1)
+        self.assertEqual(self.retrieve("coffee mars", "--limit", "0")["results"], [])
+        oversized = self.retrieve("x" * 4001)
+        self.assertEqual(oversized["fallback"], "navigation")
+        self.assertEqual(oversized["results"], [])
+        self.assertIn("4000", oversized["reason"])
 
     def test_missing_and_corrupt_index_fall_back(self):
         self.index.unlink()
         result = self.retrieve()
-        self.assertEqual(result.returncode, 0)
-        self.assertIn("wiki/index.md navigation", result.stderr)
+        self.assertEqual(result["fallback"], "navigation")
+        self.assertIn("wiki/index.md navigation", result["reason"])
         self.index.parent.mkdir(parents=True, exist_ok=True)
         self.index.write_text("{bad", encoding="utf-8")
         result = self.retrieve()
-        self.assertEqual(result.returncode, 0)
-        self.assertIn("wiki/index.md navigation", result.stderr)
+        self.assertEqual(result["fallback"], "navigation")
+        self.assertIn("wiki/index.md navigation", result["reason"])
         huge = {"version": 1, "documents": 1, "lengths": {"wiki/coffee.md": 10**200},
                 "terms": {"espresso": {"wiki/coffee.md": 1}}}
         self.index.write_text(json.dumps(huge), encoding="utf-8")
         result = self.retrieve()
-        self.assertEqual(result.returncode, 0)
-        self.assertIn("wiki/index.md navigation", result.stderr)
-        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(result["fallback"], "navigation")
+        self.assertIn("wiki/index.md navigation", result["reason"])
+        self.assertNotIn("Traceback", result["reason"])
 
     def test_index_excludes_reserved_and_hidden_pages(self):
         excluded = ["index.md", "log.md", "_plan.md", ".raw/private.md", "topic/.hidden/page.md"]
@@ -136,7 +125,8 @@ class RetrievalTests(unittest.TestCase):
         data = json.loads(self.index.read_text(encoding="utf-8"))
         self.assertEqual(set(data["lengths"]), {"wiki/coffee.md", "wiki/planets.md"})
         result = self.retrieve("secretword")
-        self.assertIn("No indexed matches", result.stdout)
+        self.assertEqual(result["results"], [])
+        self.assertEqual(result["fallback"], "navigation")
 
         outside = self.vault / "outside"
         outside.mkdir()
@@ -147,13 +137,16 @@ class RetrievalTests(unittest.TestCase):
         self.assertFalse(any("secret.md" in page for page in data["lengths"]))
 
     def test_forged_index_paths_never_print(self):
-        forged = {"version": 1, "documents": 1, "lengths": {"wiki/../.env": 1},
-                  "terms": {"leak": {"wiki/../.env": 1}}}
+        forged = json.loads(self.index.read_text())
+        forged["documents"] = 1
+        forged["lengths"] = {"wiki/../.env": 1}
+        forged["terms"] = {"leak": {"wiki/../.env": 1}}
+        forged["sourceHashes"] = {"wiki/../.env": "0" * 64}
         self.index.write_text(json.dumps(forged), encoding="utf-8")
         result = self.retrieve("leak")
-        self.assertEqual(result.returncode, 0)
-        self.assertNotIn(".env", result.stdout)
-        self.assertIn("wiki/index.md navigation", result.stdout)
+        self.assertEqual(result["results"], [])
+        self.assertEqual(result["fallback"], "navigation")
+        self.assertIn("wiki/index.md navigation", result["reason"])
 
     def test_index_cache_parent_swap_cannot_redirect_write(self):
         outside = self.vault / "outside"
@@ -210,56 +203,6 @@ class RetrievalTests(unittest.TestCase):
         result = subprocess.run([sys.executable, str(ROOT / "scripts/bm25-index.py"), "build", "--vault", str(self.vault)], text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(sentinel.read_text(encoding="utf-8"), "unchanged")
-
-    def test_ollama_embedding_rerank_local_and_failure_fallback(self):
-        Ollama.seen = 0
-        Ollama.redirect = None
-        Ollama.status = 200
-        server = HTTPServer(("127.0.0.1", 0), Ollama)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            base = f"http://127.0.0.1:{server.server_port}"
-            ordinary = self.retrieve()
-            self.assertEqual(Ollama.seen, 0)
-            proxy_env = os.environ.copy()
-            proxy_env.update({"HTTP_PROXY": "http://127.0.0.1:1", "http_proxy": "http://127.0.0.1:1", "NO_PROXY": "", "no_proxy": ""})
-            ranked = self.retrieve("coffee mars", "--rerank", "--ollama-url", base, env=proxy_env)
-            self.assertEqual(Ollama.seen, 1)
-            self.assertTrue(ranked.stdout.startswith("1. wiki/planets.md"), ranked.stdout)
-            self.assertEqual(Ollama.inputs[0], "task: search result | query: coffee mars")
-            self.assertIn("title: none | text: coffee espresso beans roast aroma", Ollama.inputs)
-            self.assertIn("title: none | text: mars orbit planet telescope astronomy", Ollama.inputs)
-            self.assertTrue(all(len(text) <= 8000 for text in Ollama.inputs[1:]))
-            Ollama.status = 503
-            failed = self.retrieve("coffee mars", "--rerank", "--ollama-url", base)
-            self.assertIn("wiki/coffee.md", failed.stdout)
-            self.assertIn("using BM25", failed.stderr)
-            Ollama.status = 200
-            remote = self.retrieve("coffee mars", "--rerank", "--ollama-url", "http://example.com")
-            self.assertIn("using BM25", remote.stderr)
-            self.assertEqual(Ollama.seen, 2)
-
-            # A redirect to a different server is rejected, never followed.
-            redirect_target = HTTPServer(("127.0.0.1", 0), Ollama)
-            redirect_thread = threading.Thread(target=redirect_target.serve_forever, daemon=True)
-            redirect_thread.start()
-            try:
-                Ollama.redirect = f"http://127.0.0.1:{redirect_target.server_port}/api/embed"
-                before = Ollama.seen
-                redirected = self.retrieve("coffee mars", "--rerank", "--ollama-url", base)
-                self.assertIn("using BM25", redirected.stderr)
-                self.assertEqual(Ollama.seen, before + 1)
-            finally:
-                Ollama.redirect = None
-                redirect_target.shutdown()
-                redirect_thread.join()
-                redirect_target.server_close()
-        finally:
-            server.shutdown()
-            thread.join()
-            server.server_close()
-
 
 
 if __name__ == "__main__":

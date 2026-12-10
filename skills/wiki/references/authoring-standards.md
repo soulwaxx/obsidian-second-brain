@@ -111,7 +111,7 @@ relative, percent-encoded path. These files are middleware-generated — never
 author or edit an `index.md` by hand. Section hubs
 (pages with `type: index`) remain the human-authored overviews within that
 tree. This `index.md` hierarchy is what Wiki-First Answering falls back to when
-`retrieve.py` is unavailable.
+local search is unavailable.
 
 `index.md` and `log.md` are the only reserved filenames (OKF v0.2 and v0.3). `log.md` is
 hook-owned — you never write it. See Changelog & Logging in `SKILL.md`.

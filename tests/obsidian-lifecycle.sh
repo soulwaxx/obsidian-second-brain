@@ -249,25 +249,18 @@ stop_session
 [ "$(git -C "$vault" status --porcelain -- unrelated.txt | cut -c 4-)" = unrelated.txt ]
 [ "$(grep -Fc '(./topic/invalid.md)' "$vault/wiki/log.md")" -eq 1 ]
 
-# Legacy autoCommit=true cannot commit, stage, reset, or disturb unrelated staged data.
-properties=$work/auto-commit-true.json
-printf '{"vaultPath":"%s","features":{"autoCommit":true,"guard":true}}\n' "$vault" >"$properties"
-TEST_TOOL_ID=claude-fixture-tool-auto
-result=$(cd "$caller" && jq -nc --arg p "$vault/wiki/topic/auto-commit-legacy.md" --arg session "$TEST_SESSION" --arg id "$TEST_TOOL_ID" '{session_id:$session,tool_use_id:$id,tool_name:"Write",tool_input:{file_path:$p}}' | OBSIDIAN_AGENT_CONFIG=$properties OBSIDIAN_VAULT_PATH=$vault WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" prewrite)
-[ -z "$result" ]
-cat >"$vault/wiki/topic/auto-commit-legacy.md" <<'EOF'
----
-type: note
-title: Legacy Auto Commit
----
-# Legacy Auto Commit
-EOF
-(cd "$caller" && OBSIDIAN_AGENT_CONFIG=$properties OBSIDIAN_VAULT_PATH=$vault WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" postwrite "$vault/wiki/topic/auto-commit-legacy.md" --owner "claude:$TEST_SESSION" --tool "$TEST_TOOL_ID")
-staged_before=$(git -C "$vault" diff --cached --name-only)
-head_before=$(git -C "$vault" rev-parse HEAD)
-(cd "$caller" && OBSIDIAN_AGENT_CONFIG=$properties OBSIDIAN_VAULT_PATH=$vault WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" finalize --owner "claude:$TEST_SESSION")
-[ "$(git -C "$vault" diff --cached --name-only)" = "$staged_before" ]
-[ "$(git -C "$vault" rev-parse HEAD)" = "$head_before" ]
+# Removed feature names fail closed, including null, without writing or touching Git.
+for feature in autoCommit toc; do
+  properties=$work/removed-feature.json
+  printf '{"vaultPath":"%s","features":{"%s":null,"guard":true}}\n' "$vault" "$feature" >"$properties"
+  staged_before=$(git -C "$vault" diff --cached --name-only)
+  head_before=$(git -C "$vault" rev-parse HEAD)
+  result=$(cd "$caller" && jq -nc --arg p "$vault/wiki/topic/removed.md" --arg session "$TEST_SESSION" '{session_id:$session,tool_use_id:"removed",tool_name:"Write",tool_input:{file_path:$p}}' | OBSIDIAN_AGENT_CONFIG=$properties OBSIDIAN_VAULT_PATH=$vault WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" prewrite)
+  printf '%s' "$result" | grep -F 'deny' >/dev/null
+  [ ! -e "$vault/wiki/topic/removed.md" ]
+  [ "$(git -C "$vault" diff --cached --name-only)" = "$staged_before" ]
+  [ "$(git -C "$vault" rev-parse HEAD)" = "$head_before" ]
+done
 
 # Startup is a locator-only operation from an unrelated cwd.
 head_before=$(git -C "$vault" rev-parse HEAD)

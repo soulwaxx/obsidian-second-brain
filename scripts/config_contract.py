@@ -11,7 +11,7 @@ from typing import Any
 from loopback_url import validate_loopback_url
 from semantic_profiles import setting_error as profile_setting_error
 
-KNOWN_FLAGS = ("guard", "toc", "autoCommit", "retrievalRefresh")
+KNOWN_FLAGS = ("guard", "retrievalRefresh")
 PI_TOOL_EXPOSURES = ("direct", "codemode", "deferred")
 # features.autoRecall is opt-in prompt-time recall. Hooks (jq), the Pi extension
 # (TypeScript) and doctor all consume auto_recall_settings() through this module,
@@ -94,6 +94,9 @@ def load_config(path: str | Path) -> tuple[dict[str, Any] | None, str | None]:
     features = value.get("features")
     if features is not None and not isinstance(features, dict):
         return value, f"invalid {config_path}: features must be an object or null"
+    for name in ("autoCommit", "toc"):
+        if name in (features or {}):
+            return value, f"invalid {config_path}: features.{name} has been removed"
     for name in KNOWN_FLAGS:
         flag = (features or {}).get(name)
         if flag is not None and not isinstance(flag, bool):

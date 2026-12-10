@@ -89,8 +89,7 @@ No personal credentials, remote URL, or identity belongs in shipped templates.
 
 ## 4. Preview the configuration profile
 
-Use the explicit configuration option for a new integration or existing-vault
-migration:
+Use the explicit configuration option to select the vault and review setup:
 
 ```sh
 obsidian-second-brain setup --vault "$VAULT" --configure
@@ -99,18 +98,17 @@ obsidian-second-brain setup --vault "$VAULT" --configure
 Review the selected settings differences and ignore additions. Unrelated
 configuration values/private preimages are bound to the hash but not dumped in
 the preview. Setup must preserve existing notes, vault conventions, and unknown
-settings. A minimal settings profile supplies missing values; it does not reset
-existing schedules or override an existing choice to disable pushing.
+settings. A minimal Obsidian Git profile is proposed only when the profile is
+absent. Setup never changes existing plugin schedules or push policy.
 
 | Setting | Default/proposal |
 | --- | --- |
 | Agent vault selection | The explicitly selected vault |
-| Deprecated agent auto-commit | `false`; the runtime never commits even if a legacy value is `true` |
 | Obsidian Git commit/sync | Five-minute debounce after file edits stop |
 | Separate commit/push intervals | Disabled; combined commit-and-sync |
 | Separate push interval | Zero; this does not disable combined pushing |
 | Automatic pull | Eight minutes and on app startup |
-| Commit squashing | Proposed `false`, explicitly shown for review |
+| Commit squashing | `false` in a new profile; existing values are preserved |
 | Derived state exclusions | Retrieval, lifecycle tracking, and any retained non-Git ownership journal |
 
 Confirm with this plan's exact hash:
@@ -138,6 +136,11 @@ invalid field types, stop the affected wiki writes, propose the exact minimal
 repair, and obtain approval of those changes before editing only the selected
 config. Preserve unrelated fields and revalidate in the same session. Do not
 repeat an unchanged repair proposal or reset other agent/plugin settings.
+
+When upgrading from 3.x, review and remove `features.autoCommit` and
+`features.toc` from the selected integration config before installing the new
+package. These keys are rejected by name, even if set to `null`. Preserve all
+unrelated settings, including any active `pi` configuration.
 
 ## 5. Use the wiki from the source workspace
 
@@ -335,9 +338,12 @@ unverified. Whether recall improves outcomes is unmeasured; the paired evaluatio
 
 ## Readiness and next steps
 
-`doctor --json` (and Pi `wiki_doctor`) add three schema-v1 keys to the
-unchanged legacy output; the exit status is unchanged, so "not configured yet"
-still exits 0 with a valid config and supported Python.
+`doctor --json` and `wiki_doctor` report schema v2. The exit status is unchanged:
+"not configured yet" still exits 0 with a valid config and supported Python.
+`config`, `vault`, `dependencies`, and (for a selected vault) `batches` remain
+at the top level. Use `readiness.stages` for vault and wiki availability;
+cache exclusions, lifecycle state, and retrieval details now live at
+`readiness.diagnostics.{cacheExclusions,lifecycle,retrieval}`.
 
 - `capabilities` lists only shipped features: `lexicalSearch`, `spanReads`,
   `sectionReads`, `evidenceReport`, `reviewedWrites`, `sourceChecks`, and
@@ -362,7 +368,7 @@ still exits 0 with a valid config and supported Python.
   version), `vaultSelected` (with `source`: `config` or `override`),
   `scaffold` (`wiki/` and `wiki/index.md`), `workflow` (in setup order:
   Obsidian Git manifest/enabled list, which configuration apply requires;
-  config selects this vault; reviewed configuration applied; Git repository
+  config selects this vault; Git repository
   and derived-state exclusions), `pendingContent`
   (lifecycle captures), and `pendingRetrieval` (index missing, stale, or
   awaiting refresh). Each stage has `status` `ok`, `blocked`, `pending`,
@@ -557,8 +563,8 @@ Use package-owned helpers from any working directory; no scripts are copied
 into the vault by new setup:
 
 ```sh
-python3 "$PLUGIN_DIR/scripts/bm25-index.py" build --vault "$VAULT"
-python3 "$PLUGIN_DIR/scripts/retrieve.py" "query terms" --vault "$VAULT"
+node "$PLUGIN_DIR/scripts/obsidian-second-brain.mjs" build --vault "$VAULT"
+node "$PLUGIN_DIR/scripts/obsidian-second-brain.mjs" search "query terms" --vault "$VAULT"
 ```
 
 Keep `.vault-meta/retrieval/` and `.vault-meta/lifecycle/` effectively ignored.
@@ -916,26 +922,13 @@ profile, uses it only while that model's digest still verifies (otherwise BM25 o
 `configuredModel`, `migrating`). At most one previous cache exists; the switch
 consumes it, and going back to the served model deletes a half-finished migration (the
 next build or refresh run that finds the cache current). A migration decides from the
-cache's identity header and does not parse the old cache; only a cache without that
-header is parsed once to learn what it was built for.
+cache's identity header and does not parse the old cache. Rebuild old semantic
+caches that lack the current cache namespace; no vault content is migrated.
 `build --json` reports `semantic.migration` (`null`, `in-progress`, `complete`).
-`retrieve.py` (legacy, removed in a later release) does not read the configuration.
-For `--hybrid` or `--rerank`, omitting `--ollama-model` uses `embeddinggemma-2:270m`
-with the `auto` profile. An explicit model still uses raw text unless you also set `--prompt-profile`
-(for example, `--prompt-profile auto` to match a cache built with the default profile).
-
-Embedding reranking is separate and opt-in:
-
-```sh
-ollama pull embeddinggemma-2:270m
-python3 "$PLUGIN_DIR/scripts/retrieve.py" "query terms" --vault "$VAULT" --rerank
-```
-
-Start Ollama and install the model yourself. Reranking sends the query and
-candidate content only to a loopback endpoint, ignores proxies, rejects
-redirects, and falls back to BM25 when unavailable. Normal retrieval makes no
-model/network request. The legacy contextual-prefix helper is a no-op, not
-model-augmented indexing.
+Hybrid search sends only the query to the configured loopback endpoint and
+uses existing document vectors. It ignores proxies, rejects redirects, and
+keeps BM25 results when semantic retrieval is unavailable. Use `--no-hybrid`
+for BM25-only retrieval without any model or network request.
 
 ## Configure the vault agent
 

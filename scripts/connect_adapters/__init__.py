@@ -11,7 +11,6 @@ REGISTRY: list[str] = [
     #
     "connect_adapters.copilot_cli",
     #
-    "connect_adapters.copilot_vscode",
     #
     "connect_adapters.cursor",
     #

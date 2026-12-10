@@ -153,10 +153,9 @@ also report doctor readiness and next safe actions; do not run them
 implicitly. Setup preserves existing notes, indexes, and logs and does not
 initialize Git. After installing and enabling Obsidian Git, preview
 integration settings with the same command plus `--configure`; review its
-selected differences before applying with its own hash. Configuration sets
-`features.autoCommit: false`, merges portable plugin defaults and ignore rules,
-and preserves unrelated settings. The legacy flag is deprecated and never
-authorizes agent commits. See the package doc `docs/setup.md` and
+selected differences before applying with its own hash. Configuration selects
+the vault and adds ignore rules; it seeds only a missing Obsidian Git profile.
+It never authorizes agent commits. See the package doc `docs/setup.md` and
 [Git setup](references/git-setup.md).
 
 If an existing config has null or missing `vaultPath`, explicitly select the
@@ -195,13 +194,7 @@ package's `scripts/obsidian-second-brain.mjs` by following [the package-relative
 launcher procedure](references/focused-workflows.md#run-the-package-cli). That
 procedure derives an absolute package root from Claude's active skill base
 directory or Pi's loaded skill path; it does not depend on caller cwd or vault location.
-The lower-level package retrieval scripts remain available for index
-maintenance and direct retrieval:
-
-```sh
-python3 <package-dir>/scripts/bm25-index.py build --vault <vault-root>
-python3 <package-dir>/scripts/retrieve.py "query terms" --vault <vault-root>
-```
+Use the supported CLI `build` for index maintenance and `search` for retrieval.
 
 Page-level BM25 is the default and works without an embedding service. Optional
 semantic chunking requires an explicit build with an already-installed local
@@ -248,27 +241,13 @@ historical intent is not inferred. Search/doctor report old-projection caches as
 stale and never rebuild them. The private evaluation workflow (package doc `docs/retrieval-evaluation.md`)
 is separate from the deterministic boundary benchmark and normal CI.
 
-BM25 indexes Markdown directly; `contextual-prefix.py` is a hook-compatible
-no-op, not contextual or model-augmented indexing. Embedding reranking is
-optional and requires Ollama running locally plus an already-installed model.
-Install it explicitly with `ollama pull embeddinggemma-2:270m`, then opt in per query:
-
-```sh
-python3 <package-dir>/scripts/retrieve.py "query terms" --vault <vault-root> --rerank
-```
-
-Without `--rerank` or `--hybrid`, retrieval makes no Ollama request or download.
-Embedding operations default to `embeddinggemma-2:270m`; `--ollama-model` can select
-another installed model. Rebuild semantic chunks explicitly after a model change;
-old-model vectors are not compatible. Reranking
-uses Ollama's local `POST /api/embed` endpoint with `model` and `input` (see
-[Ollama Embed API](https://docs.ollama.com/api/embed)); model installation is
-explicit ([embeddinggemma-2:270m](https://ollama.com/library/embeddinggemma-2)). The
-client restricts requests to localhost/loopback, disables proxies and rejects
-redirects; there is no remote egress or automatic model download. If reranking
-is unavailable it keeps BM25 results. Missing/invalid index state and retrieval
-errors fall back to the `index.md` hierarchy. Never assume helpers exist —
-probe first.
+BM25 indexes Markdown directly without model requests. Hybrid search requires an
+installed local model and verified semantic cache. The default is
+`embeddinggemma-2:270m`; `--ollama-model` can select another installed model.
+Build compatible chunks for the new model before relying on its results.
+Requests go only to loopback, without proxies, redirects, or automatic downloads.
+Search keeps BM25 results if hybrid retrieval fails. Use `--no-hybrid` to force
+BM25 with no model request, and the `index.md` hierarchy if retrieval is unavailable.
 
 ---
 
@@ -679,18 +658,14 @@ bullets use wiki-root-relative links (for example,
 classified from pre-write existence, not Git history. New actual deletions use
 `* **Deletion**: Removed path.` with an escaped plain-text path, so the new event
 does not link to a missing file. Earlier creation/update links remain historical
-evidence; a pending pre-upgrade deletion can retain its legacy retry semantics.
+evidence.
 Finalization records
 successful content changes independently of commits, preserves prior entries,
 and avoids duplicate no-op/retry entries. The log has one writer because an
 agent prepend based on a stale read can lose lifecycle entries.
 
-A separate, explicitly approved lifecycle-owned command can migrate reviewed
-historical destinations without changing other history bytes. Follow
-reviewed link migration (package doc `docs/link-migration.md`) for its preview, exact
-hash approval, and recovery steps. Ordinary agent file tools remain prohibited
-from editing reserved logs at every depth; normal finalization never performs
-this migration implicitly.
+Reserved logs remain off limits to agent file tools at every depth. Neither
+link diagnostics nor normal finalization rewrites historical destinations.
 
 Put the rationale in the relevant source, decision, or synthesis page, not in
 an agent-generated commit message or a direct edit to `log.md`.

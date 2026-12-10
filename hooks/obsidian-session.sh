@@ -302,7 +302,7 @@ start)
   fi
   if [ -n "$config_error" ]; then
     printf 'Obsidian integration configuration needs repair: %s\n' "$config_error"
-    printf 'Stop wiki writes. Propose the exact minimal change to the selected integration config, preserve unrelated fields, and obtain explicit approval for those changes. Edit only that config; revalidate it in this session before resuming. Do not reset settings or enable autoCommit.\n'
+    printf 'Stop wiki writes. Propose the exact minimal change to the selected integration config, preserve unrelated fields, and obtain explicit approval for those changes. Edit only that config; revalidate it in this session before resuming. Do not reset settings.\n'
   fi
   printf 'Configured Obsidian wiki: %s/wiki (OKF v0.3; writes are guarded and validated; sync is Obsidian Git-owned).\n' "$vault"
   printf 'Selected Obsidian integration config: %s (OBSIDIAN_AGENT_CONFIG selects this file; OBSIDIAN_VAULT_PATH overrides vaultPath).\n' "$properties"

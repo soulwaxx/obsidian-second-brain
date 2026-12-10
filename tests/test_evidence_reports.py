@@ -33,6 +33,16 @@ class EvidenceReportTests(unittest.TestCase):
         self.config = self.root / "properties.json"
         self.config.write_text(json.dumps({"vaultPath": str(self.vault)}), encoding="utf-8")
 
+    def test_string_sources_follow_declared_bundle_version(self):
+        wiki = self.vault / "wiki"
+        (wiki / "page.md").write_text("---\ntype: note\nsources: [old-source]\n---\n# Page\n")
+        for version, expected in (("0.2", "legacy-source-unchecked"), ("0.3", "invalid-legacy-provenance")):
+            (wiki / "index.md").write_text(f'---\nokf_version: "{version}"\n---\n')
+            report = MODULE.build_report(self.vault)
+            page = next(item for item in report["pages"] if item["path"] == "wiki/page.md")
+            self.assertEqual(page["references"][0]["state"], expected)
+            self.assertEqual("invalid-legacy-provenance" in page["issues"], version == "0.3")
+
     def write_record(self, record):
         path = self.vault / LEDGER.record_path(record)
         path.parent.mkdir(parents=True, exist_ok=True)
