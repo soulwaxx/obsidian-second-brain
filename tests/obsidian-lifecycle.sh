@@ -698,7 +698,8 @@ heal_config=$work/heal-properties.json
 printf '{"vaultPath":"%s"}\n' "$heal" >"$heal_config"
 heal_start() { (cd "$caller" && OBSIDIAN_AGENT_CONFIG=$heal_config WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" start 2>/dev/null); }
 heal_pages=$(cd "$heal" && find . -path ./.vault-meta -prune -o -type f -exec shasum {} + | sort)
-heal_start | grep -Fq 'Configured Obsidian wiki:'
+# Drain startup output so grep cannot SIGPIPE the hook before self-heal runs.
+heal_start | grep -F 'Configured Obsidian wiki:' >/dev/null
 jq -e '.sourceHashes | has("wiki/heal.md")' "$heal/.vault-meta/retrieval/bm25.json" >/dev/null
 [ "$(find "$heal/.vault-meta" -type f | grep -vc '/retrieval/')" = 0 ]
 [ "$(cd "$heal" && find . -path ./.vault-meta -prune -o -type f -exec shasum {} + | sort)" = "$heal_pages" ]

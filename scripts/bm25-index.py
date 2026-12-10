@@ -11,6 +11,7 @@ import stat
 import time
 from pathlib import Path
 
+from config_contract import SEMANTIC_DEFAULTS
 import retrieval_projection as projection
 
 TOKEN = re.compile(r"[\w]+", re.UNICODE)
@@ -363,7 +364,7 @@ def main():
     parser.add_argument("--semantic-chunks", action="store_true", help="also explicitly build optional local semantic chunk cache")
     parser.add_argument("--config", type=Path, help="config JSON whose features.semantic supplies the semantic build defaults (default: OBSIDIAN_AGENT_CONFIG or the standard user config)")
     parser.add_argument("--ollama-url", help="loopback Ollama URL for explicit semantic chunk builds (default: features.semantic.ollamaUrl, http://127.0.0.1:11434)")
-    parser.add_argument("--ollama-model", help="already-installed embedding model; no download is attempted (default: features.semantic.model, embeddinggemma-2:270m)")
+    parser.add_argument("--ollama-model", help=f"already-installed embedding model; no download is attempted (default: features.semantic.model, {SEMANTIC_DEFAULTS['model']})")
     parser.add_argument("--prompt-profile", help="embedding prompt profile: auto, none, a built-in name (default: features.semantic.promptProfile, auto)")
     parser.add_argument("--timeout", type=float, help="model-identity timeout in seconds (default: features.semantic.queryTimeout, 8)")
     parser.add_argument("--batch-size", type=int, help="maximum inputs per embedding request (default: features.semantic.batchSize, 16)")

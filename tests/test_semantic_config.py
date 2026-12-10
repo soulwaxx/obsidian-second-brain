@@ -372,6 +372,9 @@ class ProfileTests(Base):
         lost = self.search("alpha")
         self.assertEqual((lost["fallback"], lost["fallbackReason"]), ("bm25", "model-unverified"))
         self.assertIn("build --semantic-chunks", lost["semanticError"])
+        override = self.search("alpha", "--ollama-model", "another-model")
+        self.assertEqual(override["fallback"], "bm25")
+        self.assertNotIn("build --semantic-chunks", override["semanticError"])
 
     def test_document_and_query_prefixes_are_sent_and_never_stored_in_chunk_text(self):
         self.standard_pages()

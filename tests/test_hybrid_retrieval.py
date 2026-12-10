@@ -56,6 +56,7 @@ class QueryEmbedding(BaseHTTPRequestHandler):
     model_digest = "digest"
     model_name = "fixture"
     requested_models = []
+    requested_inputs = []
     failing = False
     tags_failing = False
 
@@ -75,6 +76,7 @@ class QueryEmbedding(BaseHTTPRequestHandler):
         type(self).post_paths.append(self.path)
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         type(self).requested_models.append(payload["model"])
+        type(self).requested_inputs.append(payload["input"])
         if type(self).failing:
             self.send_response(503)
             self.end_headers()
@@ -108,6 +110,7 @@ class HybridRetrievalTests(unittest.TestCase):
         QueryEmbedding.model_digest = "digest"
         QueryEmbedding.model_name = "fixture"
         QueryEmbedding.requested_models = []
+        QueryEmbedding.requested_inputs = []
         QueryEmbedding.failing = False
         QueryEmbedding.tags_failing = False
         self.server = HTTPServer(("127.0.0.1", 0), QueryEmbedding)
@@ -335,7 +338,7 @@ class HybridRetrievalTests(unittest.TestCase):
             if "--json" in command:
                 self.assertEqual(json.loads(result.stdout)["fallback"], "hybrid")
             else:
-                self.assertIn("\t", result.stdout)
+                self.assertIn("\tsemantic\t", result.stdout)
         with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
             module = load_source("default_model_cli", str(CLI))
             response = module.search(self.vault.resolve(), "paraphrase solution", 10,
@@ -344,6 +347,35 @@ class HybridRetrievalTests(unittest.TestCase):
         self.assertEqual(set(QueryEmbedding.requested_models), {model})
         self.assertEqual(cache_path.read_bytes(), before, "queries do not rebuild or migrate caches")
         self.assertTrue(all(path == "/api/embed" for path in QueryEmbedding.post_paths), "no model pull")
+
+    def test_legacy_rerank_uses_default_prefixes_but_preserves_explicit_model_inputs(self):
+        default = self.retrieve("--rerank", "--ollama-url", self.url)
+        explicit = self.retrieve("--rerank", "--ollama-url", self.url, "--ollama-model", "embeddinggemma-2:270m")
+        for result in (default, explicit):
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("cosine=", result.stdout)
+        self.assertEqual(QueryEmbedding.requested_models, ["embeddinggemma-2:270m"] * 2)
+        prefixed, raw = QueryEmbedding.requested_inputs
+        self.assertEqual(len(raw), 2)
+        self.assertEqual(raw[0], "paraphrase solution")
+        self.assertEqual(prefixed, ["task: search result | query: " + raw[0], "title: none | text: " + raw[1]])
+
+    def test_legacy_retrieve_preserves_raw_explicit_model_and_accepts_profile_override(self):
+        model = "embeddinggemma-2:270m"
+        QueryEmbedding.model_name = model
+        args = ("--hybrid", "--ollama-url", self.url, "--ollama-model", model)
+        CHUNKS.build(self.vault, self.url, model)
+        raw = self.retrieve(*args)
+        self.assertEqual(raw.returncode, 0, raw.stderr)
+        self.assertIn("\tsemantic\t", raw.stdout)
+
+        config = str(self.vault / "absent-fixture-config.json")
+        subprocess.run([sys.executable, str(INDEXER), "build", "--vault", str(self.vault),
+                        "--semantic-chunks", "--ollama-url", self.url, "--config", config],
+                       check=True, capture_output=True)
+        auto = self.retrieve(*args, "--prompt-profile", "auto")
+        self.assertEqual(auto.returncode, 0, auto.stderr)
+        self.assertIn("\tsemantic\t", auto.stdout)
 
     def test_default_model_preserves_old_model_cache_and_explicit_nomic_override(self):
         old_model = "nomic-embed-text"

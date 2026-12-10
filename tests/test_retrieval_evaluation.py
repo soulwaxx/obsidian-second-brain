@@ -408,6 +408,14 @@ class EvaluationTests(unittest.TestCase):
                 (vault / "wiki/other.md").write_text("# Other\n" + "\n".join(
                     f"Paragraph {index}. " + ("distinct semantic content " * 35) for index in range(8)))
                 E.CLI.INDEX_MODULE.build(vault)
+                model = "embeddinggemma-2:270m"
+                QueryEmbedding.model_name = model
+                E.CHUNKS.build(vault, url, model, prompt=E.PROFILES.resolve_profile("auto", model))
+                default = E.evaluate(vault, gold, live=True, endpoint=url)
+                self.assertTrue(all(row["semanticStatus"] == "complete" for row in default["queries"]))
+                raw = E.evaluate(vault, gold, live=True, endpoint=url, prompt={})
+                self.assertTrue(all(row["semanticStatus"] == "unavailable" for row in raw["queries"]))
+                QueryEmbedding.model_name = "fixture"
                 E.CHUNKS.build(vault, url, "fixture")
                 complete = E.evaluate(vault, gold, live=True, model="fixture", endpoint=url)
                 self.assertTrue(all(row["semanticStatus"] == "complete" for row in complete["queries"]))

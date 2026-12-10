@@ -676,8 +676,8 @@ verified hybrid is the default:
 ```sh
 python3 <package-dir>/scripts/obsidian-second-brain.py build --vault <vault-root> \
   --semantic-chunks --ollama-model <installed-model>
-python3 <package-dir>/scripts/retrieve.py "query terms" --vault <vault-root> \
-  --hybrid --ollama-model <installed-model>
+python3 <package-dir>/scripts/obsidian-second-brain.py search "query terms" \
+  --vault <vault-root> --hybrid --ollama-model <installed-model>
 ```
 
 Without `features.semantic.refresh` these are **manual document builds**, not background inference. Exact projected
@@ -919,9 +919,10 @@ next build or refresh run that finds the cache current). A migration decides fro
 cache's identity header and does not parse the old cache; only a cache without that
 header is parsed once to learn what it was built for.
 `build --json` reports `semantic.migration` (`null`, `in-progress`, `complete`).
-`retrieve.py` (legacy, removed in a later release) does not read the configuration; its
-`--ollama-model` defaults to `embeddinggemma-2:270m` and it embeds queries with that
-model's `auto` profile.
+`retrieve.py` (legacy, removed in a later release) does not read the configuration.
+For `--hybrid` or `--rerank`, omitting `--ollama-model` uses `embeddinggemma-2:270m`
+with the `auto` profile. An explicit model still uses raw text unless you also set `--prompt-profile`
+(for example, `--prompt-profile auto` to match a cache built with the default profile).
 
 Embedding reranking is separate and opt-in:
 
