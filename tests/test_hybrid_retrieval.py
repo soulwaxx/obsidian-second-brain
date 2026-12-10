@@ -156,6 +156,18 @@ class HybridRetrievalTests(unittest.TestCase):
         repeated = self.retrieve("--hybrid", "--limit", "10", "--ollama-url", self.url, "--ollama-model", "fixture")
         self.assertEqual(repeated["results"], hybrid["results"], "fused ranking and ties are deterministic")
 
+    def test_incomplete_page_record_does_not_discard_valid_hybrid_evidence(self):
+        cache_path = self.vault / CHUNKS.DEFAULT_CACHE
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        del cache["pages"]["wiki/lexical.md"]["inputHashes"]
+        CHUNKS.publish_cache(self.vault, cache)
+        result = self.retrieve("--hybrid", "--ollama-url", self.url, "--ollama-model", "fixture")
+        self.assertEqual(result["fallback"], "hybrid")
+        self.assertEqual(result["semanticCoverage"]["indexed"], 1)
+        matches = {item["path"]: item["match"] for item in result["results"]}
+        self.assertEqual(matches["wiki/semantic-target.md"], "semantic")
+        self.assertEqual(matches["wiki/lexical.md"], "bm25")
+
     def test_stale_chunk_is_excluded_but_rebuilt_page_level_bm25_is_current(self):
         target = self.vault / "wiki/semantic-target.md"
         target.write_text("# Updated\nparaphrase solution now lexical\n", encoding="utf-8")

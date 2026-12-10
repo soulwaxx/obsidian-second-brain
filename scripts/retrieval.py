@@ -181,9 +181,7 @@ def _valid_semantic_pages(vault, model, endpoint, timeout, coverage=None, prompt
     held = chunk_module.cache_identity(cache)
     if (held is None or not isinstance(cache.get("inputVectors"), dict)
             or cache["inputVectors"].get("version") != 1
-            or not isinstance(cache["inputVectors"].get("vectors"), dict)
-            or any(not isinstance(entry, dict) or not isinstance(entry.get("inputHashes"), list)
-                   for entry in cache["pages"].values())):
+            or not isinstance(cache["inputVectors"].get("vectors"), dict)):
         status["reason"] = "cache-incompatible"
         return report({}, cache["pages"])
     scheme = chunk_module.input_scheme(prompt)
@@ -208,7 +206,8 @@ def _valid_semantic_pages(vault, model, endpoint, timeout, coverage=None, prompt
         if rel.is_absolute() or ".." in rel.parts or not rel.parts or rel.parts[0] != "wiki":
             continue
         source_path = vault / rel
-        if not _index_module.eligible(source_path, vault) or not isinstance(entry, dict):
+        if (not _index_module.eligible(source_path, vault) or not isinstance(entry, dict)
+                or not isinstance(entry.get("inputHashes"), list)):
             continue
         if entry.get("model") != model or entry.get("inputScheme") != scheme:
             continue
