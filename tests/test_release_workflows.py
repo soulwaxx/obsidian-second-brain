@@ -36,11 +36,14 @@ for workflow in workflows.values():
 
 assert checks['name'] == 'CI'
 assert 'push' not in checks['on']
-assert set(checks['on']['pull_request']['types']) == {'opened', 'synchronize', 'reopened'}
+assert set(checks['on']['pull_request']['types']) == {
+    'opened', 'synchronize', 'reopened', 'ready_for_review', 'converted_to_draft',
+}
 assert {'merge_group', 'workflow_dispatch'} <= checks['on'].keys()
 assert checks['concurrency']['cancel-in-progress'] == 'true'
 assert set(checks['jobs']) == {'test', 'ci'}
 job = checks['jobs']['test']
+assert job['if'] == "github.event_name != 'pull_request' || !github.event.pull_request.draft"
 matrix = job['strategy']['matrix']
 assert set(matrix) == {'os', 'python-version'}
 assert matrix['os'] == ['ubuntu-latest', 'macos-latest']
@@ -107,6 +110,8 @@ for result in ('success', 'failure', 'skipped', 'cancelled'):
     checked = subprocess.run(['bash', '-eo', 'pipefail', '-c', gate['steps'][0]['run']],
                              env={**os.environ, 'TEST_RESULT': result})
     assert (checked.returncode == 0) == (result == 'success')
+# A skipped draft matrix cannot certify a source tree. No later evidence
+# step may bypass the failed gate with its own status-check function.
 record = next(step for step in gate['steps'] if 'release-source.mjs record' in step.get('run', ''))
 assert record['if'] == "github.event_name == 'pull_request'"
 assert record['env'] == {
@@ -118,6 +123,7 @@ artifact = gate['steps'][-1]
 assert artifact['uses'].startswith('actions/upload-artifact@')
 assert artifact['with']['name'] == 'verified-source-${{ github.run_attempt }}'
 assert artifact['with']['if-no-files-found'] == 'error'
+assert artifact['if'] == "github.event_name == 'pull_request'"
 
 assert release['on']['push'] == {'branches': ['main']}
 assert 'workflow_run' not in release['on']
