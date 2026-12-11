@@ -9,7 +9,7 @@ Every target below was checked against the current official documentation (see d
   https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions
 - Skills: `~/.copilot/skills/` (personal skills). The docs name `COPILOT_HOME` as the override of the whole
   configuration directory, which lists `skills/`; the skills pages themselves only spell out `~/.copilot/skills`.
-  https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills
+  https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills (also ~/.agents/skills)
   https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference
 Detection only looks at the configuration directory; the `copilot` binary is never run.
 """
@@ -34,7 +34,7 @@ ADAPTER = Adapter(
         entry=lambda command, env: {"type": "local", "command": command[0], "args": command[1:], "env": env, "tools": ["*"]},
     ),
     rules=RulesTarget(path=lambda home, env: copilot_home(home, env) / "copilot-instructions.md"),
-    skills=SkillsTarget(path=lambda home, env: copilot_home(home, env) / "skills"),
+    skills=SkillsTarget(path=lambda home, env: copilot_home(home, env) / "skills", also_read=(".agents/skills",)),
     notes=(
         "Start a new Copilot CLI session so it loads the MCP server, the instructions and the skills (`/skills reload` loads skills in a running session).",
         "VS Code's Copilot harness reads this same `mcp-config.json`, `copilot-instructions.md` and skills folder, so this one connection also covers VS Code.",
