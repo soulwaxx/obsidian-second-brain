@@ -33,6 +33,7 @@ On a clean checkout, install the TypeBox test dependency as CI does: `npm instal
 ```sh
 npm run release:check
 npm test
+npm run test:pi-runtime -- --require-runtime
 npm run test:release
 npm run test:package
 claude plugin validate .

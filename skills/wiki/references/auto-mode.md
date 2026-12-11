@@ -16,7 +16,7 @@ provide web search, web fetching, or source capture.
    page, not an immutable source capture.
 
 Plan in proportion to the task. A temporary `wiki/_plan.md` can help with a
-multi-page investigation; delete it before finishing. Follow the existing vault
+multi-page investigation in a hook-guarded client; delete it before finishing. MCP-only agents cannot create or delete `_plan.md`; plan outside the vault. Follow the existing vault
 contract, [authoring standards](authoring-standards.md), and
 [research discipline](research-discipline.md). Preserve contradictory evidence
 and cite only sources actually inspected. Ask before expanding the topic or

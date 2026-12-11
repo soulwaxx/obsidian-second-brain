@@ -4,3 +4,8 @@
 /.github/release-tools/node_modules/
 /package-lock.json
 /*.tgz
+
+__pycache__/
+.DS_Store
+.pytest_cache/
+.pi/
