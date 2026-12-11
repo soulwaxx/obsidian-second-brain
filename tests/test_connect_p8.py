@@ -2,6 +2,7 @@
 import json
 import sys
 import tomllib
+from unittest import mock
 from pathlib import Path
 from test_connect import ConnectCase
 
@@ -78,4 +79,67 @@ class P8Tests(ConnectCase):
         (shared / 'SKILL.md').write_text('external')
         self.assertIn('wiki', self.preview('copilot-cli')['plan']['skillsElsewhere']['copilot-cli'])
 
+    def test_adopted_codex_legacy_entry_is_not_replaced(self):
+        self.registry[:] = ['connect_adapters.codex']
+        self.apply('codex')
+        path = self.home / '.codex/config.toml'
+        entry = tomllib.loads(path.read_text())['mcp_servers']['obsidian-wiki']
+        entry.pop('tool_timeout_sec'); entry.pop('tools')
+        path.write_text(connect_module.toml_block(('mcp_servers',), 'obsidian-wiki', entry))
+        manifest = json.loads(self.manifest.read_text())
+        manifest['agents']['codex']['mcp'].update(adopted=True, entrySha256=connect_module.entry_hash(entry))
+        self.manifest.write_text(json.dumps(manifest))
+        before = path.read_bytes()
+        self.refused('codex')
+        self.assertEqual(path.read_bytes(), before)
+        self.apply('codex', extra=('--remove',))
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_crlf_trailing_blank_lines_roundtrip(self):
+        path = self.json_dir / 'RULES.md'
+        self.json_dir.mkdir()
+        original = b'Existing rules\r\n\r\n\r\n'
+        path.write_bytes(original)
+        self.apply('fixture-json')
+        self.apply('fixture-json', extra=('--remove',))
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_native_mcp_shadow_is_manual(self):
+        self.registry[:] = ['connect_adapters.opencode']
+        path = self.home / '.config/opencode/opencode.json'
+        path.parent.mkdir(parents=True)
+        original = json.dumps({'mcp': {'servers': {'obsidian-wiki': {'type': 'local', 'command': ['mine']}}}})
+        path.write_text(original)
+        self.assertEqual(self.status()['agents']['opencode']['state'], 'manual-only')
+        self.refused('opencode')
+        self.assertEqual(path.read_text(), original)
+
+    def test_later_opencode_wildcard_drifts(self):
+        self.registry[:] = ['connect_adapters.opencode']
+        self.apply('opencode')
+        path = self.home / '.config/opencode/opencode.json'
+        doc = json.loads(path.read_text())
+        doc['permission']['obsidian-wiki_*'] = 'allow'
+        path.write_text(json.dumps(doc))
+        self.assertEqual(self.status()['agents']['opencode']['state'], 'stale')
+        before = path.read_bytes()
+        self.refused('opencode')
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_concurrent_save_during_staging(self):
+        path = self.root / 'file'
+        path.write_bytes(b'old')
+        real_fsync = connect_module.os.fsync
+        def save(fd):
+            real_fsync(fd)
+            path.write_bytes(b'user save')
+        with mock.patch.object(connect_module.os, 'fsync', side_effect=save):
+            with self.assertRaises(connect_module.ConnectError):
+                connect_module.write_atomic(path, b'new', 0o600, b'old')
+        self.assertEqual(path.read_bytes(), b'user save')
+
 import connect as connect_module
+
+if __name__ == '__main__':
+    import unittest
+    unittest.main()
