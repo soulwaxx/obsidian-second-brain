@@ -31,13 +31,24 @@ class EvidenceLedgerTests(unittest.TestCase):
         self.config.write_text(json.dumps({"vaultPath": str(self.vault)}), encoding="utf-8")
 
     def test_source_identity_and_content_hash_are_stable(self):
-        source_a = LEDGER.make_source("file:///notes/a.txt", b"source bytes")
-        source_b = LEDGER.make_source("file:///notes/a.txt", b"source bytes")
-        source_changed = LEDGER.make_source("file:///notes/a.txt", b"changed")
+        source_a = LEDGER.make_source("https://example.test/notes/a.txt", b"source bytes")
+        source_b = LEDGER.make_source("https://example.test/notes/a.txt", b"source bytes")
+        source_changed = LEDGER.make_source("https://example.test/notes/a.txt", b"changed")
         self.assertEqual(source_a["id"], source_b["id"])
         self.assertNotEqual(source_a["id"], source_changed["id"])
         self.assertEqual(source_a["contentHash"], "sha256:" + hashlib.sha256(b"source bytes").hexdigest())
         LEDGER.validate_record(source_a, expected_id=source_a["id"])
+
+    def test_new_source_locators_refuse_private_paths(self):
+        for locator in ("/Users/example/private", "~/private", "~other/private", "file:///tmp/x", "FILE:secret", "C:\\private"):
+            with self.subTest(locator=locator), self.assertRaises(LEDGER.LedgerError):
+                LEDGER.make_source(locator, b"x")
+            digest = "sha256:" + "a" * 64
+            record = {"schema": LEDGER.SCHEMA, "kind": "source", "id": LEDGER.source_identity(locator, digest),
+                      "locator": locator, "contentHash": digest, "freshness": "unknown", "review": {"status": "unreviewed"}}
+            LEDGER.validate_record(record, check_source_identity=False)
+        for locator in ("https://example.test/a", "local:root/path", "doi:10.1/test", "relative/path"):
+            LEDGER.make_source(locator, b"x")
 
     def test_source_id_must_equal_the_identity_source_check_recomputes(self):
         source = LEDGER.make_source("https://example.test/doc", b"x")

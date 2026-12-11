@@ -511,6 +511,52 @@ class SourceDriftTests(unittest.TestCase):
         self.assertEqual(result["assets"][0]["state"], "unsafe-unresolvable")
         self.assertEqual(result["assets"][0]["reason"], "unsafe-path")
 
+    def test_attachment_names_are_not_page_errors(self):
+        (self.vault / "wiki" / "cafe\u0301.pdf").write_bytes(b"attachment")
+        result = DRIFT.check(self.vault, "root-notes", self.source)
+        self.assertTrue(result["complete"], result["issues"])
+
+    def test_unsafe_page_name_reports_parent_only(self):
+        folder = self.vault / "wiki" / "nested"
+        folder.mkdir()
+        (folder / "bad\x01.md").write_text("---\ntype: Note\n---\n", encoding="utf-8")
+        result = DRIFT.check(self.vault, "root-notes", self.source)
+        issues = [item for item in result["issues"] if item.get("reason") == "unsafe-page-name"]
+        self.assertTrue(issues)
+        self.assertEqual(issues[0]["path"], "wiki/nested")
+
+    def test_cli_reports_bounded_cause_for_symlinked_source_root(self):
+        link = self.base / "alias"
+        link.symlink_to(self.source, target_is_directory=True)
+        result = subprocess.run([sys.executable, str(CLI), "source-check", "--vault", str(self.vault),
+                                 "--root-id", "root-notes", "--source-root", str(link), "--json"],
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        payload = json.loads(result.stdout)
+        issue = next(item for item in payload["issues"] if item["reason"] == "selected-root-unavailable")
+        self.assertEqual(issue["cause"], "unsafe-path")
+        self.assertNotIn(str(self.base), result.stdout)
+
+    def test_page_sibling_listings_are_bounded_per_directory(self):
+        wiki = self.vault / "wiki"
+        inode = wiki.stat().st_ino
+        original = os.listdir
+        def run(count):
+            for i in range(count):
+                (wiki / f"page-{i}.md").write_text("---\ntype: concept\n---\n", encoding="utf-8")
+            calls = []
+            def counted(path):
+                if isinstance(path, int) and os.fstat(path).st_ino == inode:
+                    calls.append(1)
+                return original(path)
+            with mock.patch.object(os, "listdir", side_effect=counted):
+                result = DRIFT.check(self.vault, "root-notes", self.source)
+            self.assertTrue(result["complete"], result["issues"])
+            return len(calls)
+        small = run(20)
+        large = run(200)
+        self.assertLessEqual(large, small + 2)
+
     def test_non_nfc_selected_locator_is_refused(self):
         decomposed = "notes/e\u0301.txt"
         self.setup_asset(locator=decomposed)
