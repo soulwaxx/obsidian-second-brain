@@ -58,6 +58,60 @@ class WikiBatchTests(unittest.TestCase):
                 info.st_mode, info.st_mtime_ns, content)
         return result
 
+    def test_unicode_identity_and_new_names(self):
+        nfd = "cafe\u0301"
+        nfc = "caf\u00e9"
+        with self.assertRaises(MODULE.BatchError):
+            self.inspect(self.bundle(self.operation(f"wiki/{nfc}.md"), self.operation(f"wiki/{nfd}.md")))
+        for path in (f"wiki/{nfd}.md", "wiki/invalid\x01.md", f"wiki/new/{nfd}/a.md"):
+            with self.subTest(path=path), self.assertRaises(MODULE.BatchError):
+                self.inspect(self.bundle(self.operation(path)))
+        existing = self.vault / "wiki" / (nfd + ".md")
+        existing.write_text(PAGE_A)
+        spelling = next(p.name for p in (self.vault / "wiki").iterdir())
+        self.inspect(self.bundle(self.operation("wiki/" + spelling, PAGE_B, MODULE.sha(PAGE_A.encode()))))
+        alternate = nfc + ".md" if spelling != nfc + ".md" else nfd + ".md"
+        with self.assertRaises(MODULE.BatchError):
+            self.inspect(self.bundle(self.operation("wiki/" + alternate, PAGE_B, MODULE.sha(PAGE_A.encode()))))
+
+    def test_foreign_pending_capture_refused_without_journal(self):
+        bundle = self.bundle(self.operation())
+        plan = self.inspect(bundle)
+        args = argparse.Namespace(vault=str(self.vault), cwd=str(self.vault), path=str(self.vault / "wiki/other.md"),
+                                  owner="foreign", tool="write")
+        MODULE.LIFECYCLE.capture(args)
+        with self.assertRaisesRegex(MODULE.BatchError, "another writer"):
+            MODULE.apply(self.vault, bundle, self.config, plan["planHash"])
+        self.assertEqual(list((self.vault / ".vault-meta/lifecycle/batches").glob("*.json")), [])
+
+    def test_modes_existing_and_new_honor_umask(self):
+        target = self.vault / "wiki/old.md"
+        target.write_text(PAGE_A)
+        target.chmod(0o640)
+        bundle = self.bundle(self.operation("wiki/old.md", PAGE_B, MODULE.sha(PAGE_A.encode())),
+                             self.operation("wiki/newdir/new.md"))
+        plan = self.inspect(bundle)
+        previous = os.umask(0o027)
+        try:
+            MODULE.apply(self.vault, bundle, self.config, plan["planHash"])
+        finally:
+            os.umask(previous)
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
+        self.assertEqual(stat.S_IMODE((self.vault / "wiki/newdir").stat().st_mode), 0o750)
+        self.assertEqual(stat.S_IMODE((self.vault / "wiki/newdir/new.md").stat().st_mode), 0o640)
+
+    def test_bridge_classifies_lifecycle_failure_after_journal(self):
+        bridge = load_source("batch_bridge_fixture", str(ROOT / "scripts/pi_wiki_tools.py"))
+        self.config.write_text(json.dumps({"vaultPath": str(self.vault)}))
+        bundle = self.bundle(self.operation())
+        plan = self.inspect(bundle)
+        with mock.patch.object(bridge, "load_source", return_value=MODULE), \
+             mock.patch.object(bridge.cli, "config_path", return_value=self.config), \
+             mock.patch.object(MODULE, "_publish", side_effect=MODULE.LIFECYCLE.LifecycleError("fixture")):
+            result = bridge.run_batch("batch-apply", {"operations": bundle["operations"], "planHash": plan["planHash"]})
+        self.assertEqual(result["code"], "batch-interrupted")
+        self.assertEqual(len(list((self.vault / ".vault-meta/lifecycle/batches").glob("*.json"))), 1)
+
     def test_ledger_hardlink_rejection_is_opt_in_and_precedes_byte_reads(self):
         evidence = self.vault / "wiki/meta/evidence"
         evidence.mkdir(parents=True)

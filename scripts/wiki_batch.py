@@ -28,6 +28,7 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 MIDDLEWARE = PACKAGE_ROOT / "skills/wiki/scripts/okf_mw"
 SECRETS = load_source("wiki_batch_secret_scan", str(MIDDLEWARE / "secret_scan.py"))
 OWNERSHIP = load_source("wiki_batch_ownership", str(MIDDLEWARE / "ownership.py"))
+PATHS = load_source("wiki_batch_paths", str(MIDDLEWARE / "okf_paths.py"))
 BM25_SCRIPT = PACKAGE_ROOT / "scripts/bm25-index.py"
 # `okf-upgrade` is CLI-only (never an MCP or Pi tool): wiki-page rules plus the root `wiki/index.md`, whose
 # `okf_version` only that command changes (`scripts/okf_upgrade.py`).
@@ -121,18 +122,18 @@ def _validate_paths(operations: list[dict], authority: str) -> None:
         if rel.is_absolute() or "\\" in raw or not raw or rel.as_posix() != raw:
             raise BatchError("destination must be a canonical vault-relative POSIX path")
         _authority_path(authority, rel)
-        key = "/".join(part.casefold() for part in rel.parts)
+        key = "/".join(PATHS.path_identity(part) for part in rel.parts)
         if key in folded:
             raise BatchError(f"duplicate or case-colliding destinations: {folded[key]} and {raw}")
         folded[key] = raw
         for depth in range(1, len(rel.parts)):
             prefix = rel.parts[:depth]
-            folded_prefix = "/".join(part.casefold() for part in prefix)
+            folded_prefix = "/".join(PATHS.path_identity(part) for part in prefix)
             spelling = "/".join(prefix)
             prior = directory_spellings.setdefault(folded_prefix, spelling)
             if prior != spelling:
                 raise BatchError(f"case-insensitive directory collision: {prior} and {spelling}")
-        parts_by_path.append((raw, tuple(part.casefold() for part in rel.parts)))
+        parts_by_path.append((raw, tuple(PATHS.path_identity(part) for part in rel.parts)))
     for i, (left, left_parts) in enumerate(parts_by_path):
         for right, right_parts in parts_by_path[i + 1:]:
             shorter = min(len(left_parts), len(right_parts))
@@ -149,17 +150,21 @@ def _target(vault: Path, raw: str, authority: str, create_dirs: bool = False, al
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(vault, flags)
     try:
-        for part in rel.parts[:-1]:
+        for depth, part in enumerate(rel.parts[:-1]):
             names = os.listdir(fd)
-            if part not in names and any(name.casefold() == part.casefold() for name in names):
+            if any(name != part and PATHS.path_identity(name) == PATHS.path_identity(part) for name in names):
                 raise BatchError(f"case-insensitive destination collision at {part}")
+            if part not in names and not PATHS.is_valid_new_name(part):
+                raise BatchError(f"invalid new destination name: {part!r}")
             try:
                 child = os.open(part, flags, dir_fd=fd)
             except FileNotFoundError:
                 if create_dirs:
-                    os.mkdir(part, 0o700, dir_fd=fd)
+                    os.mkdir(part, 0o777, dir_fd=fd)
                     child = os.open(part, flags, dir_fd=fd)
                 elif allow_missing:
+                    if any(not PATHS.is_valid_new_name(item) for item in rel.parts[depth + 1:]):
+                        raise BatchError("invalid new destination name")
                     os.close(fd)
                     return vault / Path(*rel.parts), None, rel.parts[-1]
                 else:
@@ -170,8 +175,10 @@ def _target(vault: Path, raw: str, authority: str, create_dirs: bool = False, al
             fd = child
         name = rel.parts[-1]
         names = os.listdir(fd)
-        if name not in names and any(item.casefold() == name.casefold() for item in names):
+        if any(item != name and PATHS.path_identity(item) == PATHS.path_identity(name) for item in names):
             raise BatchError(f"case-insensitive destination collision at {name}")
+        if name not in names and not PATHS.is_valid_new_name(name):
+            raise BatchError(f"invalid new destination name: {name!r}")
         try:
             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if not stat.S_ISREG(info.st_mode):
@@ -1085,9 +1092,11 @@ def _publish(vault: Path, journal: dict, finalize: bool = True,
                 # Same rule as sync.py: dirty preimage bytes must be owned (journaled) or equal to the committed ones.
                 index_before, index_clean = OWNERSHIP.validate_before_sync(vault, entry["path"], current)
             temp_name = f".batch-{journal['batchId']}-{uuid.uuid4().hex}.tmp"
-            fd = os.open(temp_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=parent)
+            fd = os.open(temp_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o666, dir_fd=parent)
             identity = os.fstat(fd)
             try:
+                if current is not None:
+                    os.fchmod(fd, stat.S_IMODE(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode))
                 with os.fdopen(fd, "wb") as stream:
                     fd = -1
                     stream.write(journal["bundle"]["operations"][entry["index"]]["content"].encode("utf-8"))
@@ -1176,6 +1185,10 @@ def apply(vault: Path, bundle: dict, config: Path, plan_hash: str, authority: st
                                                 original_preimages=_journal_preimages(saved),
                                                 check_current_asset_locator=False)
                 return {"batchId": saved["batchId"], "planHash": plan_hash, "phase": "complete", "noop": True}
+        for prior in directory.glob("*.json"):
+            saved = _load_journal(vault, prior.stem)
+            if saved["planHash"] == plan_hash and saved["phase"] not in {"complete", "rolled-back"}:
+                raise BatchError("batch is unfinished; recover or roll it back first")
         if authority == "wiki-ledger":
             target_ids = {PurePosixPath(op["path"]).stem for op in bundle["operations"]}
             for prior in directory.glob("*.json"):
@@ -1206,7 +1219,15 @@ def apply(vault: Path, bundle: dict, config: Path, plan_hash: str, authority: st
             journal["cliBinding"] = cli_binding
             journal["cliPlanHash"] = cli_plan_hash
         _require_approved_config(journal, config)
-        _save_journal(vault, journal)
+        if authority in PAGE_AUTHORITIES:
+            _life, state_path, lock_path = LIFECYCLE.layout(vault, True)
+            with LIFECYCLE.locked(lock_path):
+                state = LIFECYCLE.load_state(state_path, vault)
+                if any(entry["captures"] for entry in state["pending"].values()):
+                    raise BatchError("another writer session owns pending wiki work; recover or finalize it first")
+                _save_journal(vault, journal)
+        else:
+            _save_journal(vault, journal)
         if on_persisted is not None:
             on_persisted()  # the journal exists: the MCP bridge lifts its deadline, and recover() can resume from here
         _publish(vault, journal, selected_config=config)
@@ -1287,6 +1308,7 @@ def rollback(vault: Path, batch_id: str, config: Path | None = None) -> dict:
                     temp = f".batch-rollback-{batch_id}-{entry['index']}-{uuid.uuid4().hex}.tmp"
                     fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=parent)
                     try:
+                        os.fchmod(fd, stat.S_IMODE(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode))
                         with os.fdopen(fd, "wb") as stream:
                             fd = -1
                             stream.write(previous)
