@@ -60,6 +60,9 @@
     ],
     "subagents": { "agents": ["./agents/pi"] }
   },
+  "devDependencies": {
+    "typebox": "^1.0.0"
+  },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
     "@earendil-works/pi-ai": "*",

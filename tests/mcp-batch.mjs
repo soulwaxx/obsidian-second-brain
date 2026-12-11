@@ -244,14 +244,19 @@ subprocess.run = run
   assert.equal(capApply.ok, true, JSON.stringify(capApply));
   assert.equal(fs.readFileSync(path.join(vault, atCap.path), "utf8"), atCap.content, "a bundle at the cap round-trips");
   const overCap = { ...atCap, path: "wiki/topic/bigger.md", content: `${atCap.content}x` };
+  const unicodeOversize = { ...overCap, content: "界".repeat(24000) };
+  const unicodeReply = await client.callTool("wiki_batch_inspect", { operations: [unicodeOversize] });
+  assert.equal(unicodeReply.result.isError, true);
+  assert.equal(unicodeReply.result.structuredContent.code, "invalid-request");
+  assert.match(unicodeReply.result.structuredContent.message, /48 KiB bundle limit/);
   const bytesBefore = snapshot(wikiDir, outside);
   const over = structured(await client.callTool("wiki_batch_inspect", { operations: [overCap] }));
   assert.equal(over.code, "invalid-request");
   assert.match(over.message, /48 KiB bundle limit/);
   assert.equal(structured(await client.callTool("wiki_batch_apply", { operations: [overCap], planHash: "2".repeat(64) })).code, "invalid-request");
   assert.ok(snapshot(wikiDir, outside) === bytesBefore, "an oversized bundle is refused before any write");
-  const stdinOver = spawnSync(process.execPath, [launcher, "--pi-tool", "batch-inspect"], { cwd, encoding: "utf8", input: JSON.stringify({ operations: [{ ...overCap, content: "y".repeat(70_000) }] }), env: { ...process.env, ...baseEnv } });
-  assert.match(JSON.parse(stdinOver.stdout).message, /64 KiB transport limit/, "the bridge bounds stdin");
+  const stdinOver = spawnSync(process.execPath, [launcher, "--pi-tool", "batch-inspect"], { cwd, encoding: "utf8", input: JSON.stringify({ operations: [{ ...overCap, content: "y".repeat(270_000) }] }), env: { ...process.env, ...baseEnv } });
+  assert.match(JSON.parse(stdinOver.stdout).message, /256 KiB transport limit/, "the bridge bounds stdin");
   // Twenty pages of escape-heavy text: the bounded summary still fits the result limit (tests/test_pi_wiki_tools.py covers the diff-dropping fallback).
   const dense = Array.from({ length: 20 }, (_, index) => ({ path: `wiki/dense/p${index}.md`, expectedHash: null, content: page(`P${index}`, "\u0001".repeat(380) + "\n") }));
   const denseResult = await client.callTool("wiki_batch_inspect", { operations: dense });

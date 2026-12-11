@@ -263,7 +263,7 @@ class PiWikiToolTests(unittest.TestCase):
             output = io.StringIO()
             with patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"x" * (bridge.MAX_BATCH_STDIN + 1)))), contextlib.redirect_stdout(output):
                 bridge.main()
-            self.assertIn("64 KiB", json.loads(output.getvalue())["message"])
+            self.assertIn("256 KiB", json.loads(output.getvalue())["message"])
         finally:
             sys.argv = saved_argv
         self.assertFalse((self.vault / "wiki/topic/tea.md").exists())

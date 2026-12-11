@@ -96,6 +96,8 @@ jobs:
           npm ci --prefix .github/release-tools --ignore-scripts --no-fund
           node .github/release-tools/check.mjs
           npm audit --prefix .github/release-tools --audit-level=critical
+      - name: Install source test dependencies
+        run: npm install --ignore-scripts --no-package-lock --no-fund
       - name: Source tests
         run: npm test
       - name: Packed runtime tests

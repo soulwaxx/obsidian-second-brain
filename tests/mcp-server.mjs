@@ -147,13 +147,15 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
   assert.ok(injectedText.includes(`Configured Obsidian wiki: ${JSON.stringify(`${fs.realpathSync(hostile)}/wiki`)} (OKF v0.3; selected integration config: ${JSON.stringify(hostileConfig)})`), "hostile paths are rendered JSON-quoted");
   assert.ok(!/^INJECTED/m.test(injectedText) && !injectedText.includes("\n"), "a newline in a path cannot start a new instruction line");
   await injected.close();
-  for (const version of ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]) {
+  for (const version of ["2025-11-25", "2025-06-18"]) {
     const negotiating = open();
     assert.equal((await negotiating.request("initialize", { protocolVersion: version })).result.protocolVersion, version, `supported version ${version} is echoed`);
     await negotiating.close();
   }
   const unsupported = open();
-  assert.equal((await unsupported.request("initialize", { protocolVersion: "1999-01-01" })).result.protocolVersion, "2025-11-25", "unsupported versions get the newest supported version");
+  for (const version of ["2025-03-26", "2024-11-05", "1999-01-01"]) {
+    assert.equal((await unsupported.request("initialize", { protocolVersion: version })).result.protocolVersion, "2025-11-25", "unsupported versions get the newest supported version");
+  }
   assert.equal((await unsupported.request("initialize", {})).error.code, -32602);
   assert.equal((await unsupported.request("initialize")).error.code, -32602);
   await unsupported.close();
@@ -169,26 +171,11 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
   }
 
   // Tool names, descriptions and input schemas match the Pi registrations.
-  const optional = Symbol("optional");
-  globalThis.__mcpTypeStub = {
-    Object: (props, options) => {
-      const properties = {};
-      const required = [];
-      for (const [key, value] of Object.entries(props)) {
-        if (value[optional]) properties[key] = value.schema;
-        else { properties[key] = value; required.push(key); }
-      }
-      return { type: "object", properties, ...(required.length ? { required } : {}), ...options };
-    },
-    String: (options) => ({ type: "string", ...options }), Boolean: () => ({ type: "boolean" }),
-    Integer: (options) => ({ type: "integer", ...options }), Number: (options) => ({ type: "number", ...options }),
-    Optional: (schema) => ({ schema, [optional]: true }), Literal: (value) => ({ const: value }),
-    Union: (schemas) => (schemas.every((item) => "const" in item) ? { type: "string", enum: schemas.map((item) => item.const) } : { anyOf: schemas }),
-    Record: () => ({ type: "object", additionalProperties: true }), Unknown: () => ({}), Null: () => ({ type: "null" }),
-  };
+  const { Type } = await import("typebox");
+  globalThis.__mcpType = Type;
   const extensionSource = fs.readFileSync(path.join(root, "extensions/obsidian.ts"), "utf8")
     .replace('import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";', "type ExtensionAPI = unknown;")
-    .replace('import { Type } from "typebox";', "const Type = (globalThis as any).__mcpTypeStub;");
+    .replace('import { Type } from "typebox";', "const Type = (globalThis as any).__mcpType;");
   const extensionFile = path.join(tmp, "extensions/obsidian.ts");
   fs.mkdirSync(path.dirname(extensionFile));
   fs.writeFileSync(extensionFile, extensionSource);
@@ -199,7 +186,7 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
     const tool = listed[index];
     assert.equal(tool.title, piTool.label, `${tool.name} title`);
     assert.equal(tool.description, piTool.description, `${tool.name} description`);
-    assert.deepEqual(tool.inputSchema, piTool.parameters, `${tool.name} input schema`);
+    assert.deepEqual(tool.inputSchema, JSON.parse(JSON.stringify(piTool.parameters)), `${tool.name} input schema`);
     assert.deepEqual(tool.annotations, piTool.annotations, `${tool.name} annotations`);
     assert.deepEqual(Object.keys(tool.outputSchema.properties), Object.keys(piTool.outputSchema.properties), `${tool.name} output fields`);
     assert.deepEqual(tool.outputSchema.required, piTool.outputSchema.required);
@@ -264,8 +251,10 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
   client.send(JSON.stringify({ jsonrpc: "2.0", id: 902 }));
   client.send(JSON.stringify("string"));
   await client.waitFor((message) => message.id === 902 && message.error?.code === -32600);
-  client.send(`${JSON.stringify({ jsonrpc: "2.0", id: 903, method: "ping", params: { padding: "x".repeat(70_000) } })}`);
-  await client.waitFor((message) => message.error?.code === -32600 && /64 KiB/.test(message.error.message));
+  client.send(`${JSON.stringify({ jsonrpc: "2.0", id: 903, method: "ping", params: { padding: "x".repeat(270_000) } })}`);
+  await client.waitFor((message) => message.id === 903 && message.error?.code === -32600 && /256 KiB/.test(message.error.message));
+  client.send(JSON.stringify({ jsonrpc: "2.0", id: 905, method: "ping", params: { padding: "x".repeat(530_000) } }));
+  await client.waitFor((message) => message.id === null && message.error?.code === -32600 && /256 KiB/.test(message.error.message));
   assert.deepEqual((await client.request("ping")).result, {}, "server keeps serving after malformed input");
   client.send(JSON.stringify({ jsonrpc: "2.0", id: 904, result: {} })); // a client response: ignored, never answered
   assert.deepEqual((await client.request("ping")).result, {});
@@ -332,6 +321,15 @@ print(json.dumps({"algorithm": module.ALGORITHM, "inputScheme": module.INPUT_SCH
   await relative.initialize();
   assert.equal((await relative.callTool("wiki_doctor", {})).result.structuredContent.payload.vault, fs.realpathSync(path.join(relativeCwd, "rel-vault")));
   await relative.close();
+
+  for (const flags of [["--help"], ["-h"]]) {
+    const help = spawnSync(process.execPath, [launcher, "mcp", ...flags], { cwd, encoding: "utf8", env: { ...process.env, ...baseEnv } });
+    assert.equal(help.status, 0);
+    assert.match(help.stdout, /Usage:.*mcp/);
+    assert.equal(help.stderr, "");
+  }
+  const mainHelp = spawnSync(process.execPath, [launcher, "--help"], { cwd, encoding: "utf8", env: { ...process.env, ...baseEnv } });
+  assert.match(mainHelp.stdout, /mcp/);
 
   // Profiles: read is the default; `all` adds the batch write tools (tests/mcp-batch.mjs); nothing goes to stdout on refusal.
   for (const [flags, message] of [[["--tools", "write"], /unknown --tools profile/], [["--tools=bogus"], /unknown --tools profile/],
@@ -403,12 +401,25 @@ print(json.dumps({"algorithm": module.ALGORITHM, "inputScheme": module.INPUT_SCH
   assert.equal((await oversized.callTool("wiki_search", { query: "espresso" })).result.structuredContent.code, "output-limit");
   await oversized.close();
 
+  // Overlapping calls are bounded even when children do not finish.
+  const concurrent = open({ env: hang({ MODE: "stall" }) });
+  for (let id = 1000; id < 1017; id++) concurrent.send({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "wiki_search", arguments: { query: "bounded" } } });
+  const busy = await concurrent.waitFor((message) => message.id === 1016, 3000);
+  assert.equal(busy.result.isError, true);
+  assert.equal(busy.result.structuredContent.code, "busy");
+  await concurrent.close();
+
   const cancelling = open({ env: hang() });
   await cancelling.initialize();
   cancelling.send({ jsonrpc: "2.0", id: 50, method: "tools/call", params: { name: "wiki_search", arguments: { query: "cancel-marker" } } });
   await waitForFile(pidFile);
   const cancelledGroup = processGroup(Number(fs.readFileSync(pidFile, "utf8")));
+  // Send all three in one turn: cancellation must release the ID before the old child closes.
   cancelling.notify("notifications/cancelled", { requestId: 50 });
+  cancelling.send({ jsonrpc: "2.0", id: 50, method: "tools/call", params: { name: "wiki_search", arguments: { query: "replacement" } } });
+  cancelling.notify("notifications/cancelled", { requestId: 50 });
+  assert.deepEqual((await cancelling.request("ping")).result, {});
+  assert.ok(!cancelling.messages.some((message) => message.id === 50), "immediate id reuse is accepted and both cancelled calls are silent");
   await assertGroupGone(cancelledGroup, "cancelled Python/descendant");
   assert.deepEqual((await cancelling.request("ping")).result, {});
   assert.ok(!cancelling.messages.some((message) => message.id === 50), "a cancelled call is not answered");

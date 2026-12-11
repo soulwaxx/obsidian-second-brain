@@ -25,10 +25,10 @@ except Exception as exc:
 
 BATCH_OPERATIONS = {"batch-inspect", "batch-apply", "batch-recover"}
 OPERATIONS = {"search", "outline", "read", "doctor"} | BATCH_OPERATIONS
-# Transport limits for batch parameters. The serialized `operations` cap sits below the 64 KiB stdin/MCP-message limit
+# Transport limits for batch parameters. The serialized `operations` cap sits below the 256 KiB stdin/MCP-message limit
 # (JSON framing and escaping differences) and, with the bounded review summary, below the launcher's 64 KiB result cap.
 MAX_BATCH_BYTES = 48 * 1024
-MAX_BATCH_STDIN = 64 * 1024
+MAX_BATCH_STDIN = 256 * 1024
 MAX_BATCH_OPERATIONS = 20
 MAX_REVIEW_BYTES = 56 * 1024
 JOURNAL_PERSISTED = "osb-journal-persisted"  # stderr marker: the launcher stops its 30 s deadline once an apply is recoverable
@@ -249,7 +249,7 @@ def main() -> int:
             if operation in BATCH_OPERATIONS:
                 raw = sys.stdin.buffer.read(MAX_BATCH_STDIN + 1)
                 if len(raw) > MAX_BATCH_STDIN:
-                    raise ValueError("batch parameters exceed the 64 KiB transport limit")
+                    raise ValueError("batch parameters exceed the 256 KiB transport limit")
                 params = json.loads(raw)
             else:
                 params = json.loads(sys.argv[2])
