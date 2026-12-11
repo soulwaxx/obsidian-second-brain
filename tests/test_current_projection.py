@@ -202,6 +202,22 @@ class ProjectionTests(unittest.TestCase):
                 self.assertEqual(chunk["sourceHash"], hashlib.sha256(source[chunk["start"]:chunk["end"]].encode()).hexdigest())
             self.assertEqual((vault / "wiki/note.md").read_bytes(), source.encode())
 
+    def test_old_projection_cache_namespaces_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp).resolve()
+            (vault / "wiki").mkdir()
+            (vault / "wiki/note.md").write_text("note\n")
+            B.build(vault)
+            path = vault / B.DEFAULT_INDEX
+            data = json.loads(path.read_text())
+            data["projectionScheme"] = "current-strike-mask-v1"
+            path.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, "unsupported retrieval projection"):
+                B.load_index(path)
+            identity = {"identity": {"model": "fixture", "scheme": "current-strike-mask-raw-unit-pooled-v1",
+                                     "promptProfile": {"query": "", "document": ""}}}
+            self.assertIsNone(C.cache_identity(identity))
+
     def test_unmarked_old_content_is_not_magically_resolved(self):
         source = "# Values\nOld quota is ten.\nCurrent quota is twenty.\n"
         self.assertEqual(P.current(source), source)

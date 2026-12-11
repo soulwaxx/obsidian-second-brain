@@ -363,7 +363,7 @@ class RetrievalReadTests(unittest.TestCase):
         current = reads.read_page(self.vault, "wiki/example.md", digest, start=0, end=len(text), view="current")
         self.assertEqual(raw["text"], text)
         self.assertEqual(len(current["text"]), len(text))
-        self.assertEqual(current["projection"], "current-strike-mask-v1")
+        self.assertEqual(current["projection"], "current-strike-mask-v2")
         self.page.write_text(text + "changed")
         with self.assertRaises(reads.SourceChanged):
             reads.read_page(self.vault, "wiki/example.md", digest, start=0, end=len(text))

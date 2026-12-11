@@ -11,6 +11,7 @@ import urllib.request
 from module_loading import load_source
 from loopback_url import validate_loopback_url
 import semantic_profiles as _profiles
+import retrieval_reads
 
 _index_module = load_source("bm25_index", str(Path(__file__).with_name("bm25-index.py")))
 DEFAULT_INDEX = Path(".vault-meta/retrieval/bm25.json")
@@ -351,8 +352,8 @@ def hybrid_results(query, data, vault, lexical, endpoint, model, timeout, limit,
             _, similarity, _, chunk = semantic_info
             start, end = chunk["start"], chunk["end"]
             source = chunk["source"]
-            line_start = source.count("\n", 0, start) + 1
-            line_end = source.count("\n", 0, end) + (1 if end == 0 or source[end - 1:end] != "\n" else 0)
+            line_start = retrieval_reads._line(source, start)
+            line_end = retrieval_reads._line(source, end - 1) if end > start else line_start
             excerpt = " ".join(chunk.get("displaySource", source)[start:end].split())
             if len(excerpt) > 360:
                 excerpt = excerpt[:359].rstrip() + "…"
