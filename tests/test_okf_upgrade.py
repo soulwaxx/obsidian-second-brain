@@ -402,8 +402,8 @@ class ManualEdits(Fixture):
             "concepts/anchor.md": "frontmatter uses YAML anchors or aliases",
             "concepts/folded.md": "the status value is not a single-line scalar",
             "concepts/flowtop.md": "top-level frontmatter mapping is in flow style",
-            "concepts/conflict.md": "x-osb-status already holds a different value",
-            "concepts/dup.md": "duplicate key 'status'"})
+            "concepts/conflict.md": "x-osb-status already holds a different value"})
+        self.assertEqual([x["path"] for x in plan["findings"]["unparseable"]], ["concepts/dup.md"])
         for rel, content in pages.items():
             if rel != "concepts/ok.md":
                 self.assertEqual(self.page(vault, rel), content)
@@ -423,12 +423,12 @@ class ManualEdits(Fixture):
         page = MODULE.EDITS.Page("concepts/p.md", text)
         draft = MODULE.EDITS.Draft()
         at = text.index("---\n", 4)
-        draft.edit(at, at, "title: T\n", "x-keys", "duplicate the key")  # parses to the same dict: the last key wins
+        draft.edit(at, at, "title: T\n", "x-keys", "duplicate the key")  # the strict parser now rejects this duplicate
         ctx = mock.Mock(declared="0.2", version_step=False, wiki_dir=self.base)
-        self.assertEqual(VALIDATE._parse_frontmatter_yaml(MODULE.EDITS.apply_edits(text, draft.edits))[0], page.data)
+        self.assertIsNotNone(VALIDATE._parse_frontmatter_yaml(MODULE.EDITS.apply_edits(text, draft.edits))[1])
         after, reason = MODULE.EDITS.finish(page, draft, ctx)
         self.assertIsNone(after)
-        self.assertIn("duplicate key 'title'", reason)
+        self.assertIn("YAML parse error", reason)
 
     def test_keepOriginalAs_cannot_be_a_key_renameKeys_creates(self):
         vault = self.make_vault({"concepts/p.md": b"---\ntype: concept\nstatus: evergreen\nlifecycle: active\n---\n"})

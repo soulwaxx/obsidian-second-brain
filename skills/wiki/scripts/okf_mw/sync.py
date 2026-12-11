@@ -24,7 +24,7 @@ import sys
 import uuid
 from urllib.parse import quote
 
-import yaml
+from validate import _parse_frontmatter_yaml, _frontmatter_span
 
 # Files to exclude from listings (hidden from generated indexes). Shared with
 # guard.py and validate.py so the three agree on what "generated" means.
@@ -108,13 +108,16 @@ def root_frontmatter(existing):
         text = existing.decode('utf-8')
     except UnicodeDecodeError as exc:
         raise OSError('root index.md is not valid UTF-8; review it manually') from exc
-    opening = re.match(r'\A\ufeff?---[ \t]*\r?\n', text)
-    if opening is None:
+    span, error = _frontmatter_span(text)
+    if span is None:
+        if text.lstrip('\ufeff').startswith('---'):
+            raise OSError('invalid root index frontmatter; review it manually')
         return None
-    closing = re.search(r'(?m)^(?:---|\.\.\.)[ \t]*(?:\r?\n|$)', text[opening.end():])
-    if closing is None:
-        return None
-    return text[:opening.end() + closing.end()]
+    _, error = _parse_frontmatter_yaml(text)
+    if error:
+        raise OSError('invalid root index frontmatter; review it manually')
+    closing = re.match(r'---[ \t]*(?:\r?\n|$)', text[span[1]:])
+    return text[:span[1] + closing.end()]
 
 
 def parse_frontmatter(content):
@@ -127,17 +130,8 @@ def parse_frontmatter(content):
     YAML parsing preserves folded and multiline values, which are flattened
     only when rendered into a single index entry.
     """
-    text = content.lstrip('\ufeff')
-    opening = re.match(r'\A---[ \t]*\r?\n', text)
-    if opening is None:
-        return None, None
-    rest = text[opening.end():]
-    closing = re.search(r'(?m)^(?:---|\.\.\.)[ \t]*(?:\r?\n|$)', rest)
-    if closing is None:
-        return None, None
-    try:
-        data = yaml.safe_load(rest[:closing.start()])
-    except (yaml.YAMLError, ValueError):
+    data, error = _parse_frontmatter_yaml(content)
+    if error:
         return None, None
     if not isinstance(data, dict):
         return None, None
@@ -546,6 +540,14 @@ def _sync_directory_pinned(wiki_dir, dirpath, dry_run, directory_fd):
                 'directory path changed during sync')
 
     rel = os.path.join('wiki', dirpath) if dirpath else 'wiki'
+    # Reserved index names are case-insensitive even on case-sensitive disks.
+    try:
+        aliases = [name for name in os.listdir(directory_fd)
+                   if name != 'index.md' and name.casefold() == 'index.md']
+    except OSError as exc:
+        return ('ERROR', rel + '/index.md', str(exc))
+    if aliases:
+        return ('ERROR', rel + '/index.md', 'reserved index spelling collision: ' + ', '.join(sorted(aliases)))
     index_path = os.path.join(full_path, 'index.md')
     # Read the existing index once: the root frontmatter is carried over from
     # these exact bytes, and the same bytes guard the replacement below.

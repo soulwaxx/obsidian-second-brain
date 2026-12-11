@@ -36,11 +36,9 @@ date when supplied and the current UTC calendar date otherwise.
 from __future__ import annotations
 
 import argparse
-import csv
 import fnmatch
 import html
 import importlib.util
-import io
 import json
 import os
 import posixpath
@@ -58,6 +56,13 @@ from typing import Any, Collection, Iterable, Mapping, Sequence, cast
 # below. Pure stdlib, performs zero writes. Upstream is
 # https://github.com/AgriciDaniel/claude-obsidian (MIT, see LICENSE-claude-obsidian).
 from json import loads as strict_json_loads
+
+# Loaded from the sibling middleware directory when imported externally.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    from okf_paths import path_identity
+finally:
+    sys.path.pop(0)
 
 REPORT_VERSION = 1
 ENGINE_VERSION = "1.1.1"
@@ -114,7 +119,6 @@ _ALLOWLIST_KEYS = {
     "dead_links",
 }
 
-_TOP_LEVEL_YAML_KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):(?:[ \t]*(.*))?$")
 _FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(?:[^\r\n]*)$")
 _ATX_HEADING_RE = re.compile(r"^[ \t]{0,3}(#{1,6})[ \t]+(.+?)[ \t]*$", re.MULTILINE)
 _BLOCK_ID_RE = re.compile(
@@ -199,99 +203,25 @@ def _entry_sort_key(entry: dict[str, Any]) -> tuple[Any, ...]:
     )
 
 
-def _unquote_yaml_scalar(value: str) -> str:
-    value = value.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
-        quote = value[0]
-        value = value[1:-1]
-        if quote == "'":
-            return value.replace("''", "'")
-        try:
-            return cast(str, json.loads(f'"{value}"'))
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            return value.replace(r"\"", '"').replace(r"\\", "\\")
-    return value
-
-
-def _split_inline_yaml_list(value: str) -> list[str]:
-    value = value.strip()
-    if not (value.startswith("[") and value.endswith("]")):
-        scalar = _unquote_yaml_scalar(value)
-        return [scalar] if scalar else []
-    inner = value[1:-1]
-    if not inner.strip():
-        return []
-    try:
-        row = next(csv.reader(io.StringIO(inner), skipinitialspace=True))
-    except (csv.Error, StopIteration):
-        row = inner.split(",")
-    return [item for raw in row if (item := _unquote_yaml_scalar(raw))]
-
-
 def _parse_frontmatter(text: str) -> _Frontmatter:
-    """Parse the small YAML subset needed by lint without a YAML dependency."""
-
-    offset = 1 if text.startswith("\ufeff") else 0
-    if not text[offset:].startswith("---\n"):
+    validator = _validator()
+    span, error = validator._frontmatter_span(text)
+    if span is None:
         return _Frontmatter(False, frozenset(), (), 0)
-
-    header_start = offset + 4
-    cursor = header_start
-    closing_start = -1
-    closing_end = -1
-    while cursor <= len(text):
-        newline = text.find("\n", cursor)
-        if newline < 0:
-            line = text[cursor:]
-            next_cursor = len(text)
-        else:
-            line = text[cursor:newline]
-            next_cursor = newline + 1
-        if line.rstrip("\r") in {"---", "..."}:
-            closing_start = cursor
-            closing_end = next_cursor
-            break
-        if newline < 0:
-            break
-        cursor = next_cursor
-
-    if closing_start < 0:
-        return _Frontmatter(False, frozenset(), (), 0)
-
-    raw = text[header_start:closing_start]
-    lines = raw.splitlines()
-    fields: set[str] = set()
-    aliases: list[str] = []
-    index = 0
-    while index < len(lines):
-        line = lines[index]
-        match = _TOP_LEVEL_YAML_KEY_RE.match(line)
-        if not match:
-            index += 1
-            continue
-        key = match.group(1).casefold()
-        value = (match.group(2) or "").strip()
-        fields.add(key)
-        if key in {"alias", "aliases"}:
-            if value:
-                aliases.extend(_split_inline_yaml_list(value))
-            else:
-                lookahead = index + 1
-                while lookahead < len(lines):
-                    child = lines[lookahead]
-                    if _TOP_LEVEL_YAML_KEY_RE.match(child):
-                        break
-                    item = re.match(r"^[ \t]+-[ \t]+(.+?)[ \t]*$", child)
-                    if item:
-                        alias = _unquote_yaml_scalar(item.group(1))
-                        if alias:
-                            aliases.append(alias)
-                    lookahead += 1
-                index = lookahead - 1
-        index += 1
-
-    unique_aliases = tuple(sorted(set(aliases), key=_path_sort_key))
-    return _Frontmatter(True, frozenset(fields), unique_aliases, closing_end)
+    closing = re.match(r"---[ \t]*(?:\r?\n|$)", text[span[1]:])
+    end = span[1] + closing.end()
+    data, error = validator._parse_frontmatter_yaml(text)
+    if error or not isinstance(data, dict):
+        return _Frontmatter(True, frozenset(), (), end)
+    fields = frozenset(key.casefold() for key in data if isinstance(key, str))
+    aliases = []
+    for key in ("alias", "aliases"):
+        value = data.get(key)
+        if isinstance(value, str):
+            aliases.append(value)
+        elif isinstance(value, list):
+            aliases.extend(item for item in value if isinstance(item, str))
+    return _Frontmatter(True, fields, tuple(sorted(set(aliases), key=_path_sort_key)), end)
 
 
 def _mask_range(blocked: list[bool], start: int, end: int) -> None:
@@ -385,11 +315,20 @@ def _page_metadata(path: Path, relative: str, wiki_prefix: str) -> _Page:
     text = path.read_text(encoding="utf-8-sig")
     frontmatter = _parse_frontmatter(text)
     masked = _mask_markdown_code(text, frontmatter.end_offset)
-    headings = frozenset(
-        normalized
-        for match in _ATX_HEADING_RE.finditer(masked)
-        if (normalized := _normalize_heading(match.group(2)))
-    )
+    heading_names: set[str] = set()
+    hierarchy: list[tuple[int, str]] = []
+    for match in _ATX_HEADING_RE.finditer(masked):
+        level = len(match.group(1))
+        name = _normalize_heading(match.group(2))
+        if not name:
+            continue
+        while hierarchy and hierarchy[-1][0] >= level:
+            hierarchy.pop()
+        hierarchy.append((level, name))
+        heading_names.add(name)
+        for start in range(len(hierarchy)):
+            heading_names.add("#".join(item[1] for item in hierarchy[start:]))
+    headings = frozenset(heading_names)
     block_ids = frozenset(
         match.group(1).casefold() for match in _BLOCK_ID_RE.finditer(masked)
     )
@@ -559,20 +498,20 @@ class _Resolver:
         self.by_basename: dict[str, list[_Target]] = {}
         self.by_alias: dict[str, list[_Target]] = {}
         for target in self.targets:
-            full = target.path.casefold()
+            full = path_identity(target.path)
             self.by_full.setdefault(full, []).append(target)
             name = PurePosixPath(target.path).name
-            self.by_basename.setdefault(name.casefold(), []).append(target)
+            self.by_basename.setdefault(path_identity(name), []).append(target)
             without_link_suffix = target.without_link_suffix
             if without_link_suffix is not None:
                 self.by_without_link_suffix.setdefault(
-                    without_link_suffix.casefold(), []
+                    path_identity(without_link_suffix), []
                 ).append(target)
                 stem = PurePosixPath(without_link_suffix).name
-                self.by_basename.setdefault(stem.casefold(), []).append(target)
+                self.by_basename.setdefault(path_identity(stem), []).append(target)
             if target.page:
                 for alias in target.page.frontmatter.aliases:
-                    self.by_alias.setdefault(alias.casefold(), []).append(target)
+                    self.by_alias.setdefault(path_identity(alias), []).append(target)
 
     @staticmethod
     def _deduplicate(candidates: Iterable[_Target]) -> list[_Target]:
@@ -586,8 +525,8 @@ class _Resolver:
         if normalized in {"", "."}:
             return []
         candidates: list[_Target] = []
-        candidates.extend(self.by_full.get(normalized.casefold(), ()))
-        candidates.extend(self.by_without_link_suffix.get(normalized.casefold(), ()))
+        candidates.extend(self.by_full.get(path_identity(normalized), ()))
+        candidates.extend(self.by_without_link_suffix.get(path_identity(normalized), ()))
         return self._deduplicate(candidates)
 
     def resolve(self, link: _Link) -> list[_Target]:
@@ -623,18 +562,18 @@ class _Resolver:
 
         if "/" not in raw:
             candidates: list[_Target] = []
-            candidates.extend(self.by_basename.get(raw.casefold(), ()))
-            candidates.extend(self.by_alias.get(raw.casefold(), ()))
+            candidates.extend(self.by_basename.get(path_identity(raw), ()))
+            candidates.extend(self.by_alias.get(path_identity(raw), ()))
             return self._deduplicate(candidates)
 
-        suffix = posixpath.normpath(raw).casefold()
+        suffix = path_identity(posixpath.normpath(raw))
         candidates = [
             target
             for target in self.targets
-            if target.path.casefold().endswith(f"/{suffix}")
+            if path_identity(target.path).endswith(f"/{suffix}")
             or (
                 target.without_link_suffix is not None
-                and target.without_link_suffix.casefold().endswith(f"/{suffix}")
+                and path_identity(target.without_link_suffix).endswith(f"/{suffix}")
             )
         ]
         return self._deduplicate(candidates)
@@ -716,17 +655,17 @@ def _load_allowlist(root: Path) -> tuple[tuple[str, ...], list[dict[str, str]]]:
 
 def _is_allowlisted(link: _Link, patterns: Sequence[str]) -> bool:
     values = {
-        link.target.strip().casefold(),
-        link.file_part.strip().casefold(),
+        path_identity(link.target.strip()),
+        path_identity(link.file_part.strip()),
     }
     suffix = PurePosixPath(link.file_part.strip()).suffix
     if suffix.casefold() in _EXTENSIONLESS_WIKILINK_SUFFIXES:
-        values.add(link.file_part[: -len(suffix)].strip().casefold())
+        values.add(path_identity(link.file_part[: -len(suffix)].strip()))
     for pattern in patterns:
         normalized = pattern.strip()
         if normalized.startswith("[[") and normalized.endswith("]]"):
             normalized = _wikilink_target(normalized[2:-2])
-        normalized = normalized.casefold()
+        normalized = path_identity(normalized)
         if any(fnmatch.fnmatchcase(value, normalized) for value in values):
             return True
     return False
@@ -736,12 +675,12 @@ def _fragment_error(link: _Link, target: _Target) -> str | None:
     if link.fragment is None:
         return None
     if target.page is None:
-        return "fragment-on-non-markdown-target"
+        return None  # Attachment fragment syntax is owned by its viewer.
     if link.fragment_kind == "block":
         if link.fragment.casefold() not in target.page.block_ids:
             return "block-not-found"
         return None
-    if _normalize_heading(link.fragment) not in target.page.headings:
+    if "#".join(_normalize_heading(part) for part in link.fragment.split("#")) not in target.page.headings:
         return "heading-not-found"
     return None
 
@@ -1052,8 +991,8 @@ def _resolve_path_field(
 
     def key(path: str) -> str:
         if path == ".":
-            return prefix.casefold()
-        return (path if prefix == "." else f"{prefix}/{path}").casefold()
+            return path_identity(prefix)
+        return path_identity(path if prefix == "." else f"{prefix}/{path}")
 
     def resolves(path: str) -> tuple[bool, str | None]:
         hit = known.get(key(path))
@@ -1083,7 +1022,7 @@ def _directory_keys(files: Iterable[str], prefix: str) -> set[str]:
     """Casefolded directories (every ancestor, and the bundle root ``prefix``)
     of the casefolded file keys in ``files``."""
 
-    found = {prefix.casefold()}
+    found = {path_identity(prefix)}
     for path in files:
         parent = posixpath.dirname(path)
         while parent and parent not in found:
@@ -1217,7 +1156,7 @@ class BundlePaths:
     """
 
     def __init__(self, relatives: Iterable[str]) -> None:
-        self.known = {relative.casefold(): relative for relative in relatives}
+        self.known = {path_identity(relative): relative for relative in relatives}
         self.directories = _directory_keys(self.known, ".")
 
     def resolve(
@@ -1454,7 +1393,7 @@ def lint_vault(
     status_out_of_vocabulary: list[dict[str, Any]] = []
     links_scanned = 0
     # OKF §6: path fields resolve inside the bundle, so only wiki files matter.
-    bundle_files = {target.path.casefold(): target.path for target in targets}
+    bundle_files = {path_identity(target.path): target.path for target in targets}
     bundle_directories = _directory_keys(bundle_files, wiki_prefix)
     bundle_prefix = "" if wiki_prefix == "." else f"{wiki_prefix}/"
     bundle_version = _declared_version(wiki_dir) if wiki_dir.is_dir() else None
@@ -1590,7 +1529,7 @@ def lint_vault(
     duplicate_basenames: list[dict[str, Any]] = []
     basename_groups: dict[str, list[_Page]] = {}
     for page in wiki_pages:
-        basename_groups.setdefault(PurePosixPath(page.path).stem.casefold(), []).append(
+        basename_groups.setdefault(path_identity(PurePosixPath(page.path).stem), []).append(
             page
         )
     for group in basename_groups.values():
