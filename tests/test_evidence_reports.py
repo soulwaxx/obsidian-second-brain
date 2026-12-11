@@ -85,7 +85,7 @@ class EvidenceReportTests(unittest.TestCase):
         self.assertFalse((self.vault / "wiki/meta/evidence").exists())
 
     def test_as_of_staleness_review_and_source_reference_checks(self):
-        source = LEDGER.make_source("file:///notes/source.txt", b"snapshot", freshness="stale")
+        source = LEDGER.make_source("https://example.test/notes/source.txt", b"snapshot", freshness="stale")
         self.write_record(source)
         claim = LEDGER.make_claim("claim-one", "A claim", support=[source["id"]],
                                   contradictions=["source-000000000000000000000000"])
@@ -297,7 +297,7 @@ class EvidenceReportTests(unittest.TestCase):
         outside = self.root / "outside"
         evidence = outside / "meta/evidence"
         evidence.mkdir(parents=True)
-        record = LEDGER.make_source("file:///OUTSIDE-PRIVATE-LOCATION", b"outside")
+        record = LEDGER.make_source("https://example.test/OUTSIDE-PRIVATE-LOCATION", b"outside")
         outside_record = evidence / f"{record['id']}.json"
         outside_record.write_text(json.dumps(record), encoding="utf-8")
         outside_before = self.snapshot(outside)

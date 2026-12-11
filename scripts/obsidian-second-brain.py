@@ -1202,11 +1202,17 @@ def main() -> int:
                     if claim["reviewRequired"]:
                         print(f"{claim['id']}\treview-suggested\t{','.join(claim['reviewReasons'])}")
                 for issue in output["issues"]:
-                    detail = ",".join(value for value in (issue.get("path"), issue.get("id"), issue.get("reason")) if value)
+                    detail = ",".join(value for value in (issue.get("path"), issue.get("id"), issue.get("reason"), issue.get("cause")) if value)
                     print(f"Check issue: {issue.get('state', 'unavailable')}\t{detail}")
             return 0 if output["complete"] else 1
         except (OSError, UnicodeError, ValueError, RuntimeError) as exc:
-            message = str(exc) if drift is not None and isinstance(exc, drift.DriftInputError) else "source check could not safely complete"
+            if drift is not None and isinstance(exc, drift.DriftInputError):
+                message = str(exc)
+            else:
+                cause = drift._reason(exc) if drift is not None else "inspection-failed"
+                message = "source check could not safely complete"
+                if cause != "inspection-failed":
+                    message += f" ({cause})"
             return fail(message, "source-check-error")
     config_file = config_path(args.config)
     config, error = load_config(config_file)
