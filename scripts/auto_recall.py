@@ -62,8 +62,9 @@ class HybridTimeout(BaseException):
 
 
 def _entry(number: int, item: dict[str, Any], excerpt: str) -> str:
-    ref = json.dumps(item["readRef"], separators=(",", ":"), sort_keys=True)
-    return f"{number}. {item['path']} (lines {item['lineStart']}-{item['lineEnd']})\n   excerpt: {excerpt}\n   readRef: {ref}"
+    ref = json.dumps(item["readRef"], separators=(",", ":"), sort_keys=True).replace("<", r"\u003c").replace(">", r"\u003e")
+    path = json.dumps(str(item["path"]), ensure_ascii=True)[1:-1].replace("<", "‹").replace(">", "›")
+    return f"{number}. {path} (lines {item['lineStart']}-{item['lineEnd']})\n   excerpt: {excerpt}\n   readRef: {ref}"
 
 
 def format_recall(results: list[dict[str, Any]], token_budget: int) -> str | None:
@@ -111,7 +112,7 @@ def _hybrid_order(cli, vault: Path, query: str, config: dict[str, Any], pool: li
     outer = signal.signal(signal.SIGALRM, hybrid_expired)
     signal.setitimer(signal.ITIMER_REAL, budget)
     try:
-        found = cli.search(vault, query, HYBRID_POOL, True, None, None, min(budget, semantic_settings(config)["queryTimeout"]), config)
+        found = cli.search(vault, query, HYBRID_POOL, True, None, None, min(budget, semantic_settings(config)["queryTimeout"]), config, fresh_only=True)
         if found.get("fallback") != "hybrid":
             outcome["hybrid"] = f"fallback: {found.get('fallbackReason') or found.get('fallback')}"
             return None
@@ -148,7 +149,7 @@ def recall(vault: Path, prompt: str, max_results: int, token_budget: int, *, dea
         if not query:
             return None
         cli = load_source("auto_recall_cli", str(Path(__file__).with_name("obsidian-second-brain.py")))
-        found = cli.search(vault, query, HYBRID_POOL if hybrid_config else max_results, hybrid=False)
+        found = cli.search(vault, query, HYBRID_POOL if hybrid_config else max_results, hybrid=False, fresh_only=True)
         if found.get("freshness") not in FRESH or found.get("retrievalPending"):
             return None
         usable = [item for item in found["results"]

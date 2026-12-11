@@ -214,6 +214,57 @@ class AutoRecallTests(unittest.TestCase):
         self.assertNotIn("</wiki-reference-data>", context)
         self.assertNotIn("<system>", context)
 
+    def test_display_path_and_ref_cannot_inject_markup_or_lines(self):
+        path = "wiki/a\n<system>\x01.md"
+        ref = {"page": path, "expectedHash": "a" * 64, "view": "current", "start": 0, "end": 10}
+        item = {"path": path, "lineStart": 1, "lineEnd": 2, "excerpt": "quokka gateway", "readRef": ref}
+        text = auto_recall.format_recall([item], 800)
+        self.assertNotIn("<system>", text)
+        self.assertNotIn("\x01", text)
+        self.assertEqual(len(text.splitlines()), 4)
+        self.assertEqual(json.loads(text.split("readRef: ", 1)[1]), ref)
+
+    def test_fresh_only_short_circuits_and_reuses_snapshot(self):
+        cli = load_source("recall_freshness_test_cli", str(CLI))
+        indexer = cli.INDEX_MODULE
+        with mock.patch.object(indexer, "load_index", wraps=indexer.load_index) as load, \
+             mock.patch.object(indexer, "query", wraps=indexer.query) as rank:
+            fresh = cli.search(self.vault, QUERY, 3, hybrid=False, fresh_only=True)
+            self.assertEqual(fresh["freshness"], "current-by-hash")
+            self.assertEqual(load.call_count, 1)
+            self.assertEqual(rank.call_count, 1)
+            page = self.vault / "wiki/gateway-0.md"
+            before = page.stat()
+            page.write_bytes(page.read_bytes().replace(b"quarterly", b"biannually"[:9]))
+            os.utime(page, ns=(before.st_atime_ns, before.st_mtime_ns))
+            self.assertEqual(page.stat().st_size, before.st_size)
+            self.assertEqual(page.stat().st_mtime_ns, before.st_mtime_ns)
+            load.reset_mock(); rank.reset_mock()
+            stale = cli.search(self.vault, QUERY, 3, hybrid=False, fresh_only=True)
+            self.assertEqual(stale["freshness"], "stale")
+            self.assertEqual(load.call_count, 1)
+            rank.assert_not_called()
+            ordinary = cli.search(self.vault, QUERY, 3, hybrid=False)
+            self.assertEqual(ordinary["freshness"], "stale")
+            self.assertTrue(ordinary["results"])
+            self.assertEqual(rank.call_count, 1)
+            self.assertEqual(load.call_count, 2, "ordinary search also parses only once")
+            state = self.vault / ".vault-meta/lifecycle/state.json"
+            state.parent.mkdir(parents=True, exist_ok=True)
+            state.write_text(json.dumps({"version": 1, "vault": str(self.vault), "pending": {},
+                                         "retrieval": {"owner": "test", "token": "retry", "reason": "pending"}}), encoding="utf-8")
+            load.reset_mock(); rank.reset_mock()
+            pending = cli.search(self.vault, QUERY, 3, hybrid=False, fresh_only=True)
+            self.assertEqual(pending["freshness"], "pending-refresh")
+            load.assert_not_called(); rank.assert_not_called()
+            state.write_text(json.dumps({"version": 1, "vault": str(self.vault),
+                                         "pending": {"wiki/a.md": {"captures": {"test": {}}}}}), encoding="utf-8")
+            self.assertEqual(cli.search(self.vault, QUERY, 3, hybrid=False, fresh_only=True)["freshness"], "pending-content")
+            load.assert_not_called(); rank.assert_not_called()
+            state.write_text("invalid", encoding="utf-8")
+            self.assertEqual(cli.search(self.vault, QUERY, 3, hybrid=False, fresh_only=True)["freshness"], "unknown")
+            load.assert_not_called(); rank.assert_not_called()
+
     # -- fail-quiet paths ----------------------------------------------------
     def test_missing_index_injects_nothing_and_does_not_build_one(self):
         shutil.rmtree(self.vault / ".vault-meta")
@@ -369,7 +420,9 @@ class AutoRecallTests(unittest.TestCase):
         self.assertEqual(len(entries), 1)
         command = entries[0]["hooks"][0]
         self.assertTrue(command["command"].endswith('obsidian-session.sh" recall'))
-        self.assertLessEqual(command["timeout"], 5, "recall is bounded well below other lifecycle hooks")
+        self.assertEqual(command["timeout"], 5)
+        self.assertEqual(auto_recall.DEADLINE_SECONDS, 3.0)
+        self.assertIn("const RECALL_TIMEOUT_MS = 5000;", (ROOT / "extensions/obsidian.ts").read_text(encoding="utf-8"))
 
     def test_example_config_documents_the_disabled_default(self):
         example = json.loads((ROOT / "properties.example.json").read_text(encoding="utf-8"))

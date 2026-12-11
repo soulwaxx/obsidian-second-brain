@@ -147,14 +147,14 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
         reason = "index is a symlink"
     elif index.is_file():
         try:
-            INDEX_MODULE.load_index(index)
+            data = INDEX_MODULE.load_index(index)
             index_valid, reason = True, None
         except (OSError, ValueError, KeyError, TypeError, OverflowError, json.JSONDecodeError) as exc:
             reason = f"index invalid: {exc}"
     retrieval = {"ready": index_valid, "indexExists": index.is_file() and not index.is_symlink(),
                  "index": str(index), "reason": reason}
     if index_valid:
-        retrieval["freshness"] = freshness(index, list(INDEX_MODULE.load_index(index)["lengths"]), vault)
+        retrieval["freshness"] = freshness(index, list(data["lengths"]), vault, data=data)
         if retrieval["freshness"] in {"stale", "stale-projection", "pending-content", "pending-refresh", "unknown"}:
             retrieval.update({"ready": False, "reason": "index is stale; use the reviewed index-build workflow"})
     retry = LIFECYCLE_MODULE.retrieval_status(vault)
@@ -713,10 +713,10 @@ def print_setup(output: dict[str, Any]) -> None:
     print_next_actions(output["nextActions"])
 
 
-def freshness(index: Path, pages: list[str], vault: Path) -> str:
-    """Prefer source hashes; retain conservative mtime checks for old caches."""
+def lifecycle_freshness(vault: Path, retry: dict[str, Any] | None = None) -> str | None:
+    """Return a blocking lifecycle state, or None when no work is pending."""
     try:
-        retry = LIFECYCLE_MODULE.retrieval_status(vault)
+        retry = LIFECYCLE_MODULE.retrieval_status(vault) if retry is None else retry
         if retry.get("error"):
             return "unknown"
         if retry.get("pending"):
@@ -724,7 +724,20 @@ def freshness(index: Path, pages: list[str], vault: Path) -> str:
         _, state_path, _ = LIFECYCLE_MODULE.layout(vault, False)
         if state_path.exists() and LIFECYCLE_MODULE.load_state(state_path, vault)["pending"]:
             return "pending-content"
-        data = INDEX_MODULE.load_index(index)
+        return None
+    except (OSError, ValueError, KeyError, TypeError, LIFECYCLE_MODULE.LifecycleError):
+        return "unknown"
+
+
+def freshness(index: Path, pages: list[str], vault: Path, *, data: dict[str, Any] | None = None,
+              lifecycle_state: str | None = None, lifecycle_checked: bool = False) -> str:
+    """Prefer source hashes; retain conservative mtime checks for old caches."""
+    try:
+        state = lifecycle_state if lifecycle_checked else lifecycle_freshness(vault)
+        if state:
+            return state
+        if data is None:
+            data = INDEX_MODULE.load_index(index)
         if data.get("projectionScheme") != INDEX_MODULE.projection.SCHEME:
             return "stale-projection"
         if "sourceHashes" in data:
@@ -777,7 +790,7 @@ def _semantic_failure(exc: Exception) -> str:
 def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = None,
            ollama_url: str | None = None, ollama_model: str | None = None,
            timeout: float | None = None, config: dict[str, Any] | None = None,
-           prompt_profile: str | None = None) -> dict[str, Any]:
+           prompt_profile: str | None = None, *, fresh_only: bool = False) -> dict[str, Any]:
     """BM25 search, hybrid with cached semantic chunks when requested or, by default, when `features.semantic`
     is enabled in ``config`` (and the cache's model identity verifies). An explicit ``hybrid`` wins either way.
 
@@ -798,10 +811,20 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
     response["retrievalRetry"] = retry
     index = vault / DEFAULT_INDEX
     response["index"] = str(index)
+    lifecycle_state = lifecycle_freshness(vault, retry) if fresh_only else None
+    if lifecycle_state:
+        response["freshness"] = lifecycle_state
+        return response
     try:
         if any((vault / part).is_symlink() for part in (".vault-meta", ".vault-meta/retrieval")) or index.is_symlink():
             raise ValueError("retrieval cache path contains a symlink")
         data = INDEX_MODULE.load_index(index)
+        if fresh_only:
+            freshness_state = freshness(index, list(data["lengths"]), vault, data=data,
+                                        lifecycle_state=lifecycle_state, lifecycle_checked=True)
+            if freshness_state not in {"current-by-hash", "current-by-mtime"}:
+                response["freshness"] = freshness_state
+                return response
         candidates = []
         for page, score in INDEX_MODULE.query(data, query):
             relative = Path(page)
@@ -815,7 +838,8 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
         if date_match:
             exact, canonical = RETRIEVAL_MODULE.dated_matches(data, candidates, query, date_match, vault)
             candidates.sort(key=lambda item: (0 if item[0] in exact else 1 if item[0] in canonical else 2, -item[1], item[0]))
-        freshness_state = freshness(index, list(data["lengths"]), vault)
+        if not fresh_only:
+            freshness_state = freshness(index, list(data["lengths"]), vault, data=data)
         response["projection"] = data["projectionScheme"]
         response["view"] = "historical" if date_match else "current"
         semantic = []
