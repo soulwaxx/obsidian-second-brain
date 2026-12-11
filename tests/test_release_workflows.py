@@ -96,6 +96,12 @@ assert step['env'] == {'PR_TITLE': '${{ github.event.pull_request.title }}'}
 for value, succeeds in (
     ('feat: add retrieval', True), ('fix(wiki): correct paths', True),
     ('feat!: change format', True), ('ci: update actions', True),
+    ('fix: prevent [skip ci] here', False), ('fix: [SKIP CI] here', False),
+    ('docs: prefix [skip release] suffix', False), ('feat: [SkIp ReLeAsE]', False),
+    ('feat!: migrate protocol [skip  release]', False), ('feat!: migrate protocol [release skip]', False),
+    ('feat!: migrate protocol [release\tskip]', False), ('fix: [ci skip]', False),
+    ('fix: [skip actions]', False), ('fix: [actions skip]', False), ('fix: [no ci]', False),
+    ('fix([skip ci]): title', False), ('fix: skip ci without brackets', True),
     ('unstructured title', False), ('fix: ', False), ('$(touch injected)', False),
 ):
     result = subprocess.run(['bash', '-eo', 'pipefail', '-c', step['run']],
@@ -197,7 +203,9 @@ for steps in (checks['jobs']['test']['steps'], job['steps']):
 config = json.loads((root / '.releaserc.json').read_text())
 assert config['branches'] == ['main']
 assert config['plugins'][0][1]['releaseRules'] == [
-    {'breaking': True, 'release': 'major'}, {'type': 'feat', 'release': 'minor'}, {'type': '*', 'release': 'patch'},
+    {'breaking': True, 'release': 'major'}, {'type': 'feat', 'release': 'minor'},
+    {'type': '@(ci|test|build|chore|style)', 'release': False},
+    {'type': '!(ci|test|build|chore|style)', 'release': 'patch'},
 ]
 assert config['plugins'][2] == './.github/release-tools/release-description.mjs'
 assert config['plugins'][3:5] == ['@semantic-release/npm', './.github/release-tools/release-artifact.mjs']

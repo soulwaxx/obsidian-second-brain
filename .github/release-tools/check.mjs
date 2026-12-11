@@ -12,12 +12,21 @@ const context = { cwd: process.cwd(), env: process.env, logger: {
 const { options, plugins } = await resolveConfig(context, {}, { buildPlugins: true });
 for (const [message, expected] of [
   ["feat: add feature", "minor"], ["fix: fix bug", "patch"],
-  ["ci: update CI", "patch"], ["docs: update skill", "patch"],
+  ...["ci", "test", "build", "chore", "style"].flatMap((type) => [
+    [`${type}: maintenance`, undefined], [`${type}(scope): maintenance`, undefined],
+    [`${type}!: incompatible change`, "major"],
+  ]),
+  ...["docs", "refactor", "perf"].map((type) => [`${type}: update`, "patch"]),
+  ["revert: undo change", "patch"], ["other: update", "patch"],
   ["feat!: incompatible change", "major"],
 ]) {
   assert.equal(await plugins.analyzeCommits({ ...context, options,
     commits: [{ message, hash: "a".repeat(40) }] }), expected);
 }
+assert.equal(await plugins.analyzeCommits({ ...context, options, commits: [
+  { message: "ci: update CI", hash: "a".repeat(40) },
+  { message: "fix: correct bug", hash: "b".repeat(40) },
+] }), "patch");
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "obsidian-release-tools-"));
 const originalPath = process.env.PATH;
 const originalRepository = process.env.GITHUB_REPOSITORY;

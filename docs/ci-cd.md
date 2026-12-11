@@ -20,6 +20,9 @@ check will not appear on branches that still use the old workflow files.
   silently skipping. It does not repeat the full matrix after a merge.
 - `PR metadata` validates Conventional Commit titles. Title/body edits run only
   this inexpensive workflow, without cancelling or restarting the code checks.
+  Titles must not contain CI or release skip markers anywhere in the title, in
+  any letter case. The title gate also refuses GitHub's CI skip aliases and the
+  release analyzer's reversed word order and variants with extra whitespace.
 - After both OS jobs pass, PR CI records its repository, run/attempt, PR head,
   base, tested commit, and Git tree in `verified-source-<attempt>`.
 - On a main push, `Release` requires a merged PR with successful latest PR CI.
@@ -55,6 +58,16 @@ release concurrency coalesces pending updates and does not cancel an active
 publish; a superseded main update is refused, and the newest verified update
 can release all accumulated commits. There is no guarantee of a separate npm
 version for every rapidly merged PR.
+
+## Release version policy
+
+Squash titles drive version selection. Breaking changes release a major version,
+including breaking changes of normally non-releasing types; `feat` releases a
+minor version. Non-breaking `ci`, `test`, `build`, `chore`, and `style` changes
+alone do not release. `fix`, `docs`, `refactor`, `perf`, `revert`, and other
+non-breaking types release a patch. When changes accumulate, the highest
+applicable release type wins; non-releasing commits do not prevent a release
+for other commits.
 
 ## Complete GitHub release descriptions
 
