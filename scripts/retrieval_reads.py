@@ -174,6 +174,11 @@ def _lines(text: str) -> list[tuple[int, int]]:
     return result
 
 
+def _projection_scheme() -> str:
+    from retrieval_projection import SCHEME
+    return SCHEME
+
+
 def _projection(text: str) -> str:
     try:
         from retrieval_projection import current
@@ -223,7 +228,7 @@ def read_page(vault: Path, page: str, expected_hash: str, *, section: str | None
     line_start = _line(source, cursor)
     line_end = _line(source, returned_end - 1) if returned_end > cursor else line_start
     response = {"sourceHash": digest, "page": page, "path": page, "view": view,
-                "projection": "raw" if view == "raw" else "current-strike-mask-v1", "selected": {"start": selected_start, "end": selected_end},
+                "projection": "raw" if view == "raw" else _projection_scheme(), "selected": {"start": selected_start, "end": selected_end},
                 "returned": {"start": cursor, "end": returned_end}, "lineStart": line_start,
                 "lineEnd": line_end, "text": display[cursor:returned_end],
                 "truncated": cursor > selected_start or returned_end < selected_end,

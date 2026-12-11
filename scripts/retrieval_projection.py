@@ -6,7 +6,9 @@ Ambiguous Markdown is left intact for human temporal judgment, not guessed.
 """
 import re
 
-SCHEME = "current-strike-mask-v1"
+from retrieval_reads import _lines
+
+SCHEME = "current-strike-mask-v2"
 ISO_DATE = re.compile(r"(?<!\d)\d{4}-\d{2}(?:-\d{2})?(?!\d)")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
@@ -31,7 +33,10 @@ def current(source):
     inline = None
     html_end = None
     frontmatter = source.startswith("---\n") or source.startswith("---\r\n")
-    for number, line in enumerate(source.splitlines(keepends=True)):
+    for number, (start, end) in enumerate(_lines(source)):
+        line = source[start:end]
+        if not line.strip():
+            inline = None
         if frontmatter:
             output.append(line)
             if number and line.strip() in {"---", "..."}:
@@ -131,7 +136,8 @@ def render_span(source, start, end, max_chars=360):
 def excerpt(source, terms, *, historical=False, iso_date=None, max_chars=360):
     """Expose matching body evidence, not a frontmatter/title-only page head."""
     text = source if historical else current(source)
-    lines = text.splitlines() or [""]
+    line_spans = _lines(text)
+    lines = [text[start:end] for start, end in line_spans]
     folded = [term.casefold() for term in terms if term]
     body_start = 0
     if lines and lines[0].strip() == "---":
@@ -166,8 +172,7 @@ def excerpt(source, terms, *, historical=False, iso_date=None, max_chars=360):
             selected = next((i for i in section_body
                              if any(term in lines[i].casefold() for term in query_terms)),
                             section_body[0] if section_body else heading_line)
-    original_lines = text.splitlines(keepends=True)
-    start = sum(map(len, original_lines[:selected]))
-    end = sum(map(len, original_lines[:min(selected + 3, section_end)]))
+    start = line_spans[selected][0]
+    end = line_spans[min(selected + 3, section_end) - 1][1]
     value, _ = render_span(text, start, end, max_chars)
     return value, selected + 1, min(len(lines), selected + 3, section_end)

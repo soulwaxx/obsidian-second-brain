@@ -35,6 +35,48 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def test_search_read_refs_use_commonmark_physical_lines(self):
+        import retrieval_reads
+        page = self.vault / "wiki/coffee.md"
+        source = "intro\u2028still intro\fmore\rsecond\rneedle espresso\rfinal"
+        page.write_bytes(source.encode())
+        self.build()
+        item = self.retrieve("espresso")["results"][0]
+        ref = item["readRef"]
+        result = retrieval_reads.read_page(self.vault, ref["page"], ref["expectedHash"],
+                                           start=ref["start"], end=ref["end"], view=ref["view"])
+        self.assertEqual((item["lineStart"], item["lineEnd"]), (3, 4))
+        self.assertEqual((item["lineStart"], item["lineEnd"]), (result["lineStart"], result["lineEnd"]))
+        self.assertTrue(result["text"].startswith("needle espresso"))
+
+    def test_hybrid_search_span_uses_physical_lines(self):
+        from module_loading import load_source
+        import retrieval_reads
+        page = self.vault / "wiki/coffee.md"
+        source = "first\rsecond\rneedle espresso\rfinal"
+        page.write_bytes(source.encode())
+        self.build()
+        cli = load_source("physical_line_cli", str(ROOT / "scripts/obsidian-second-brain.py"))
+        start, end = source.index("needle"), source.index("\rfinal")
+        chunk = {"source": source, "start": start, "end": end}
+        with patch.object(cli.RETRIEVAL_MODULE, "semantic_candidates", return_value=[("wiki/coffee.md", 0.9, 0, chunk)]):
+            response = cli.search(self.vault.resolve(), "espresso", 10, hybrid=True)
+        self.assertTrue(response["results"], response)
+        item = response["results"][0]
+        ref = item["readRef"]
+        result = retrieval_reads.read_page(self.vault, ref["page"], ref["expectedHash"],
+                                           start=ref["start"], end=ref["end"], view=ref["view"])
+        self.assertEqual((item["lineStart"], item["lineEnd"]), (3, 3))
+        self.assertEqual((item["lineStart"], item["lineEnd"]), (result["lineStart"], result["lineEnd"]))
+
+    def test_stray_backtick_does_not_hide_later_projection(self):
+        import retrieval_projection
+        source = "unmatched ` marker\n\n`literal ~~keep~~` and ~~remove~~ here\n"
+        projected = retrieval_projection.current(source)
+        self.assertIn("~~keep~~", projected)
+        self.assertNotIn("~~remove~~", projected)
+        self.assertEqual(len(source), len(projected))
+
     def test_index_output_cannot_overwrite_user_pages(self):
         note = self.vault / "wiki/quickstart.md"
         note.write_text("sentinel user note\n", encoding="utf-8")

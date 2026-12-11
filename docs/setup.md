@@ -858,8 +858,8 @@ always kept; `semanticCoverage` is reported whenever hybrid was attempted.
 Some embedding models expect a task prefix. A profile is a `query` and a `document`
 prefix; the document prefix is sent with each embedded unit (never stored in chunk
 text) and the query prefix with each query. Both are part of the cache namespace:
-raw text keeps the existing `current-strike-mask-raw-unit-pooled-v1` scheme, so
-existing caches stay valid; any prefix gets its own scheme (a digest of both), so a
+raw text uses `current-strike-mask-raw-unit-pooled-v2`; older projection caches
+must be rebuilt. Any prefix gets its own scheme (a digest of both), so a
 changed profile re-embeds instead of mixing vector spaces. Built-in profiles
 (checked against the model cards, 2026-12):
 

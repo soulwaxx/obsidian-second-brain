@@ -897,8 +897,8 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
                     excerpt = " ".join(chunk.get("displaySource", source_text)[start:end].split())
                     if len(excerpt) > MAX_EXCERPT:
                         excerpt = excerpt[:MAX_EXCERPT - 1].rstrip() + "…"
-                    line_start = source_text.count("\n", 0, start) + 1
-                    line_end = source_text.count("\n", 0, end) + (1 if end == 0 or source_text[end - 1:end] != "\n" else 0)
+                    line_start = READS_MODULE._line(source_text, start)
+                    line_end = READS_MODULE._line(source_text, end - 1) if end > start else line_start
                     match_type = "hybrid" if page in lexical_rank else "semantic"
                     item = {"path": rel.as_posix(), "score": fused[page], "match": match_type,
                             "lineStart": line_start, "lineEnd": max(line_start, line_end),
@@ -911,9 +911,9 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
                     excerpt, line_start, line_end = INDEX_MODULE.projection.excerpt(source_text, [x.casefold() for x in INDEX_MODULE.tokens(query)], max_chars=MAX_EXCERPT)
                     item = {"path": rel.as_posix(), "score": fused[page], "match": "bm25",
                             "lineStart": line_start, "lineEnd": line_end, "excerpt": excerpt}
-                    lines = source_text.splitlines(keepends=True)
-                    start = sum(map(len, lines[:line_start - 1]))
-                    end = sum(map(len, lines[:line_end]))
+                    lines = READS_MODULE._lines(source_text)
+                    start = lines[line_start - 1][0]
+                    end = lines[line_end - 1][1]
                     item.update(read_reference(vault, rel.as_posix(), "current", start, end, source_text))
                     safe.append(item)
         else:
@@ -930,9 +930,9 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
             match_type = "exact-date" if page in exact else "canonical-date-section" if page in canonical else "bm25"
             item = {"path": rel.as_posix(), "score": score, "match": match_type,
                     "lineStart": line_start, "lineEnd": line_end, "excerpt": excerpt}
-            lines = source_text.splitlines(keepends=True)
-            start = sum(map(len, lines[:line_start - 1]))
-            end = sum(map(len, lines[:line_end]))
+            lines = READS_MODULE._lines(source_text)
+            start = lines[line_start - 1][0]
+            end = lines[line_end - 1][1]
             item.update(read_reference(vault, rel.as_posix(), "raw" if date_match else "current", start, end, source_text))
             safe.append(item)
         # Validate the parsed snapshot only after ranking and reading excerpts. A cache
