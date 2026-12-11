@@ -61,7 +61,7 @@ The server resolves the vault exactly as the CLI and Pi tools do: an optional ab
 
 ## Reviewed batch writes (`--tools all`)
 
-The three tools wrap the existing reviewed wiki batch flow of `scripts/wiki_batch.py` (the same code and locks as the CLI's `batch-inspect`, `batch-apply`, and `batch-recover`), `wiki-page` authority only. `source-capture`, `wiki-ledger`, and `batch-rollback` remain CLI-only. There is no second write path: the server never writes a file itself, never touches `index.md` or `log.md` (the lifecycle generates the indexes and owns the log), and runs no Git write command; Obsidian Git stays the only committer.
+The three tools wrap the existing reviewed wiki batch flow of `scripts/wiki_batch.py` (the same code and locks as the CLI's `batch-inspect`, `batch-apply`, and `batch-recover`), `wiki-page` authority only. `source-capture`, `wiki-ledger`, and `batch-rollback` remain CLI-only. Deleting, moving, and renaming pages are unavailable to MCP-only clients; the batch tools only create or replace pages. There is no second write path: the server never writes a file itself, never touches `index.md` or `log.md` (the lifecycle generates the indexes and owns the log), and runs no Git write command; Obsidian Git stays the only committer.
 
 | Tool | Batch operation | Annotations |
 | --- | --- | --- |

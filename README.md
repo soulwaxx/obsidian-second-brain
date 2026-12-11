@@ -16,6 +16,8 @@ preserves existing notes and unrelated settings, and refuses conflicts. See
 
 ## Requirements
 
+Supported platforms: macOS and Linux.
+
 - Claude Code or Pi; Python 3.14 or newer with PyYAML; markdown-it-py for evidence reports, outlines, and section-selected reads; `jq` for lifecycle commands.
 - Node.js 18 or newer for the package CLI launcher. Use a supported Node.js LTS
   release; Node 18 is end-of-life. Pi has its own Node.js requirement, which can
