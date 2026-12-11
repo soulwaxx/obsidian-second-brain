@@ -44,6 +44,27 @@ except ImportError:
     yaml = None  # type: ignore[assignment]
 
 
+if yaml is not None:
+    class _UniqueKeyLoader(yaml.SafeLoader):
+        def construct_mapping(self, node, deep=False):
+            self.flatten_mapping(node)
+            seen = set()
+            for key_node, _ in node.value:
+                key = self.construct_object(key_node, deep=deep)
+                try:
+                    duplicate = key in seen
+                    seen.add(key)
+                except TypeError:
+                    raise yaml.constructor.ConstructorError(
+                        "while constructing a mapping", node.start_mark,
+                        "unhashable key", key_node.start_mark)
+                if duplicate:
+                    raise yaml.constructor.ConstructorError(
+                        "while constructing a mapping", node.start_mark,
+                        "duplicate key", key_node.start_mark)
+            return super().construct_mapping(node, deep=deep)
+
+
 def _is_root_level_index(file_path: Path, strict_wiki_dir: Path | None = None) -> bool:
     """Determine if an index.md is at vault root level.
 
@@ -138,7 +159,7 @@ def _frontmatter_span(content: str) -> tuple[tuple[int, int] | None, str | None]
         return None, "no YAML frontmatter delimiters found"
 
     rest = stripped[opening.end():]
-    closing = re.search(r"(?m)^(?:---|\.\.\.)[ \t]*(?:\r?\n|$)", rest)
+    closing = re.search(r"(?m)^---[ \t]*(?:\r?\n|$)", rest)
     if closing is None:
         return None, "unclosed YAML frontmatter (no closing '---' found)"
 
@@ -158,7 +179,9 @@ def _parse_frontmatter_yaml(content: str) -> tuple[dict | None, str | None]:
         return None, "yaml library not available (install PyYAML)"
 
     try:
-        data = yaml.safe_load(yaml_str)
+        if re.search(r"(?m)^\.\.\.[ \t]*(?:\r?\n|$)", yaml_str):
+            return None, "YAML parse error: document end marker is not a frontmatter delimiter"
+        data = yaml.load(yaml_str, Loader=_UniqueKeyLoader)
     except (yaml.YAMLError, ValueError) as e:
         line_info = ""
         # problem_mark and problem are dynamic attributes on YAMLError
