@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared reserved-path vocabulary for the OKF middleware.
+"""Shared path identity and reserved-path vocabulary for the OKF middleware.
 
 Single source of truth for "which files under wiki/ are special". guard.py,
 validate.py, and sync.py each render this one list so they cannot disagree.
@@ -9,10 +9,30 @@ listing) and log.md (update history). Everything else is a concept document.
 The former toc.md whole-vault section map was a non-conformant extra file and
 was retired in the v0.2 migration.
 
-All comparisons casefold. The vault lives on APFS, which is case-insensitive:
-wiki/Index.md and wiki/index.md are the same inode, so a case-sensitive
-membership test is a one-character bypass of the write guard.
+Reserved-file membership remains case-insensitive. Path identity is a separate
+contract for downstream consumers; adding it does not migrate existing checks.
 """
+
+import unicodedata
+
+
+def path_identity(name: str) -> str:
+    """Return NFC(name).casefold() for comparing names or relative paths.
+
+    This accepts existing NFD spellings; retain the original spelling for I/O.
+    It does not resolve separators, dot segments, symlinks, or filesystem aliases.
+    """
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def is_valid_new_name(name: str) -> bool:
+    """Whether a new component is NFC and contains no Unicode Cc controls.
+
+    Apply only to newly created names, not existing NFD names. This is not a
+    complete path or filename validator: callers retain their other checks.
+    """
+    return (unicodedata.normalize("NFC", name) == name
+            and all(unicodedata.category(char) != "Cc" for char in name))
 
 # Produced deterministically by sync.py. The agent must never create or
 # overwrite these — a direct write is clobbered on the next sync.
