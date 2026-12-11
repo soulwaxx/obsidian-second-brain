@@ -26,11 +26,16 @@ def codex_home(home, env):
     return Path(env.get("CODEX_HOME") or home / ".codex")
 
 
+def _entry(command, env):
+    return {"command": command[0], "args": command[1:], "env": env, "tool_timeout_sec": 120,
+            "tools": {tool: {"approval_mode": "prompt"} for tool in ("wiki_batch_apply", "wiki_batch_recover")}}
+
+
 ADAPTER = Adapter(
     name="codex",
     title="Codex CLI",
     detect=(codex_home,),
-    mcp=McpTarget(path=lambda home, env: codex_home(home, env) / "config.toml", format="toml", key_path=("mcp_servers",)),
+    mcp=McpTarget(path=lambda home, env: codex_home(home, env) / "config.toml", format="toml", key_path=("mcp_servers",), entry=_entry),
     rules=RulesTarget(path=lambda home, env: codex_home(home, env) / "AGENTS.md"),
     skills=SkillsTarget(path=".agents/skills"),
     snippets=(
