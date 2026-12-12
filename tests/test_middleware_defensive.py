@@ -60,6 +60,10 @@ class DefensiveMiddleware(unittest.TestCase):
                         '---\nokf_version: "0.3"\n...\n---\n',
                         '---\nokf_version: "0.3"\nokf_version: "0.2"\n---\n',
                         '---\nokf_version: [\n---\n',
+                        '---\nokf_version: 0.3\n---\n',
+                        '---\nokf_version: 0.2\n---\n',
+                        '---\nokf_version: null\n---\n',
+                        '---\nokf_version: "0.99"\n---\n',
                         '---\n- not a mapping\n---\n',
                         '--- invalid\nokf_version: "0.3"\n---\n'):
             with self.subTest(content=content):
