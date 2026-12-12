@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 import sys
+import unicodedata
 from typing import Any
 
 from module_loading import load_source
@@ -123,24 +124,40 @@ def _load(vault: Path) -> tuple[dict[str, dict[str, Any]], dict[str, bytes], lis
     return records, raw_records, issues
 
 
-# Scoped to one check, keyed by directory identity and change stamps. Re-list after
-# any directory mutation; terminal and ancestor identity checks still run per read.
+# One listing per directory identity per check; mutation invalidates the snapshot.
 _SIBLINGS = contextvars.ContextVar("drift_siblings", default=None)
 
 
+def _listing(fd: int) -> tuple[str, ...]:
+    cache = _SIBLINGS.get()
+    before = _stamp(os.fstat(fd))
+    key = before[:2]
+    cached = cache.get(key) if cache is not None else None
+    if cached is not None:
+        stamp, names, _groups = cached
+        if stamp != before:
+            raise READS.SourceChanged("wiki directory changed during observation")
+        return names
+    names = tuple(sorted(os.listdir(fd)))
+    if _stamp(os.fstat(fd)) != before:
+        raise READS.SourceChanged("wiki directory changed during observation")
+    if cache is not None:
+        groups: dict[str, list[str]] = {}
+        for entry in names:
+            groups.setdefault(PATHS.path_identity(entry), []).append(entry)
+        cache[key] = (before, names, groups)
+    return names
+
+
 def _check_siblings(fd: int, name: str) -> None:
+    names = _listing(fd)
     cache = _SIBLINGS.get()
     if cache is None:
-        return READS._check_siblings(fd, name)
-    info = os.fstat(fd)
-    key = _stamp(info)
-    groups = cache.get(key)
-    if groups is None:
-        groups = {}
-        for entry in os.listdir(fd):
-            groups.setdefault(PATHS.path_identity(entry), []).append(entry)
-        cache[key] = groups
-    if any(entry != name for entry in groups.get(PATHS.path_identity(name), ())):
+        matches = (entry for entry in names if PATHS.path_identity(entry) == PATHS.path_identity(name))
+    else:
+        info = os.fstat(fd)
+        matches = cache[(info.st_dev, info.st_ino)][2].get(PATHS.path_identity(name), ())
+    if any(entry != name for entry in matches):
         raise READS.ReadError("ambiguous case or Unicode-normalization path alias")
 
 
@@ -161,10 +178,10 @@ def _discover_pages(vault: Path) -> tuple[set[str], tuple[Any, ...], list[dict[s
             rel_dir = "/".join(("wiki", *prefix))
             before = os.fstat(fd)
             try:
-                names = tuple(sorted(os.listdir(fd)))
+                names = _listing(fd)
             except OSError as exc:
                 names = ("<unavailable>",)
-                issues.append({"path": rel_dir, "state": _state(_reason(exc)), "reason": "page-directory-unavailable"})
+                issues.append({"path": rel_dir, "state": _state(_reason(exc)), "reason": "page-directory-unavailable", "cause": _reason(exc)})
                 directory_state.append((rel_dir, _stamp(before), names))
                 return
             directory_state.append((rel_dir, _stamp(before), names))
@@ -178,13 +195,13 @@ def _discover_pages(vault: Path) -> tuple[set[str], tuple[Any, ...], list[dict[s
                 try:
                     info = os.stat(name, dir_fd=fd, follow_symlinks=False)
                 except OSError as exc:
-                    issues.append({"path": rel_dir, "state": "unstable" if _reason(exc) == "missing" else "operational-error", "reason": "page-entry-changed"})
+                    issues.append({"path": rel_dir, "state": "unstable" if _reason(exc) == "missing" else "operational-error", "reason": "page-entry-changed", "cause": _reason(exc)})
                     continue
                 # Non-Markdown attachments are not page paths and their spelling
                 # must not invalidate an otherwise readable wiki.
                 if not (stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or name.casefold().endswith(".md")):
                     continue
-                safe_name = ("\\" not in name and PATHS.is_valid_new_name(name))
+                safe_name = ("\\" not in name and all(unicodedata.category(char) != "Cc" for char in name))
                 safe_path = "/".join(("wiki", *prefix, name)) if safe_name else rel_dir
                 if name in collisions:
                     issues.append({"path": safe_path, "state": "unsafe-unresolvable", "reason": "path-collision"})
@@ -220,13 +237,15 @@ def _discover_pages(vault: Path) -> tuple[set[str], tuple[Any, ...], list[dict[s
                     _check_siblings(fd, part)
                     fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
                     chain.append(fd)
-                if _stamp(os.fstat(fd)) != before_stamp or tuple(sorted(os.listdir(fd))) != before_names:
+                if _stamp(os.fstat(fd)) != before_stamp or _listing(fd) != before_names:
                     issues.append({"path": rel_dir, "state": "unstable", "reason": "page-set-changed"})
             except OSError:
                 issues.append({"path": rel_dir, "state": "unstable", "reason": "page-set-changed"})
             finally:
                 for child_fd in reversed(chain):
                     os.close(child_fd)
+        # Re-list the vault root even if its cached stamp appears unchanged.
+        READS._check_siblings(root_fd, "wiki")
         READS._verify_root(Path(os.path.abspath(vault)), root_chain)
         inventory = (tuple(sorted(files)), tuple(sorted(directory_state)))
         return files, inventory, issues

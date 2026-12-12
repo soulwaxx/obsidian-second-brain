@@ -557,6 +557,102 @@ class SourceDriftTests(unittest.TestCase):
         large = run(200)
         self.assertLessEqual(large, small + 2)
 
+    def test_late_vault_root_alias_is_checked_without_cached_listing(self):
+        root_inode = self.vault.stat().st_ino
+        original = os.listdir
+        calls = 0
+
+        def late_alias(path):
+            nonlocal calls
+            names = original(path)
+            if isinstance(path, int) and os.fstat(path).st_ino == root_inode:
+                calls += 1
+                if calls > 1:
+                    return [*names, "Wiki"]
+            return names
+
+        with mock.patch.object(os, "listdir", side_effect=late_alias):
+            result = self.run_check()
+        self.assertFalse(result["complete"])
+        self.assertTrue(any("discovery" in issue["reason"] or issue["state"] == "unstable"
+                            for issue in result["issues"]))
+        self.assertGreater(calls, 1)
+
+    def test_changed_directory_stamp_does_not_cache_additional_generations(self):
+        fd = os.open(self.vault / "wiki", DRIFT._DIR_FLAGS)
+        self.addCleanup(os.close, fd)
+        cache = {}
+        token = DRIFT._SIBLINGS.set(cache)
+        self.addCleanup(DRIFT._SIBLINGS.reset, token)
+        with mock.patch.object(os, "listdir", wraps=os.listdir) as listing:
+            DRIFT._listing(fd)
+            for i in range(5):
+                (self.vault / "wiki" / str(i)).write_text("x")
+                with self.assertRaises(DRIFT.READS.SourceChanged):
+                    DRIFT._listing(fd)
+            self.assertEqual(listing.call_count, 1)
+            self.assertEqual(len(cache), 1)
+
+    def test_existing_nfd_page_and_folder_are_read_and_controls_refused(self):
+        folder = self.vault / "wiki" / "cafe\u0301"
+        folder.mkdir()
+        page = folder / "re\u0301sume\u0301.md"
+        page.write_text("---\ntype: Note\n---\nContent.\n", encoding="utf-8")
+        result = self.run_check()
+        self.assertTrue(result["complete"], result["issues"])
+        self.assertEqual(result["pages"][0]["currentHash"], digest(page.read_bytes()))
+        self.assertEqual(result["pages"][0]["path"], "wiki/" + folder.name + "/" + page.name)
+        (folder / "bad\x01.md").write_text("---\ntype: Note\n---\n")
+        self.assertTrue(any(issue["reason"] == "unsafe-page-name" for issue in self.run_check()["issues"]))
+
+    def test_existing_nfd_page_folded_alias_is_refused(self):
+        wiki = self.vault / "wiki"
+        name = "re\u0301sume\u0301.md"
+        (wiki / name).write_text("---\ntype: Note\n---\n")
+        actual = next(entry for entry in os.listdir(wiki) if entry.endswith(".md"))
+        alias = unicodedata.normalize("NFC", actual).upper()
+        inode = wiki.stat().st_ino
+        original = os.listdir
+
+        def with_alias(path):
+            names = original(path)
+            if isinstance(path, int) and os.fstat(path).st_ino == inode:
+                return [*names, alias]
+            return names
+
+        with mock.patch.object(os, "listdir", side_effect=with_alias):
+            result = self.run_check()
+        self.assertFalse(result["complete"])
+        self.assertTrue(any(issue["reason"] == "path-collision" for issue in result["issues"]))
+
+    def test_discovery_failures_report_bounded_causes(self):
+        wiki = self.vault / "wiki"
+        (wiki / "page.md").write_text("---\ntype: Note\n---\n")
+        inode = wiki.stat().st_ino
+        original_listdir, original_stat = os.listdir, os.stat
+
+        def denied_listing(path):
+            if isinstance(path, int) and os.fstat(path).st_ino == inode:
+                raise PermissionError(errno.EACCES, "secret path", "/private/secret")
+            return original_listdir(path)
+
+        with mock.patch.object(os, "listdir", side_effect=denied_listing):
+            _, _, issues = DRIFT._discover_pages(self.vault)
+        issue = next(item for item in issues if item["reason"] == "page-directory-unavailable")
+        self.assertEqual(issue["cause"], "permission-denied")
+        self.assertNotIn("/private/secret", json.dumps(issues))
+
+        def denied_stat(path, *args, **kwargs):
+            if path == "page.md" and kwargs.get("dir_fd") is not None:
+                raise PermissionError(errno.EACCES, "secret path", "/private/secret")
+            return original_stat(path, *args, **kwargs)
+
+        with mock.patch.object(os, "stat", side_effect=denied_stat):
+            _, _, issues = DRIFT._discover_pages(self.vault)
+        issue = next(item for item in issues if item["reason"] == "page-entry-changed")
+        self.assertEqual(issue["cause"], "permission-denied")
+        self.assertNotIn("/private/secret", json.dumps(issues))
+
     def test_non_nfc_selected_locator_is_refused(self):
         decomposed = "notes/e\u0301.txt"
         self.setup_asset(locator=decomposed)
