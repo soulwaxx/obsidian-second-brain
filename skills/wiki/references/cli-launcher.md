@@ -41,4 +41,3 @@ Doctor's `readiness.nextActions` argv already uses this package root and the
 running interpreter; show it to the user rather than executing it. Never
 rely on a plugin-root environment variable in ordinary Bash, install a global CLI, add a vault
 wrapper/copy, or change package versions merely to query.
-

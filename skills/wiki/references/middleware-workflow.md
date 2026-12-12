@@ -135,4 +135,3 @@ apply the same guard, validation, and secret checks on the server:
 
 Invoke each with its absolute path under this skill's directory; pass the
 vault root and vault-relative paths as arguments (see Middleware Invocation).
-
