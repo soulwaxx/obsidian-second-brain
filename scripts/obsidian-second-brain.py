@@ -780,6 +780,14 @@ def read_reference(vault: Path, page: str, view: str, start: int, end: int, expe
         return {}
 
 
+def _search_index_identity(index: Path) -> tuple[int, ...] | None:
+    try:
+        info = index.lstat()
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    except FileNotFoundError:
+        return None
+
+
 def _semantic_failure(exc: Exception) -> str:
     """fallbackReason for an exception raised while contacting the loopback service or reading its cache."""
     if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
@@ -818,7 +826,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
     try:
         if any((vault / part).is_symlink() for part in (".vault-meta", ".vault-meta/retrieval")) or index.is_symlink():
             raise ValueError("retrieval cache path contains a symlink")
-        index_identity = INDEX_MODULE.output_identity(index)
+        index_identity = _search_index_identity(index)
         data = INDEX_MODULE.load_index(index)
         candidates = []
         for page, score in INDEX_MODULE.query(data, query):
@@ -933,8 +941,13 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
         late_lifecycle = lifecycle_freshness(vault)
         if late_lifecycle:
             freshness_state = late_lifecycle
-        if index_identity is None or INDEX_MODULE.output_identity(index) != index_identity:
+        if index_identity is None or _search_index_identity(index) != index_identity:
             freshness_state = "unknown"
+        if fresh_only and "sourceHashes" in data and any(
+            item.get("readRef") and item["readRef"]["expectedHash"] != data["sourceHashes"].get(item["path"])
+            for item in safe
+        ):
+            freshness_state = "stale"
         if fresh_only and freshness_state not in {"current-by-hash", "current-by-mtime"}:
             response["freshness"] = freshness_state
             return response

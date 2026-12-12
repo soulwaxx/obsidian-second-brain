@@ -163,12 +163,12 @@ def recall(vault: Path, prompt: str, max_results: int, token_budget: int, *, dea
             return text
         try:
             ordered = _hybrid_order(cli, vault, query, hybrid_config, usable, started, deadline, outcome)
-            if outcome.get("hybrid", "").startswith("invalidated:"):
-                return None
             if ordered:
                 text = format_recall(ordered[:max_results], token_budget) or text
         except BaseException:  # includes the outer deadline: the BM25 block is already formatted
             pass
+        if outcome.get("hybrid", "").startswith("invalidated:"):
+            return None
         return text
     except BaseException:
         # Timeouts and any other failure fall back to no recall; the prompt proceeds.
