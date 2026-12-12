@@ -818,13 +818,8 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
     try:
         if any((vault / part).is_symlink() for part in (".vault-meta", ".vault-meta/retrieval")) or index.is_symlink():
             raise ValueError("retrieval cache path contains a symlink")
+        index_identity = INDEX_MODULE.output_identity(index)
         data = INDEX_MODULE.load_index(index)
-        if fresh_only:
-            freshness_state = freshness(index, list(data["lengths"]), vault, data=data,
-                                        lifecycle_state=lifecycle_state, lifecycle_checked=True)
-            if freshness_state not in {"current-by-hash", "current-by-mtime"}:
-                response["freshness"] = freshness_state
-                return response
         candidates = []
         for page, score in INDEX_MODULE.query(data, query):
             relative = Path(page)
@@ -838,8 +833,6 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
         if date_match:
             exact, canonical = RETRIEVAL_MODULE.dated_matches(data, candidates, query, date_match, vault)
             candidates.sort(key=lambda item: (0 if item[0] in exact else 1 if item[0] in canonical else 2, -item[1], item[0]))
-        if not fresh_only:
-            freshness_state = freshness(index, list(data["lengths"]), vault, data=data)
         response["projection"] = data["projectionScheme"]
         response["view"] = "historical" if date_match else "current"
         semantic = []
@@ -934,6 +927,17 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
             end = sum(map(len, lines[:line_end]))
             item.update(read_reference(vault, rel.as_posix(), "raw" if date_match else "current", start, end, source_text))
             safe.append(item)
+        # Validate the parsed snapshot only after ranking and reading excerpts. A cache
+        # replacement/deletion makes reusing that snapshot unsafe even if sources match.
+        freshness_state = freshness(index, list(data["lengths"]), vault, data=data)
+        late_lifecycle = lifecycle_freshness(vault)
+        if late_lifecycle:
+            freshness_state = late_lifecycle
+        if index_identity is None or INDEX_MODULE.output_identity(index) != index_identity:
+            freshness_state = "unknown"
+        if fresh_only and freshness_state not in {"current-by-hash", "current-by-mtime"}:
+            response["freshness"] = freshness_state
+            return response
         response.update({"results": safe, "fallback": ("hybrid" if use_hybrid else "bm25") if safe else "navigation",
                          "freshness": freshness_state, "reason": None if safe else "no indexed matches; use wiki/index.md navigation"})
         if semantic_error:

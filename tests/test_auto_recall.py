@@ -243,7 +243,8 @@ class AutoRecallTests(unittest.TestCase):
             stale = cli.search(self.vault, QUERY, 3, hybrid=False, fresh_only=True)
             self.assertEqual(stale["freshness"], "stale")
             self.assertEqual(load.call_count, 1)
-            rank.assert_not_called()
+            self.assertEqual(rank.call_count, 1)
+            rank.reset_mock()
             ordinary = cli.search(self.vault, QUERY, 3, hybrid=False)
             self.assertEqual(ordinary["freshness"], "stale")
             self.assertTrue(ordinary["results"])
@@ -264,6 +265,70 @@ class AutoRecallTests(unittest.TestCase):
             state.write_text("invalid", encoding="utf-8")
             self.assertEqual(cli.search(self.vault, QUERY, 3, hybrid=False, fresh_only=True)["freshness"], "unknown")
             load.assert_not_called(); rank.assert_not_called()
+
+    def test_concurrent_changes_invalidate_late_snapshot(self):
+        cli = load_source("recall_race_cli", str(CLI))
+        indexer = cli.INDEX_MODULE
+        original_load, original_query = indexer.load_index, indexer.query
+        state = self.vault / ".vault-meta/lifecycle/state.json"
+        index = self.vault / cli.DEFAULT_INDEX
+
+        def capture(path):
+            data = original_load(path)
+            state.parent.mkdir(parents=True, exist_ok=True)
+            state.write_text(json.dumps({"version": 1, "vault": str(self.vault),
+                                         "pending": {"wiki/a.md": {"captures": {"test": {}}}}}))
+            return data
+
+        with mock.patch.object(indexer, "load_index", side_effect=capture), \
+             mock.patch.object(auto_recall, "load_source", return_value=cli):
+            self.assertEqual(cli.search(self.vault, QUERY, 3, hybrid=False, fresh_only=True)["freshness"], "pending-content")
+            state.unlink()
+            self.assertIsNone(auto_recall.recall(self.vault, QUERY, 3, 800))
+        state.unlink()
+
+        def edit_page(data, query):
+            result = original_query(data, query)
+            page = self.vault / "wiki/gateway-0.md"
+            page.write_text(page.read_text().replace("quarterly", "biannually"))
+            return result
+
+        with mock.patch.object(indexer, "query", side_effect=edit_page), \
+             mock.patch.object(auto_recall, "load_source", return_value=cli):
+            self.assertIsNone(auto_recall.recall(self.vault, QUERY, 3, 800))
+            found = cli.search(self.vault, QUERY, 3, hybrid=False, fresh_only=True)
+            self.assertEqual(found["freshness"], "stale")
+            self.assertEqual(found["results"], [])
+        self.build_index()
+
+        def delete_index(data, query):
+            result = original_query(data, query)
+            index.unlink()
+            return result
+
+        with mock.patch.object(indexer, "query", side_effect=delete_index):
+            self.assertEqual(cli.search(self.vault, QUERY, 3, hybrid=False)["freshness"], "unknown")
+
+    def test_hybrid_explicit_invalidation_discards_bm25(self):
+        cli = load_source("recall_hybrid_race_cli", str(CLI))
+        indexer = cli.INDEX_MODULE
+        original_query = indexer.query
+        calls = 0
+        def edit_during_hybrid(data, query):
+            nonlocal calls
+            calls += 1
+            result = original_query(data, query)
+            if calls == 2:
+                page = self.vault / "wiki/gateway-0.md"
+                page.write_text(page.read_text().replace("quarterly", "biannually"))
+            return result
+        with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+             mock.patch.object(indexer, "query", side_effect=edit_during_hybrid), \
+             mock.patch.object(cli.RETRIEVAL_MODULE, "semantic_candidates", return_value=[]):
+            outcome = {}
+            self.assertIsNone(auto_recall.recall(self.vault, QUERY, 3, 800, hybrid_config={"features": {}}, outcome=outcome))
+            self.assertEqual(calls, 2)
+            self.assertTrue(outcome["hybrid"].startswith("invalidated:"))
 
     # -- fail-quiet paths ----------------------------------------------------
     def test_missing_index_injects_nothing_and_does_not_build_one(self):

@@ -8,9 +8,10 @@ any network service. Only with ``features.autoRecall.hybrid`` and an enabled,
 valid ``features.semantic`` does it also use the cached semantic chunks, through
 the loopback endpoint of that config and inside the same deadline: the BM25
 result is computed first, hybrid only reorders the BM25 candidates that clear
-the minimum score, and any hybrid failure or timeout keeps the BM25 result.
+the minimum score, and any hybrid failure or timeout keeps the BM25 result unless the search explicitly
+reports the retrieval snapshot has become stale or pending.
 The BM25 block is formatted before the hybrid attempt and is what every hybrid
-outcome falls back to. Parsing ``chunks.json`` is one uninterruptible call (a
+outcome falls back to except explicit invalidation. Parsing ``chunks.json`` is one uninterruptible call (a
 signal handler only runs after it returns), so hybrid is skipped, with a reason
 in ``outcome``, when the cache is larger than what the remaining time can parse
 (``HYBRID_CACHE_BYTES_PER_SECOND``); no thread or child process is involved, so
@@ -113,6 +114,9 @@ def _hybrid_order(cli, vault: Path, query: str, config: dict[str, Any], pool: li
     signal.setitimer(signal.ITIMER_REAL, budget)
     try:
         found = cli.search(vault, query, HYBRID_POOL, True, None, None, min(budget, semantic_settings(config)["queryTimeout"]), config, fresh_only=True)
+        if found.get("freshness") not in FRESH or found.get("retrievalPending"):
+            outcome["hybrid"] = "invalidated: stale or pending retrieval"
+            return None
         if found.get("fallback") != "hybrid":
             outcome["hybrid"] = f"fallback: {found.get('fallbackReason') or found.get('fallback')}"
             return None
@@ -159,6 +163,8 @@ def recall(vault: Path, prompt: str, max_results: int, token_budget: int, *, dea
             return text
         try:
             ordered = _hybrid_order(cli, vault, query, hybrid_config, usable, started, deadline, outcome)
+            if outcome.get("hybrid", "").startswith("invalidated:"):
+                return None
             if ordered:
                 text = format_recall(ordered[:max_results], token_budget) or text
         except BaseException:  # includes the outer deadline: the BM25 block is already formatted
