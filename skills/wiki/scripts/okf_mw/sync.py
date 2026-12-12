@@ -24,7 +24,8 @@ import sys
 import uuid
 from urllib.parse import quote
 
-from validate import _parse_frontmatter_yaml, _frontmatter_span
+from validate import _parse_frontmatter_yaml, _frontmatter_offsets, _bundle_version_info
+from pathlib import Path
 
 # Files to exclude from listings (hidden from generated indexes). Shared with
 # guard.py and validate.py so the three agree on what "generated" means.
@@ -108,16 +109,17 @@ def root_frontmatter(existing):
         text = existing.decode('utf-8')
     except UnicodeDecodeError as exc:
         raise OSError('root index.md is not valid UTF-8; review it manually') from exc
-    span, error = _frontmatter_span(text)
+    span, error = _frontmatter_offsets(text)
     if span is None:
         if text.lstrip('\ufeff').startswith('---'):
             raise OSError('invalid root index frontmatter; review it manually')
         return None
-    _, error = _parse_frontmatter_yaml(text)
+    data, error = _parse_frontmatter_yaml(text)
     if error:
-        raise OSError('invalid root index frontmatter; review it manually')
-    closing = re.match(r'---[ \t]*(?:\r?\n|$)', text[span[1]:])
-    return text[:span[1] + closing.end()]
+        raise OSError(f'invalid root index frontmatter: {error}; review it manually')
+    if not isinstance(data, dict):
+        raise OSError('invalid root index frontmatter: expected a YAML mapping')
+    return text[:span[2]]
 
 
 def parse_frontmatter(content):
@@ -646,6 +648,9 @@ def _sync_directory_pinned(wiki_dir, dirpath, dry_run, directory_fd):
 
 def sync_directory(wiki_dir, dirpath, dry_run=False):
     """Sync a directory while pinning each path component without following symlinks."""
+    _, root_error = _bundle_version_info(Path(wiki_dir) / 'index.md', Path(wiki_dir))
+    if root_error:
+        return ('ERROR', 'wiki/index.md', root_error)
     try:
         directory_fd = _open_directory_at(wiki_dir, dirpath)
     except OSError as exc:

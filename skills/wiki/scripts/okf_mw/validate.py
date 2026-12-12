@@ -120,28 +120,37 @@ def _find_wiki_dir(file_path: Path) -> Path | None:
     return None
 
 
-def _bundle_version(file_path: Path, wiki_dir: Path | None = None) -> str | None:
-    """The `okf_version` the bundle declares in its root index.md, if readable.
-
-    Returns None when there is no bundle, no root index, no frontmatter, or no
-    string version; every such case keeps the lenient v0.2 rules.
-    """
+def _bundle_version_info(file_path: Path, wiki_dir: Path | None = None) -> tuple[str | None, str | None]:
+    """Return the declaration and any root error; an absent declaration is legacy."""
     wiki_dir = wiki_dir or _find_wiki_dir(file_path)
     if wiki_dir is None:
-        return None
+        return None, None
     try:
         with os.scandir(wiki_dir) as entries:
             for entry in entries:
                 if entry.name.casefold() == "index.md" and entry.is_file(follow_symlinks=False):
-                    data, error = _parse_frontmatter_yaml(
-                        Path(entry.path).read_text(encoding="utf-8"))
+                    text = Path(entry.path).read_text(encoding="utf-8")
                     break
             else:
-                return None
-    except (OSError, UnicodeError):
-        return None
-    version = data.get("okf_version") if error is None and isinstance(data, dict) else None
-    return version if isinstance(version, str) else None
+                return None, None
+    except (OSError, UnicodeError) as exc:
+        return None, f"cannot read root index frontmatter: {exc}"
+    if not _has_frontmatter_delimiters(text):
+        if text.lstrip("\ufeff").startswith("---"):
+            return None, "invalid root index frontmatter: invalid opening delimiter"
+        return None, None
+    data, error = _parse_frontmatter_yaml(text)
+    if error:
+        return None, f"invalid root index frontmatter: {error}"
+    if not isinstance(data, dict):
+        return None, "invalid root index frontmatter: expected a YAML mapping"
+    version = data.get("okf_version")
+    return (version if isinstance(version, str) else None), None
+
+
+def _bundle_version(file_path: Path, wiki_dir: Path | None = None) -> str | None:
+    """Return the declared version for read-only reporting, if available."""
+    return _bundle_version_info(file_path, wiki_dir)[0]
 
 
 def _has_frontmatter_delimiters(content: str) -> bool:
@@ -150,21 +159,24 @@ def _has_frontmatter_delimiters(content: str) -> bool:
     return re.match(r"\A---[ \t]*\r?\n", stripped) is not None
 
 
-def _frontmatter_span(content: str) -> tuple[tuple[int, int] | None, str | None]:
-    """Offsets ``(start, end)`` of the YAML text between the frontmatter
-    delimiters in ``content`` (after an optional BOM), or ``(None, error)``."""
-    stripped = content.lstrip("\ufeff")  # strip BOM if present
+def _frontmatter_offsets(content: str) -> tuple[tuple[int, int, int] | None, str | None]:
+    """Return YAML start/end and the closing delimiter end in the original text."""
+    stripped = content.lstrip("\ufeff")
     opening = re.match(r"\A---[ \t]*\r?\n", stripped)
     if opening is None:
         return None, "no YAML frontmatter delimiters found"
-
     rest = stripped[opening.end():]
     closing = re.search(r"(?m)^---[ \t]*(?:\r?\n|$)", rest)
     if closing is None:
         return None, "unclosed YAML frontmatter (no closing '---' found)"
-
     start = len(content) - len(stripped) + opening.end()
-    return (start, start + closing.start()), None
+    return (start, start + closing.start(), start + closing.end()), None
+
+
+def _frontmatter_span(content: str) -> tuple[tuple[int, int] | None, str | None]:
+    """Return the YAML text offsets, retaining the existing editor API."""
+    offsets, error = _frontmatter_offsets(content)
+    return (offsets[:2] if offsets else None), error
 
 
 def _parse_frontmatter_yaml(content: str) -> tuple[dict | None, str | None]:
@@ -192,7 +204,9 @@ def _parse_frontmatter_yaml(content: str) -> tuple[dict | None, str | None]:
             prob = getattr(e, "problem", None)
             if prob is not None:
                 line_info = f": {prob}"
-        return None, f"YAML parse error{line_info}"
+        problem = getattr(e, "problem", None)
+        detail = f": {problem}" if problem else ""
+        return None, f"YAML parse error{line_info}{detail}"
 
     return data, None
 
@@ -727,6 +741,11 @@ def validate_file(
             [{"field": "file", "message": f"cannot read file as UTF-8: {e}"}]
         )
 
+    bundle = Path(wiki_dir) if wiki_dir else _find_wiki_dir(path)
+    version, root_error = _bundle_version_info(path, bundle)
+    if root_error:
+        return _result([{"field": "root index", "message": root_error}])
+
     reserved = in_set(filename, RESERVED_WIKI_FILES)
 
     # Reserved files (index.md, log.md) may or may not need frontmatter
@@ -764,12 +783,11 @@ def validate_file(
         return _result([{"field": "yaml", "message": parse_err}])
 
     warnings: list[dict[str, str]] | None = [] if existing else None
-    bundle = Path(wiki_dir) if wiki_dir else _find_wiki_dir(path)
     errors = _validate_frontmatter(
         data,
         filename,
         path,
-        _bundle_version(path, bundle),
+        version,
         warnings,
         bundle,
     )
