@@ -83,13 +83,19 @@ _TOKEN_PATTERNS = (
     _token("GitLab token", r"\bglpat-[0-9A-Za-z_-]{20,}"),
     _token("npm token", r"\bnpm_[A-Za-z0-9]{36}\b"),
     _token("Stripe live key", r"\b[sr]k_live_[0-9A-Za-z]{24,}"),
+    _token("Hugging Face token", r"(?<![A-Za-z0-9_])hf_[A-Za-z0-9]{20,}"),
+    _token("Slack app token", r"(?<![A-Za-z0-9-])xapp-[A-Za-z0-9-]{10,}", need_digit=True),
+    _token("Slack webhook", r"https://hooks\.slack(?:-gov)?\.com/services/[A-Za-z0-9]{9,}/[A-Za-z0-9]{9,}/[A-Za-z0-9]{24,}"),
+    _token("SendGrid API key", r"(?<![A-Za-z0-9_-])SG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{30,}"),
+    _token("Bearer token", r"(?i:\bbearer)\s+[A-Za-z0-9_~+/.=-]{20,}"),
     _token("JSON Web Token",
            r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
 )
 _ASSIGNMENT = re.compile(
     r"""(?ix)
-    (?:api[_-]?key|secret(?:[_-]?key)?|passw(?:or)?d|token)
-    ["']?\s*[:=]\s*(?!=)["']?
+    (?<![A-Za-z0-9_-])
+    (?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|secret(?:[_-]?key)?|passw(?:or)?d|token)
+    (?:[_-][A-Za-z0-9]+)*["']?\s*[:=]\s*(?!=)["']?
     (?P<value>[A-Za-z0-9_\-+/.@:%!#^*~=]{8,})
     """
 )
@@ -102,6 +108,7 @@ _PLACEHOLDER_WORDS = (
     "dummy", "sample", "xxxx", "****", "...", "<", "{{", "${",
 )
 _DOTTED_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
+_UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.IGNORECASE)
 
 
 def _placeholder(value: str) -> bool:
@@ -147,7 +154,8 @@ def scan_text(text: str) -> list[Finding]:
         if any(start <= match.start("value") < end for start, end in spans):
             continue
         if (_placeholder(value) or not any(c.isdigit() for c in value) or not any(c.isalpha() for c in value)
-                or _DOTTED_IDENTIFIER.fullmatch(value) or text[match.end():match.end() + 1] == "("):
+                or _UUID.fullmatch(value) or _DOTTED_IDENTIFIER.fullmatch(value)
+                or text[match.end():match.end() + 1] == "("):
             continue
         findings.append((match.start(), "credential assignment", _digest(value)))
     findings.sort()
@@ -171,6 +179,8 @@ def new_findings(text: str, baseline: str | None) -> list[Finding]:
 
 def has_opt_out(text: str) -> bool:
     """True when the leading YAML frontmatter contains `secretScan: allow`."""
+    if text.startswith("\ufeff"):
+        text = text[1:]
     if not text.startswith("---"):
         return False
     lines = text.splitlines()
