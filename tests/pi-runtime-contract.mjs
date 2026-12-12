@@ -469,7 +469,7 @@ try {
       scenario = "exposure";
       exposureSteps = [...steps];
       await session.prompt(prompt);
-      assert.deepEqual(exposureSteps, [], "all scripted exposure steps ran");
+      assert.deepEqual(exposureSteps, [], `all scripted exposure steps ran (${mode}): ${JSON.stringify(session.messages.at(-1))}`);
       assert.equal(session.messages.findLast((entry) => entry.role === "assistant").stopReason, "stop", JSON.stringify(session.messages.at(-1)));
       assert.deepEqual(nativeSnapshot(), snapshot, "tool exposure and use leave vault and config untouched");
     } finally {

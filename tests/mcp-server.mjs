@@ -188,7 +188,7 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
   };
   const extensionSource = fs.readFileSync(path.join(root, "extensions/obsidian.ts"), "utf8")
     .replace('import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";', "type ExtensionAPI = unknown;")
-    .replace('import { Type } from "@earendil-works/pi-ai";', "const Type = (globalThis as any).__mcpTypeStub;");
+    .replace('import { Type } from "typebox";', "const Type = (globalThis as any).__mcpTypeStub;");
   const extensionFile = path.join(tmp, "extensions/obsidian.ts");
   fs.mkdirSync(path.dirname(extensionFile));
   fs.writeFileSync(extensionFile, extensionSource);

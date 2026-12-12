@@ -80,6 +80,10 @@ try {
   assert.ok(manifest.keywords.includes("pi-package"));
   assert.equal(manifest.peerDependencies["@earendil-works/pi-coding-agent"], "*");
   assert.equal(manifest.peerDependenciesMeta["@earendil-works/pi-coding-agent"].optional, true);
+  for (const peer of ["@earendil-works/pi-ai", "typebox"]) {
+    assert.equal(manifest.peerDependencies[peer], "*");
+    assert.equal(manifest.peerDependenciesMeta[peer].optional, true);
+  }
   const expectedSkills = ["wiki", "wiki-query", "wiki-save", "wiki-ingest", "wiki-research", "wiki-health"];
   assert.deepEqual(manifest.pi.skills, expectedSkills.map((name) => `./skills/${name}`));
   for (const resource of [...manifest.pi.extensions, ...manifest.pi.skills, ...manifest.pi.subagents.agents]) {
@@ -230,7 +234,7 @@ try {
   const extensionPath = path.join(packageFixture, "extensions/pi-tools-package-test.ts");
   const extensionSource = fs.readFileSync(path.join(packageFixture, "extensions/obsidian.ts"), "utf8")
     .replace('import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";', "type ExtensionAPI = unknown;")
-    .replace('import { Type } from "@earendil-works/pi-ai";', 'const Type = { Object: (properties, options) => ({ properties, options }), String: (options) => ({ options }), Boolean: () => ({}), Record: () => ({}), Unknown: () => ({}), Optional: (schema) => ({ schema }), Integer: (options) => ({ options }), Number: (options) => ({ options }), Union: (schemas) => ({ schemas }), Null: () => ({}), Literal: (value) => ({ value }) };');
+    .replace('import { Type } from "typebox";', 'const Type = { Object: (properties, options) => ({ properties, options }), String: (options) => ({ options }), Boolean: () => ({}), Record: () => ({}), Unknown: () => ({}), Optional: (schema) => ({ schema }), Integer: (options) => ({ options }), Number: (options) => ({ options }), Union: (schemas) => ({ schemas }), Null: () => ({}), Literal: (value) => ({ value }) };');
   fs.writeFileSync(extensionPath, extensionSource);
   const savedConfig = process.env.OBSIDIAN_AGENT_CONFIG;
   const savedVaultOverride = process.env.OBSIDIAN_VAULT_PATH;

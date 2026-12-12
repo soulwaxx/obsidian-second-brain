@@ -27,18 +27,22 @@ try {
   fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, JSON.stringify({ vaultPath: path.join(tmp, "other-vault") }));
   process.env.OBSIDIAN_VAULT_PATH = vault;
   const importLine = 'import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";';
-  const typeImport = 'import { Type } from "@earendil-works/pi-ai";';
+  const typeImport = 'import { Type } from "typebox";';
   const typeStub = `const Type = { Object: (properties, options) => ({ kind: "object", properties, options }), String: (options) => ({ kind: "string", options }), Boolean: () => ({ kind: "boolean" }), Record: (key, value) => ({ kind: "record", key, value }), Unknown: () => ({ kind: "unknown" }), Optional: (schema) => ({ kind: "optional", schema }), Integer: (options) => ({ kind: "integer", options }), Number: (options) => ({ kind: "number", options }), Union: (schemas) => ({ kind: "union", schemas }), Null: () => ({ kind: "null" }), Literal: (value) => ({ kind: "literal", value }) };`;
   const text = fs.readFileSync(source, "utf8");
   assert.ok(text.includes(importLine));
   assert.ok(text.includes(typeImport));
-  const fixtureSource = text.replace(importLine, 'type ExtensionAPI = unknown;').replace(typeImport, typeStub);
+  const fixtureSource = text.replace(importLine, 'type ExtensionAPI = unknown;').replace(typeImport, typeStub) + "\nexport { HOOK_TIMEOUTS };\n";
   const register = (handlers, tools = []) => ({ on: (event, handler) => handlers.set(event, handler), registerTool: (tool) => tools.push(tool) });
   fs.writeFileSync(path.join(tmp, "extensions", "obsidian.ts"), fixtureSource);
   process.env.WIKI_MIDDLEWARE_DIR = path.resolve(middleware);
   const handlers = new Map();
   const registeredTools = [];
-  const { default: extension } = await import(pathToFileURL(path.join(tmp, "extensions", "obsidian.ts")));
+  const { default: extension, HOOK_TIMEOUTS } = await import(pathToFileURL(path.join(tmp, "extensions", "obsidian.ts")));
+  const claudeHooks = JSON.parse(fs.readFileSync(path.join(path.dirname(hook), "hooks.json"), "utf8")).hooks;
+  for (const [event, index, sub] of [["SessionStart", 0, "start"], ["UserPromptSubmit", 0, "recall"], ["PreToolUse", 0, "guard"], ["PreToolUse", 0, "prewrite-capture"], ["PreToolUse", 1, "finalize"], ["PreToolUse", 2, "bash-pre"], ["PostToolUse", 0, "postwrite"], ["Stop", 0, "stop"], ["Stop", 0, "detect"]]) {
+    assert.equal(HOOK_TIMEOUTS[sub], claudeHooks[event][index].hooks[0].timeout * 1000, `${sub} uses Claude's timeout`);
+  }
   await extension(register(handlers, registeredTools));
   assert.deepEqual(registeredTools.map((tool) => tool.name), ["wiki_search", "wiki_outline", "wiki_read", "wiki_doctor"]);
   for (const tool of registeredTools) {
@@ -56,6 +60,50 @@ try {
   assert.equal(preAbortedResult.structuredContent.code, "aborted");
   const failedLauncherResult = await nativeSearch.execute("missing-launcher", { query: "fixture" }, undefined, undefined, { cwd: vault });
   assert.equal(failedLauncherResult.structuredContent.code, "invalid-process-output", "launcher startup failure closes the tool without leaking a child");
+  // A standalone Bun host reports the Pi binary as execPath, not an interpreter.
+  const launcher = path.join(tmp, "scripts", "obsidian-second-brain.mjs");
+  fs.writeFileSync(launcher, 'console.log(JSON.stringify({ operation: process.argv[3], ok: true }));\n');
+  const node = process.execPath;
+  const savedNode = process.env.OSB_NODE;
+  const savedPath = process.env.PATH;
+  const host = path.join(tmp, "compiled-pi");
+  fs.writeFileSync(host, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  const bin = path.join(tmp, "bin");
+  fs.mkdirSync(bin);
+  fs.symlinkSync(node, path.join(bin, "node"));
+  const runSearch = async () => (await nativeSearch.execute("runner", { query: "fixture" }, undefined, undefined, { cwd: vault })).structuredContent;
+  try {
+    delete process.env.OSB_NODE;
+    process.env.PATH = bin;
+    Object.defineProperty(process.versions, "bun", { value: "1.0.0", configurable: true });
+    process.execPath = host;
+    assert.deepEqual(await runSearch(), { operation: "search", ok: true }, "compiled Pi uses Node from PATH, not its own executable");
+    process.env.OSB_NODE = node;
+    process.env.PATH = "";
+    assert.deepEqual(await runSearch(), { operation: "search", ok: true }, "explicit Node works without Node on PATH");
+    process.env.OSB_NODE = path.join(tmp, "missing-node");
+    assert.equal((await runSearch()).code, "process-start", "unavailable interpreter reports a structured startup error");
+    delete process.env.OSB_NODE;
+    delete process.versions.bun;
+    process.execPath = node;
+    assert.deepEqual(await runSearch(), { operation: "search", ok: true }, "Node-hosted Pi keeps its interpreter without Node on PATH");
+  } finally {
+    process.execPath = node;
+    delete process.versions.bun;
+    if (savedNode === undefined) delete process.env.OSB_NODE;
+    else process.env.OSB_NODE = savedNode;
+    if (savedPath === undefined) delete process.env.PATH;
+    else process.env.PATH = savedPath;
+    fs.rmSync(launcher);
+  }
+  // The launcher cap excludes its one protocol newline.
+  for (const [size, suffix, expected] of [[65536, "\n", true], [65537, "\n", false], [65537, "", false]]) {
+    fs.writeFileSync(launcher, `const prefix = JSON.stringify({operation: "search", ok: true, payload: {text: ""}}); const n = ${size} - Buffer.byteLength(prefix); process.stdout.write(JSON.stringify({operation: "search", ok: true, payload: {text: "x".repeat(n)}}) + ${JSON.stringify(suffix)});`);
+    const result = await runSearch();
+    assert.equal(result.ok, expected, `transport size ${size} suffix ${JSON.stringify(suffix)}`);
+    if (!expected) assert.equal(result.code, "output-limit");
+  }
+  fs.rmSync(launcher);
   const ctx = { cwd: vault, sessionManager: { getSessionId: () => "pi-writer-session" }, ui: { notify: () => {} } };
   const call = (p, toolName = "write") => handlers.get("tool_call")({ toolName, input: { path: p } }, ctx);
   assert.equal(await call("wiki/topic/attachment.bin"), undefined);
@@ -220,6 +268,11 @@ try {
     "returning to the original vault must not reuse another vault's proposal");
   assert.equal((await repairHandlers.get("tool_call")({ toolName: "write", input: { path: "wiki/topic/page.md" } }, ctx))?.block, true,
     "wiki writes remain blocked while config is invalid");
+  const invalidConfigPage = path.join(vault, "wiki/topic/config-result.md");
+  fs.writeFileSync(invalidConfigPage, "fixture");
+  const invalidConfigResult = await repairHandlers.get("tool_result")({ toolCallId: "bad-config-result", toolName: "write", input: { path: invalidConfigPage }, isError: false, content: [] }, ctx);
+  assert.equal(invalidConfigResult.isError, true, "postwrite config failure marks the tool result as an error");
+  fs.rmSync(invalidConfigPage);
   assert.equal(await repairHandlers.get("tool_call")({ toolName: "write", input: { path: path.join(tmp, "other-settings.json") } }, ctx), undefined,
     "unrelated files remain writable while the selected vault config is invalid");
   assert.equal(await repairHandlers.get("tool_call")({ toolName: "write", input: { path: process.env.OBSIDIAN_AGENT_CONFIG } }, ctx), undefined,
@@ -418,6 +471,7 @@ try {
   fs.writeFileSync(repairPage, "# Missing required frontmatter\n");
   await simulateWrite({ toolCallId: "repair-failed-write", toolName: "write", input: { path: repairPage } }, repairCtx);
   const failedWriteResult = await featureHandlers.get("tool_result")({ toolCallId: "repair-failed-write", toolName: "write", input: { path: repairPage }, isError: false, content: [{ type: "text", text: "write succeeded" }] }, repairCtx);
+  assert.equal(failedWriteResult.isError, true, "postwrite failure marks the tool result as an error");
   assert.match(repairWarnings.join(" "), /post-write validation\/sync failed/);
   assert.match(failedWriteResult.content.map((part) => part.text ?? "").join(" "), /bytes were retained and were not successfully finalized/,
     "validation failure must be visible in the tool result presented to the model");
@@ -1234,12 +1288,32 @@ ${line}`, `${label}: only the hint line is added, after the unchanged toc`);
   fs.symlinkSync(path.join(spyVault, "wiki/topic"), path.join(spyRoot, "link-to-topic"));
   fs.symlinkSync(path.join(spyVault, "wiki/topic/not-yet.md"), path.join(spyVault, "notes/dangling.md"));
   fs.writeFileSync(path.join(spyRoot, "properties.json"), JSON.stringify({ vaultPath: spyVault, features: { guard: false } }));
-  process.env.OBSIDIAN_AGENT_CONFIG = path.join(spyRoot, "properties.json");
+  const spyConfig = path.join(spyRoot, "properties.json");
+  process.env.OBSIDIAN_AGENT_CONFIG = `  ${path.relative(process.cwd(), spyConfig)}  `;
   process.env.OBSIDIAN_VAULT_PATH = spyVault;
+  const previousPython = process.env.PYTHON;
+  const pythonLog = path.join(spyRoot, "python.log");
+  const pythonWrapper = path.join(spyRoot, "python wrapper");
+  const realPython = execFileSync("which", ["python3"], { encoding: "utf8" }).trim();
+  fs.writeFileSync(pythonWrapper, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(pythonLog)}\nexec ${JSON.stringify(realPython)} "$@"\n`, { mode: 0o700 });
+  process.env.PYTHON = pythonWrapper;
   const spyHandlers = new Map();
   const { default: spyExtension } = await import(pathToFileURL(path.join(spyRoot, "extensions/obsidian.ts")));
   await spyExtension(register(spyHandlers));
   const spyCtx = { ...ctx, cwd: path.join(spyVault, "wiki/topic") };
+  const beforeUnrelated = fs.readFileSync(pythonLog, "utf8");
+  await spyHandlers.get("tool_call")({ toolCallId: "unrelated", toolName: "other", input: {} }, spyCtx);
+  assert.equal(fs.readFileSync(pythonLog, "utf8"), beforeUnrelated, "unrelated calls do not refresh config");
+  // The real hook sees the absolute resolved config despite a different event cwd.
+  fs.copyFileSync(hook, path.join(spyRoot, "hooks/obsidian-session.sh"));
+  fs.writeFileSync(spyConfig, JSON.stringify({ vaultPath: spyVault }));
+  const guard = await spyHandlers.get("tool_call")({ toolCallId: "resolved-config", toolName: "write", input: { path: path.join(spyVault, "wiki/index.md") } }, spyCtx);
+  assert.equal(guard.block, true, "resolved config and interpreter reach the real hook");
+  const hookPythonCalls = fs.readFileSync(pythonLog, "utf8");
+  assert.match(hookPythonCalls, /guard\.py/, "hook invokes PYTHON");
+  assert.ok(hookPythonCalls.split("\n").some((line) => line.startsWith("-c ") && line.endsWith(spyConfig)), "hook receives the trimmed absolute selected config");
+  fs.writeFileSync(spyConfig, JSON.stringify({ vaultPath: spyVault, features: { guard: false } }));
+  fs.writeFileSync(path.join(spyRoot, "hooks/obsidian-session.sh"), `#!/usr/bin/env bash\nprintf '%s %s\\n' "$1" "$2" >> ${JSON.stringify(spyLog)}\n`);
   const spied = async (target, id) => {
     fs.rmSync(spyLog, { force: true });
     const result = await spyHandlers.get("tool_call")({ toolCallId: id, toolName: "write", input: { path: target, content: "x" } }, spyCtx);
@@ -1259,6 +1333,21 @@ ${line}`, `${label}: only the hint line is added, after the unchanged toc`);
     assert.equal(await spied(path.join(nfdVault, "wiki/topic/nfd.md"), "spy-nfd"), true, "NFD alias of the wiki path must reach the hook");
     assert.equal(await spied(path.join(nfdVault, "notes/nfd.txt"), "spy-nfd-non"), false, "NFD alias of a non-wiki path is skipped");
   }
+  // A timed-out hook must terminate an ignoring child as well as the shell, then reap the shell.
+  if (process.platform !== "win32") {
+    const childPid = path.join(spyRoot, "child.pid");
+    const marker = path.join(spyRoot, "child-survived");
+    fs.writeFileSync(path.join(spyRoot, "hooks/obsidian-session.sh"), `#!/usr/bin/env bash\n"$PYTHON" -c 'import os,signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); open(${JSON.stringify(childPid)}, "w").write(str(os.getpid())); time.sleep(15); open(${JSON.stringify(marker)}, "w").write("alive")' &\nwait\n`);
+    const started = Date.now();
+    const timed = await spyHandlers.get("tool_call")({ toolCallId: "timeout", toolName: "write", input: { path: path.join(spyVault, "wiki/index.md") } }, spyCtx);
+    assert.equal(timed.block, true);
+    assert.match(timed.reason, /timed out/);
+    assert.ok(Date.now() - started >= 10000 && Date.now() - started < 14500, "guard uses the 10-second Claude budget and bounded escalation");
+    assert.ok(fs.existsSync(childPid));
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+    assert.equal(fs.existsSync(marker), false, "SIGKILL reached the child process group");
+  }
+  if (previousPython === undefined) delete process.env.PYTHON; else process.env.PYTHON = previousPython;
   console.log("pi Obsidian lifecycle checks PASS");
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });

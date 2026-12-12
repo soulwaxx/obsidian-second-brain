@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Type } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
@@ -56,10 +56,12 @@ async function runNativeTool(operation: string, params: Record<string, unknown>,
 	};
 	if (signal?.aborted) return failure("aborted", "Wiki operation was cancelled");
 	const launcher = path.join(REPO, "scripts/obsidian-second-brain.mjs");
+	// In standalone Bun builds, execPath is the Pi binary, not a Node interpreter.
+	const node = process.env.OSB_NODE || (process.versions.bun ? "node" : process.execPath);
 	return await new Promise<Record<string, unknown>>((resolve) => {
 		let child: ReturnType<typeof spawn>;
 		try {
-			child = spawn(process.execPath, [launcher, "--pi-tool", operation, JSON.stringify(params)], {
+			child = spawn(node, [launcher, "--pi-tool", operation, JSON.stringify(params)], {
 				cwd,
 				stdio: ["ignore", "pipe", "ignore"],
 				detached: process.platform !== "win32",
@@ -87,7 +89,7 @@ async function runNativeTool(operation: string, params: Record<string, unknown>,
 		child.once("error", () => { failureCode ??= "process-start"; });
 		child.stdout.on("data", (chunk: Buffer) => {
 			if (failureCode) return;
-			if (output.length + chunk.length > 64 * 1024) {
+			if (output.length + chunk.length > 64 * 1024 + 1) {
 				stop("output-limit");
 				return;
 			}
@@ -110,6 +112,7 @@ async function runNativeTool(operation: string, params: Record<string, unknown>,
 				return finish(failure(failureCode, message));
 			}
 			try {
+				if (output.length > 64 * 1024 && output[output.length - 1] !== 10) return finish(failure("output-limit", "Tool result exceeded 64 KiB; request fewer results or a smaller read"));
 				const result: unknown = JSON.parse(output.toString("utf8").trim());
 				finish(validResult(result) ? result : failure("invalid-process-output", "Packaged wiki tool returned an invalid result envelope"));
 			} catch { finish(failure("invalid-process-output", "Packaged wiki tool returned invalid structured output")); }
@@ -123,7 +126,7 @@ async function runNativeTool(operation: string, params: Record<string, unknown>,
 async function selectedConfigRepairTarget(rawPath: unknown, cwd: string): Promise<boolean> {
 	if (typeof rawPath !== "string" || !configError) return false;
 	try {
-		const { stdout } = await execFileAsync("python3", [CONFIG_HELPER, configPath, "--repair-target", rawPath, "--cwd", cwd], { encoding: "utf8" });
+		const { stdout } = await execFileAsync(process.env.PYTHON || "python3", [CONFIG_HELPER, configPath, "--repair-target", rawPath, "--cwd", cwd], { encoding: "utf8" });
 		return (JSON.parse(stdout) as { repairTarget?: boolean }).repairTarget === true;
 	} catch {
 		return false;
@@ -145,7 +148,7 @@ function configDiagnosticKey(): string {
 }
 
 async function readConfig(): Promise<ConfigResult> {
-	const { stdout } = await execFileAsync("python3", [CONFIG_HELPER, configPath], { encoding: "utf8" });
+	const { stdout } = await execFileAsync(process.env.PYTHON || "python3", [CONFIG_HELPER, configPath], { encoding: "utf8" });
 	return JSON.parse(stdout) as ConfigResult;
 }
 
@@ -312,33 +315,52 @@ function touchedWikiPath(rawPath: unknown, cwd: string): string | null {
 	return target;
 }
 
+// Match Claude's hook budgets; Pi's internal guard/capture operations use the corresponding write budget.
+const HOOK_TIMEOUTS: Record<string, number> = {
+	start: 10_000, "recall-notice": 10_000, recall: 5_000, "bash-pre": 10_000,
+	snapshot: 10_000, "snapshot-discard": 10_000, guard: 10_000, "secret-check": 10_000,
+	"prewrite-capture": 10_000, postwrite: 15_000, finalize: 30_000, detect: 60_000, stop: 60_000,
+};
 async function runHook(sub: string, cwd: string, args: string[] = [], vaultOverride = knownVault, stdin?: string): Promise<{ output: string; error?: string; retrievalPending?: boolean }> {
 	if (!HOOK) return { output: "", error: "hook is not configured" };
 	if (!fs.existsSync(HOOK)) return { output: "", error: `hook is missing at ${HOOK}` };
-	try {
-		const running = execFileAsync("bash", [HOOK, sub, ...args], {
-			cwd,
-			env: { ...process.env, OBSIDIAN_VAULT_PATH: vaultOverride ?? "" },
-			encoding: "utf8",
-			timeout: 15000,
+	return await new Promise((resolve) => {
+		const child = spawn("bash", [HOOK, sub, ...args], {
+			cwd, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"],
+			env: { ...process.env, PYTHON: process.env.PYTHON || "python3", OBSIDIAN_AGENT_CONFIG: configPath, OBSIDIAN_VAULT_PATH: vaultOverride ?? "" },
 		});
-		if (stdin !== undefined) {
-			running.child.stdin?.on("error", () => { /* the hook exited without reading; its status reports the result */ });
-			running.child.stdin?.end(stdin);
-		}
-		const { stdout } = await running;
-		const output = stdout.trim();
-		return output === "synced-retrieval-pending"
-			? { output: "synced", retrievalPending: true }
-			: { output };
-	} catch (err: unknown) {
-		const result = err as { stdout?: unknown; stderr?: unknown; message?: unknown };
-		const detail = [result.stdout, result.stderr].filter((v): v is string => typeof v === "string" && v.trim() !== "").join(" ").trim();
-		return {
-			output: detail,
-			error: detail || (typeof result.message === "string" ? result.message : "hook failed"),
+		const stdout: Buffer[] = [], stderr: Buffer[] = [];
+		let outputBytes = 0, failure = "";
+		let killTimer: NodeJS.Timeout | undefined;
+		const signal = (name: NodeJS.Signals) => {
+			try { if (child.pid && process.platform !== "win32") process.kill(-child.pid, name); else child.kill(name); } catch { /* already exited */ }
 		};
-	}
+		const stop = (reason: string) => {
+			if (failure) return;
+			failure = reason;
+			signal("SIGTERM");
+			killTimer = setTimeout(() => signal("SIGKILL"), 1500);
+		};
+		const timeout = setTimeout(() => stop(`hook ${sub} timed out`), HOOK_TIMEOUTS[sub] ?? 15_000);
+		child.on("error", (err) => { failure ||= err.message; });
+		for (const [stream, chunks] of [[child.stdout, stdout], [child.stderr, stderr]] as const) {
+			stream.on("data", (chunk: Buffer) => {
+				if (failure) return;
+				outputBytes += chunk.length;
+				if (outputBytes > 1024 * 1024) stop("hook output exceeded limit");
+				else chunks.push(chunk);
+			});
+		}
+		child.stdin.on("error", () => { /* early hook exit */ });
+		child.stdin.end(stdin);
+		child.once("close", (code) => {
+			clearTimeout(timeout);
+			if (killTimer) { clearTimeout(killTimer); signal("SIGKILL"); }
+			const output = Buffer.concat(stdout).toString("utf8").trim();
+			if (failure || code !== 0) return resolve({ output, error: failure || [output, Buffer.concat(stderr).toString("utf8").trim()].filter(Boolean).join(" ") || `hook exited with code ${code}` });
+			resolve(output === "synced-retrieval-pending" ? { output: "synced", retrievalPending: true } : { output });
+		});
+	});
 }
 
 // Opt-in (features.semantic.enabled and .refresh) background incremental semantic build. `start` only spawns a
@@ -353,7 +375,7 @@ function startSemanticRefresh(vault: string | null): void {
 	if (now - (semanticRefreshStarted.get(vault) ?? 0) < SEMANTIC_REFRESH_INTERVAL_MS) return;
 	semanticRefreshStarted.set(vault, now);
 	try {
-		const child = spawn("python3", [SEMANTIC_REFRESH, "start", "--vault", vault, "--config", configPath], {
+		const child = spawn(process.env.PYTHON || "python3", [SEMANTIC_REFRESH, "start", "--vault", vault, "--config", configPath], {
 			detached: process.platform !== "win32",
 			stdio: "ignore",
 			env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
@@ -363,28 +385,14 @@ function startSemanticRefresh(vault: string | null): void {
 	} catch { /* the refresh is optional */ }
 }
 
-const RECALL_TIMEOUT_MS = 5000;
-
-// Opt-in recall: the hook reads the existing BM25 index only. Any failure or
-// timeout yields no recall, so it can never block or delay the prompt beyond the bound.
+// Recall is best effort, using the same bounded process-group cleanup as other hooks.
 async function runRecall(prompt: string, cwd: string, vault: string): Promise<string> {
-	if (!fs.existsSync(HOOK)) return "";
+	const result = await runHook("recall", cwd, [], vault, JSON.stringify({ prompt }));
+	if (result.error) return "";
 	try {
-		const pending = execFileAsync("bash", [HOOK, "recall"], {
-			cwd,
-			env: { ...process.env, OBSIDIAN_VAULT_PATH: vault },
-			encoding: "utf8",
-			timeout: RECALL_TIMEOUT_MS,
-			maxBuffer: 64 * 1024,
-		});
-		pending.child.stdin?.on("error", () => { /* hook exited before reading the prompt */ });
-		pending.child.stdin?.end(JSON.stringify({ prompt }));
-		const { stdout } = await pending;
-		const context = (JSON.parse(stdout) as { hookSpecificOutput?: { additionalContext?: unknown } }).hookSpecificOutput?.additionalContext;
+		const context = (JSON.parse(result.output) as { hookSpecificOutput?: { additionalContext?: unknown } }).hookSpecificOutput?.additionalContext;
 		return typeof context === "string" ? context : "";
-	} catch {
-		return "";
-	}
+	} catch { return ""; }
 }
 
 export default async function (pi: ExtensionAPI) {
@@ -547,6 +555,7 @@ export default async function (pi: ExtensionAPI) {
 	}
 
 	pi.on("tool_call", async (event, ctx) => {
+		if (!["bash", "read", "write", "edit"].includes(event.toolName)) return;
 		const owner = sessionIdentity(ctx);
 		await refreshConfig();
 		if (event.toolName === "bash" && knownVault) {
@@ -690,7 +699,7 @@ export default async function (pi: ExtensionAPI) {
 			pendingSyncFailures.set(eventVault, reason);
 			pendingModelDiagnostics.set(ownerVaultKey(pending?.owner ?? currentOwner, eventVault), `Post-write synchronization is blocked for ${touchedPath}; bytes were retained: ${reason}`);
 			ctx.ui.notify(`obsidian post-write sync failed; path retained for retry: ${reason}`, "warning");
-			return { content: [...(event.content ?? []), { type: "text", text: `\n\nObsidian could not validate/finalize ${touchedPath} because its configuration needs repair. The written bytes were retained; do not assume successful finalization. Details: ${reason}` }] };
+			return { isError: true, content: [...(event.content ?? []), { type: "text", text: `\n\nObsidian could not validate/finalize ${touchedPath} because its configuration needs repair. The written bytes were retained; do not assume successful finalization. Details: ${reason}` }] };
 		}
 		try {
 			const queueKey = JSON.stringify([pending?.owner ?? currentOwner, eventVault]);
@@ -707,7 +716,7 @@ export default async function (pi: ExtensionAPI) {
 				pendingSyncFailures.set(eventVault, reason);
 				pendingModelDiagnostics.set(ownerVaultKey(pending?.owner ?? currentOwner, eventVault), `Post-write validation/sync failed for ${touchedPath}; bytes were retained for repair: ${reason}`);
 				ctx.ui.notify(`obsidian post-write validation/sync failed; path retained for retry: ${reason}`, "warning");
-				return { content: [...(event.content ?? []), { type: "text", text: `\n\nObsidian wiki validation/finalization failed for ${touchedPath}. The written bytes were retained and were not successfully finalized. Repair the page and retry; do not assume it is published in navigation. Details: ${reason}` }] };
+				return { isError: true, content: [...(event.content ?? []), { type: "text", text: `\n\nObsidian wiki validation/finalization failed for ${touchedPath}. The written bytes were retained and were not successfully finalized. Repair the page and retry; do not assume it is published in navigation. Details: ${reason}` }] };
 			} else {
 				pendingSyncFailures.delete(eventVault);
 			}

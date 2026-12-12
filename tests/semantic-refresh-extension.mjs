@@ -59,9 +59,14 @@ try {
   process.env.OBSIDIAN_VAULT_PATH = vault;
   process.env.WIKI_MIDDLEWARE_DIR = path.resolve(middleware);
   process.env.HOME = tmp;
+  const pythonLog = path.join(tmp, "python.log");
+  const pythonWrapper = path.join(tmp, "python wrapper");
+  const realPython = execFileSync("which", ["python3"], { encoding: "utf8" }).trim();
+  fs.writeFileSync(pythonWrapper, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(pythonLog)}\nexec ${JSON.stringify(realPython)} "$@"\n`, { mode: 0o700 });
+  process.env.PYTHON = pythonWrapper;
 
   const importLine = 'import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";';
-  const typeImport = 'import { Type } from "@earendil-works/pi-ai";';
+  const typeImport = 'import { Type } from "typebox";';
   const typeStub = "const Type = new Proxy({}, { get: () => (...args) => ({ args }) });";
   const text = fs.readFileSync(source, "utf8");
   assert.ok(text.includes(importLine) && text.includes(typeImport));
@@ -92,6 +97,7 @@ try {
   assert.ok(elapsed < 3000 * 2, `session_start must not wait for the build (took ${elapsed} ms)`);
   assert.equal(fs.existsSync(cache), false, "the build is still running when session_start returns");
   assert.ok(await waitFor(() => fs.existsSync(cache)), "the detached worker builds the cache");
+  assert.match(fs.readFileSync(pythonLog, "utf8"), /semantic_refresh\.py start/, "background refresh uses PYTHON");
   const built = JSON.parse(fs.readFileSync(cache, "utf8"));
   assert.deepEqual(Object.keys(built.coverage).sort(), ["wiki/alpha.md", "wiki/beta.md"]);
   assert.ok(stats.embeds >= 1);
