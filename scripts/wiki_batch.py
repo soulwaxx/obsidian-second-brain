@@ -563,7 +563,14 @@ def _load_journal(vault: Path, batch_id: str) -> dict:
         raise BatchError("batch journal has an incompatible vault boundary")
     try:
         bundle = validate_bundle(data["bundle"])
-        _validate_paths(bundle["operations"], data["authority"])
+        # Version-1 journals predate Unicode identity checks; validate their boundary
+        # without applying newer collision policy to retained recovery evidence.
+        for op in bundle["operations"]:
+            raw = op["path"]
+            rel = PurePosixPath(raw)
+            if rel.is_absolute() or "\\" in raw or not raw or rel.as_posix() != raw:
+                raise BatchError("destination must be a canonical vault-relative POSIX path")
+            _authority_path(data["authority"], rel)
         entries = data["entries"]
         if len(entries) != len(bundle["operations"]):
             raise BatchError("journal operation count does not match bundle")
@@ -1092,15 +1099,16 @@ def _publish(vault: Path, journal: dict, finalize: bool = True,
                 # Same rule as sync.py: dirty preimage bytes must be owned (journaled) or equal to the committed ones.
                 index_before, index_clean = OWNERSHIP.validate_before_sync(vault, entry["path"], current)
             temp_name = f".batch-{journal['batchId']}-{uuid.uuid4().hex}.tmp"
-            fd = os.open(temp_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o666, dir_fd=parent)
+            fd = os.open(temp_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600 if current is not None else 0o666, dir_fd=parent)
             identity = os.fstat(fd)
             try:
-                if current is not None:
-                    os.fchmod(fd, stat.S_IMODE(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode))
+                mode = stat.S_IMODE(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode) if current is not None else None
                 with os.fdopen(fd, "wb") as stream:
                     fd = -1
                     stream.write(journal["bundle"]["operations"][entry["index"]]["content"].encode("utf-8"))
                     stream.flush()
+                    if mode is not None:
+                        os.fchmod(stream.fileno(), mode)
                     os.fsync(stream.fileno())
                 latest = _read_at(parent, name)
                 if (sha(latest) if latest is not None else None) != entry["beforeHash"]:
@@ -1226,10 +1234,17 @@ def apply(vault: Path, bundle: dict, config: Path, plan_hash: str, authority: st
                 if any(entry["captures"] for entry in state["pending"].values()):
                     raise BatchError("another writer session owns pending wiki work; recover or finalize it first")
                 _save_journal(vault, journal)
+                if on_persisted is not None:
+                    on_persisted()  # Lift the bridge deadline as soon as the journal is durable.
+                for entry in journal["entries"]:
+                    page = LIFECYCLE.resolve_page(vault, vault, str(vault / entry["path"]))
+                    if page is not None:
+                        LIFECYCLE.capture_locked(vault, page, f"batch-{batch_id}", "batch", state_path)
+                        break
         else:
             _save_journal(vault, journal)
-        if on_persisted is not None:
-            on_persisted()  # the journal exists: the MCP bridge lifts its deadline, and recover() can resume from here
+            if on_persisted is not None:
+                on_persisted()
         _publish(vault, journal, selected_config=config)
         return {"batchId": batch_id, "planHash": plan_hash, "phase": journal["phase"], "noop": False}
 
@@ -1245,6 +1260,7 @@ def recover(vault: Path, batch_id: str, config: Path | None = None, *, on_locked
         journal = _load_journal(vault, batch_id)
         require_valid_config(config or Path(journal["config"]["path"]))
         approved_config = _require_approved_config(journal, config)
+        _validate_paths(journal["bundle"]["operations"], journal["authority"])
         _remove_batch_temps(vault, journal)
         if journal["phase"] == "complete":
             _verify_postimages(vault, journal)
@@ -1276,6 +1292,7 @@ def rollback(vault: Path, batch_id: str, config: Path | None = None) -> dict:
     with _locked(vault):
         journal = _load_journal(vault, batch_id)
         require_valid_config(config or Path(journal["config"]["path"]))
+        _validate_paths(journal["bundle"]["operations"], journal["authority"])
         if journal["phase"] in {"finalizing", "complete"}:
             raise BatchError("batch lifecycle finalization may have published; rollback is not allowed")
         conflicts = []
@@ -1308,11 +1325,12 @@ def rollback(vault: Path, batch_id: str, config: Path | None = None) -> dict:
                     temp = f".batch-rollback-{batch_id}-{entry['index']}-{uuid.uuid4().hex}.tmp"
                     fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=parent)
                     try:
-                        os.fchmod(fd, stat.S_IMODE(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode))
+                        mode = stat.S_IMODE(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode)
                         with os.fdopen(fd, "wb") as stream:
                             fd = -1
                             stream.write(previous)
                             stream.flush()
+                            os.fchmod(stream.fileno(), mode)
                             os.fsync(stream.fileno())
                         latest = _read_at(parent, name)
                         if (sha(latest) if latest is not None else None) != entry["afterHash"] or not LIFECYCLE.same_public_parent(path.parent, parent):
@@ -1336,6 +1354,16 @@ def rollback(vault: Path, batch_id: str, config: Path | None = None) -> dict:
             _save_journal(vault, journal)
             return {"batchId": batch_id, "phase": journal["phase"], "rolledBack": False, "conflicts": conflicts}
         if journal["authority"] in PAGE_AUTHORITIES:
+            # A crash can occur after the first capture but before its journal
+            # acknowledgement. Recover that ownership before clearing it.
+            _, state_path, lock_path = LIFECYCLE.layout(vault, True)
+            with LIFECYCLE.locked(lock_path):
+                state = LIFECYCLE.load_state(state_path, vault)
+                for entry in journal["entries"]:
+                    page = LIFECYCLE.resolve_page(vault, vault, str(vault / entry["path"]))
+                    captures = state["pending"].get(str(page), {}).get("captures", {}) if page else {}
+                    if "batch" in captures.get(f"batch-{batch_id}", {}):
+                        entry["captured"] = True
             for entry in journal["entries"]:
                 if entry["captured"] and not entry["recorded"]:
                     _record_lifecycle(vault, journal, entry)

@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import stat
 from unittest import mock
@@ -73,6 +74,113 @@ class WikiBatchTests(unittest.TestCase):
         alternate = nfc + ".md" if spelling != nfc + ".md" else nfd + ".md"
         with self.assertRaises(MODULE.BatchError):
             self.inspect(self.bundle(self.operation("wiki/" + alternate, PAGE_B, MODULE.sha(PAGE_A.encode()))))
+
+    def test_legacy_unicode_journal_visible_and_mutation_refused(self):
+        bundle = self.bundle(self.operation(".raw/agent-captures/a.txt", "a"),
+                             self.operation(".raw/agent-captures/b.txt", "b"))
+        plan = self.inspect(bundle, "source-capture")
+        save = MODULE._save_journal
+        def stop(vault, journal):
+            save(vault, journal)
+            raise OSError("interrupted")
+        with mock.patch.object(MODULE, "_save_journal", stop), self.assertRaises(OSError):
+            MODULE.apply(self.vault, bundle, self.config, plan["planHash"], "source-capture")
+        file = next((self.vault / ".vault-meta/lifecycle/batches").glob("*.json"))
+        journal = json.loads(file.read_text())
+        for op, entry, name in zip(journal["bundle"]["operations"], journal["entries"], ("café.txt", "cafe\u0301.txt")):
+            op["path"] = entry["path"] = ".raw/agent-captures/" + name
+        plan_data = {key: journal[key] for key in ("version", "vault", "config", "authority", "bundle")}
+        plan_data["contentHash"] = MODULE.sha(MODULE.canonical_json(journal["bundle"]["operations"]))
+        journal["planHash"] = MODULE.sha(MODULE.canonical_json(plan_data))
+        file.write_text(json.dumps(journal))
+        before = file.read_bytes()
+        status = MODULE.batch_status(self.vault)
+        self.assertEqual((status["unfinishedCount"], status["unreadable"]), (1, 0))
+        self.assertEqual(MODULE._load_journal(self.vault.resolve(), journal["batchId"]), journal)
+        for action in (MODULE.recover, MODULE.rollback):
+            with self.assertRaisesRegex(MODULE.BatchError, "colliding"):
+                action(self.vault, journal["batchId"], self.config)
+            self.assertEqual(file.read_bytes(), before)
+        unrelated = self.bundle(self.operation(".raw/agent-captures/unrelated.txt", "ok"))
+        preview = self.inspect(unrelated, "source-capture")
+        self.assertEqual(MODULE.apply(self.vault, unrelated, self.config, preview["planHash"], "source-capture")["phase"], "complete")
+
+    def test_first_capture_holds_lock_through_journal_save(self):
+        bundle = self.bundle(self.operation())
+        plan = self.inspect(bundle)
+        attempted = threading.Event()
+        done = threading.Event()
+        errors = []
+        args = argparse.Namespace(vault=str(self.vault), cwd=str(self.vault), path=str(self.vault / "wiki/other.md"), owner="foreign", tool="write")
+        def foreign():
+            attempted.set()
+            try:
+                MODULE.LIFECYCLE.capture(args)
+            except MODULE.LIFECYCLE.LifecycleError as exc:
+                errors.append(str(exc))
+            finally:
+                done.set()
+        save = MODULE._save_journal
+        threads = []
+        def race(vault, journal):
+            save(vault, journal)
+            if not threads:
+                thread = threading.Thread(target=foreign)
+                threads.append(thread)
+                thread.start()
+                self.assertTrue(attempted.wait(2))
+                self.assertFalse(done.wait(0.1))
+        with mock.patch.object(MODULE, "_save_journal", race):
+            MODULE.apply(self.vault, bundle, self.config, plan["planHash"])
+        threads[0].join(3)
+        self.assertTrue(done.is_set())
+        self.assertTrue(errors and "another writer" in errors[0])
+
+    def test_rollback_clears_unacknowledged_first_capture(self):
+        bundle = self.bundle(self.operation())
+        plan = self.inspect(bundle)
+        with mock.patch.object(MODULE, "_publish", side_effect=OSError("interrupted")), self.assertRaises(OSError):
+            MODULE.apply(self.vault, bundle, self.config, plan["planHash"])
+        journal = json.loads(next((self.vault / ".vault-meta/lifecycle/batches").glob("*.json")).read_text())
+        self.assertFalse(journal["entries"][0]["captured"])
+        self.assertEqual(MODULE.rollback(self.vault, journal["batchId"], self.config)["phase"], "rolled-back")
+        _, state, _ = MODULE.LIFECYCLE.layout(self.vault.resolve(), False)
+        self.assertFalse(MODULE.LIFECYCLE.load_state(state, self.vault.resolve())["pending"])
+
+    def test_existing_update_stages_private_until_written(self):
+        target = self.vault / "wiki/old.md"
+        target.write_text(PAGE_A)
+        target.chmod(0o666)
+        bundle = self.bundle(self.operation("wiki/old.md", PAGE_B, MODULE.sha(PAGE_A.encode())))
+        plan = self.inspect(bundle)
+        original = MODULE.os.fdopen
+        modes = []
+        def fdopen(fd, mode, *args, **kwargs):
+            if mode == "wb":
+                modes.append(stat.S_IMODE(os.fstat(fd).st_mode))
+            return original(fd, mode, *args, **kwargs)
+        # Inspect the mode at first write, before the final mode is restored.
+        with mock.patch.object(MODULE.os, "fdopen", fdopen):
+            MODULE.apply(self.vault, bundle, self.config, plan["planHash"])
+        self.assertEqual(modes, [0o600])
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o666)
+
+    def test_cli_malformed_lifecycle_preflight_is_json_without_journal(self):
+        bundle = self.bundle(self.operation())
+        plan = self.inspect(bundle)
+        bundle_path = Path(self.temp.name) / "bundle.json"
+        bundle_path.write_text(json.dumps(bundle))
+        life = self.vault / ".vault-meta/lifecycle"
+        life.mkdir(parents=True)
+        (life / "state.json").write_text('{"version":1,"vault":"wrong"}')
+        env = dict(os.environ, HOME=self.temp.name, OBSIDIAN_AGENT_CONFIG=str(self.config))
+        result = subprocess.run([sys.executable, str(CLI), "batch-apply", "--vault", str(self.vault),
+                                 "--config", str(self.config), "--bundle", str(bundle_path),
+                                 "--plan-hash", plan["planHash"], "--json"], env=env, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("error", json.loads(result.stdout))
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(list((life / "batches").glob("*.json")), [])
 
     def test_foreign_pending_capture_refused_without_journal(self):
         bundle = self.bundle(self.operation())
