@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -325,10 +325,18 @@ async function runHook(sub: string, cwd: string, args: string[] = [], vaultOverr
 	if (!HOOK) return { output: "", error: "hook is not configured" };
 	if (!fs.existsSync(HOOK)) return { output: "", error: `hook is missing at ${HOOK}` };
 	return await new Promise((resolve) => {
-		const child = spawn("bash", [HOOK, sub, ...args], {
-			cwd, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"],
-			env: { ...process.env, PYTHON: process.env.PYTHON || "python3", OBSIDIAN_AGENT_CONFIG: configPath, OBSIDIAN_VAULT_PATH: vaultOverride ?? "" },
-		});
+		let child: ChildProcessWithoutNullStreams;
+		try {
+			child = spawn("bash", [HOOK, sub, ...args], {
+				cwd, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"],
+				env: { ...process.env, PYTHON: process.env.PYTHON || "python3", OBSIDIAN_AGENT_CONFIG: configPath, OBSIDIAN_VAULT_PATH: vaultOverride ?? "" },
+			});
+		} catch {
+			resolve({ output: "", error: `unable to start hook ${sub}` });
+			return;
+		}
+		const isRecall = sub === "recall";
+		const outputLimit = isRecall ? 64 * 1024 : 1024 * 1024;
 		const stdout: Buffer[] = [], stderr: Buffer[] = [];
 		let outputBytes = 0, failure = "";
 		let killTimer: NodeJS.Timeout | undefined;
@@ -340,6 +348,8 @@ async function runHook(sub: string, cwd: string, args: string[] = [], vaultOverr
 			failure = reason;
 			signal("SIGTERM");
 			killTimer = setTimeout(() => signal("SIGKILL"), 1500);
+			// Recall is read-only and must not keep the prompt waiting for cleanup.
+			if (isRecall) resolve({ output: "", error: failure });
 		};
 		const timeout = setTimeout(() => stop(`hook ${sub} timed out`), HOOK_TIMEOUTS[sub] ?? 15_000);
 		child.on("error", (err) => { failure ||= err.message; });
@@ -347,7 +357,7 @@ async function runHook(sub: string, cwd: string, args: string[] = [], vaultOverr
 			stream.on("data", (chunk: Buffer) => {
 				if (failure) return;
 				outputBytes += chunk.length;
-				if (outputBytes > 1024 * 1024) stop("hook output exceeded limit");
+				if (outputBytes > outputLimit) stop("hook output exceeded limit");
 				else chunks.push(chunk);
 			});
 		}

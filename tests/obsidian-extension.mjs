@@ -1333,8 +1333,23 @@ ${line}`, `${label}: only the hint line is added, after the unchanged toc`);
     assert.equal(await spied(path.join(nfdVault, "wiki/topic/nfd.md"), "spy-nfd"), true, "NFD alias of the wiki path must reach the hook");
     assert.equal(await spied(path.join(nfdVault, "notes/nfd.txt"), "spy-nfd-non"), false, "NFD alias of a non-wiki path is skipped");
   }
+  fs.writeFileSync(path.join(spyRoot, "hooks/obsidian-session.sh"), `#!/usr/bin/env bash\nif [ "$1" = finalize ]; then printf 'clean\\n'; fi\n`);
+  const isolatedSpy = new Map();
+  await spyExtension(register(isolatedSpy));
+  const invalidPath = await isolatedSpy.get("tool_call")({ toolCallId: "invalid-spawn-arg", toolName: "write", input: { path: "bad\u0000.md" } }, spyCtx);
+  assert.equal(invalidPath?.block, true, "a synchronous hook-start failure blocks the write");
+  const afterInvalidPath = await isolatedSpy.get("tool_call")({ toolCallId: "after-invalid-spawn-arg", toolName: "read", input: { path: path.join(spyVault, "wiki/index.md") } }, spyCtx);
+  assert.equal(afterInvalidPath, undefined, "a synchronous hook-start failure leaves no in-flight capture");
+  fs.writeFileSync(spyConfig, JSON.stringify({ vaultPath: spyVault, features: { autoRecall: { enabled: true } } }));
+  fs.writeFileSync(path.join(spyRoot, "hooks/obsidian-session.sh"), `#!/usr/bin/env bash\nif [ "$1" = recall ]; then\n  "$PYTHON" -c 'import json; print(json.dumps({"hookSpecificOutput":{"additionalContext":"x" * (64 * 1024)}}))'\nfi\n`);
+  const beforePrompt = (prompt) => spyHandlers.get("before_agent_start")({ prompt }, spyCtx);
+  assert.equal(await beforePrompt("oversized recall"), undefined, "recall retains its 64 KiB transport cap");
   // A timed-out hook must terminate an ignoring child as well as the shell, then reap the shell.
   if (process.platform !== "win32") {
+    fs.writeFileSync(path.join(spyRoot, "hooks/obsidian-session.sh"), `#!/usr/bin/env bash\nif [ "$1" = recall ]; then\n  "$PYTHON" -c 'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(20)' &\n  wait\nfi\n`);
+    const recallStarted = performance.now();
+    assert.equal(await beforePrompt("timed recall"), undefined);
+    assert.ok(performance.now() - recallStarted < 6200, "recall does not await hook cleanup past the five-second prompt deadline");
     const childPid = path.join(spyRoot, "child.pid");
     const marker = path.join(spyRoot, "child-survived");
     fs.writeFileSync(path.join(spyRoot, "hooks/obsidian-session.sh"), `#!/usr/bin/env bash\n"$PYTHON" -c 'import os,signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); open(${JSON.stringify(childPid)}, "w").write(str(os.getpid())); time.sleep(15); open(${JSON.stringify(marker)}, "w").write("alive")' &\nwait\n`);
