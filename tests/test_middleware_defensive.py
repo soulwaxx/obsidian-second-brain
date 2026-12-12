@@ -50,10 +50,52 @@ class DefensiveMiddleware(unittest.TestCase):
         self.assertEqual(lint._parse_frontmatter(valid).aliases, ('A, B',))
         self.assertEqual(sync.root_frontmatter(valid.encode()), valid)
 
+    def test_malformed_root_refuses_validation_and_all_sync_targets(self):
+        page = self.wiki / 'page.md'
+        page.write_text('---\ntype: note\nsources: [{id: legacy}]\n---\n')
+        nested = self.wiki / 'nested'
+        nested.mkdir()
+        index = self.wiki / 'index.md'
+        for content in ('---\nokf_version: "0.3"\n...\n',
+                        '---\nokf_version: "0.3"\n...\n---\n',
+                        '---\nokf_version: "0.3"\nokf_version: "0.2"\n---\n',
+                        '---\nokf_version: [\n---\n',
+                        '---\n- not a mapping\n---\n',
+                        '--- invalid\nokf_version: "0.3"\n---\n'):
+            with self.subTest(content=content):
+                index.write_text(content)
+                result = validate.validate_file(str(page), str(self.wiki))
+                self.assertFalse(result['valid'], result)
+                self.assertIn('root index', str(result['errors']))
+                for directory in ('', 'nested'):
+                    status, _, detail = sync.sync_directory(str(self.wiki), directory)
+                    self.assertEqual(status, 'ERROR')
+                    self.assertIn('root index', detail)
+                self.assertEqual(index.read_text(), content)
+                self.assertFalse((nested / 'index.md').exists())
+        index.unlink()
+        self.assertTrue(validate.validate_file(str(page), str(self.wiki))['valid'])
+        index.write_text('---\ntitle: Legacy\n---\n')
+        self.assertTrue(validate.validate_file(str(page), str(self.wiki))['valid'])
+        index.write_text('---\nokf_version: "0.3"\n---\n')
+        self.assertFalse(validate.validate_file(str(page), str(self.wiki))['valid'])
+
+    def test_exact_frontmatter_end_offsets(self):
+        for prefix in ('', '\ufeff'):
+            for eol in ('\n', '\r\n'):
+                for suffix in ('', eol):
+                    block = prefix + '---  ' + eol + 'type: note' + eol + '---  ' + suffix
+                    text = block + ('Body' if suffix else '')
+                    offsets, error = validate._frontmatter_offsets(text)
+                    self.assertIsNone(error)
+                    self.assertEqual(offsets[2], len(block))
+                    self.assertEqual(lint._parse_frontmatter(text).end_offset, len(block))
+                    self.assertEqual(sync.root_frontmatter(text.encode()), block)
+
     def test_links_normalize_paths_and_attachment_and_nested_fragments(self):
-        (self.wiki / 'cafe\u0301.md').write_text('---\ntype: note\n---\n# Parent\n## Child: One\n')
+        (self.wiki / 'cafe\u0301.md').write_text('---\ntype: note\n---\n# Parent\n## Child: One\n# FAQ #1\n')
         (self.wiki / 'file.pdf').write_bytes(b'%PDF')
-        (self.wiki / 'source.md').write_text('---\ntype: note\n---\n[[café#Parent#Child: One]]\n[[file.pdf#page=2]]\n[[café#Wrong#Child: One]]\n')
+        (self.wiki / 'source.md').write_text('---\ntype: note\n---\n[[café#Parent#Child: One]]\n[faq](caf%C3%A9.md#FAQ%20%231)\n[[file.pdf#page=2]]\n[[café#Wrong#Child: One]]\n')
         self.assertEqual(lint.BundlePaths(['cafe\u0301.md']).resolve('café.md', False, 'source.md', False)[0], 'edge')
         report = lint.lint_vault(self.root)
         dead = report['dead_links']

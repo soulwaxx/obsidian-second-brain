@@ -151,7 +151,7 @@ class _Page:
     text: str
     masked: str
     frontmatter: _Frontmatter
-    headings: frozenset[str]
+    headings: frozenset[tuple[str, ...]]
     block_ids: frozenset[str]
     is_wiki_page: bool
 
@@ -205,11 +205,10 @@ def _entry_sort_key(entry: dict[str, Any]) -> tuple[Any, ...]:
 
 def _parse_frontmatter(text: str) -> _Frontmatter:
     validator = _validator()
-    span, error = validator._frontmatter_span(text)
+    span, error = validator._frontmatter_offsets(text)
     if span is None:
         return _Frontmatter(False, frozenset(), (), 0)
-    closing = re.match(r"---[ \t]*(?:\r?\n|$)", text[span[1]:])
-    end = span[1] + closing.end()
+    end = span[2]
     data, error = validator._parse_frontmatter_yaml(text)
     if error or not isinstance(data, dict):
         return _Frontmatter(True, frozenset(), (), end)
@@ -315,7 +314,7 @@ def _page_metadata(path: Path, relative: str, wiki_prefix: str) -> _Page:
     text = path.read_text(encoding="utf-8-sig")
     frontmatter = _parse_frontmatter(text)
     masked = _mask_markdown_code(text, frontmatter.end_offset)
-    heading_names: set[str] = set()
+    heading_names: set[tuple[str, ...]] = set()
     hierarchy: list[tuple[int, str]] = []
     for match in _ATX_HEADING_RE.finditer(masked):
         level = len(match.group(1))
@@ -325,9 +324,9 @@ def _page_metadata(path: Path, relative: str, wiki_prefix: str) -> _Page:
         while hierarchy and hierarchy[-1][0] >= level:
             hierarchy.pop()
         hierarchy.append((level, name))
-        heading_names.add(name)
+        heading_names.add((name,))
         for start in range(len(hierarchy)):
-            heading_names.add("#".join(item[1] for item in hierarchy[start:]))
+            heading_names.add(tuple(item[1] for item in hierarchy[start:]))
     headings = frozenset(heading_names)
     block_ids = frozenset(
         match.group(1).casefold() for match in _BLOCK_ID_RE.finditer(masked)
@@ -460,10 +459,8 @@ def _parse_links(page: _Page) -> list[_Link]:
             continue
         raw_file_part, raw_fragment, fragment_kind = _split_fragment(destination)
         file_part = urllib.parse.unquote(raw_file_part)
-        fragment = (
-            urllib.parse.unquote(raw_fragment) if raw_fragment is not None else None
-        )
-        decoded = file_part + (f"#{fragment}" if fragment is not None else "")
+        fragment = raw_fragment
+        decoded = file_part + (f"#{urllib.parse.unquote(fragment)}" if fragment is not None else "")
         syntax = "markdown-embed" if match.group("embed") else "markdown-link"
         links.append(
             _Link(
@@ -677,10 +674,10 @@ def _fragment_error(link: _Link, target: _Target) -> str | None:
     if target.page is None:
         return None  # Attachment fragment syntax is owned by its viewer.
     if link.fragment_kind == "block":
-        if link.fragment.casefold() not in target.page.block_ids:
+        if urllib.parse.unquote(link.fragment).casefold() not in target.page.block_ids:
             return "block-not-found"
         return None
-    if "#".join(_normalize_heading(part) for part in link.fragment.split("#")) not in target.page.headings:
+    if tuple(_normalize_heading(part) for part in re.split(r"(?<!\\)#", link.fragment)) not in target.page.headings:
         return "heading-not-found"
     return None
 
