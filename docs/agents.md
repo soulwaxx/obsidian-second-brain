@@ -108,6 +108,8 @@ Project-level files are never written. The preview prints them as snippets inste
 }
 ```
 
+`connect.nextActions` is CLI-only; MCP `wiki_doctor` omits it.
+
 `skillsShadowed` is additive and lists `{ "name", "path" }` for each of the six portable skills that has a copy in `~/.agents/skills` while the Pi package is installed (Pi's `settings.json` lists a source containing `obsidian-second-brain`, or `npm/node_modules/@soulwaxx/obsidian-second-brain` exists under the Pi agent directory, `PI_CODING_AGENT_DIR` (a leading `~` is expanded, as Pi does) or `~/.pi/agent`). Pi ranks user skills, including `~/.agents/skills`, above package skills and keeps the first skill of a name, so Pi loads that copy instead of the package's own. It is empty when Pi is not detected. Doctor only reports it. Pi stays writable through such a copy only once a vault is configured, because the copy classifies the client by the hook locator and Pi sends no locator before that: with no vault yet the copy makes Pi MCP-only and Pi cannot run setup or init, so remove the copies in `~/.agents/skills` (or `connect codex --remove`) before first-time setup in Pi. A copy from an older release still tells Pi it is MCP-only (`skill-outdated` shows it), which leaves Pi read-only.
 
 | State | Meaning |

@@ -146,7 +146,7 @@ def selected_vault(params: dict[str, Any], config: dict[str, Any] | None) -> Pat
     return cli.resolve_vault(explicit, config)
 
 
-def run(operation: str, params: dict[str, Any]) -> dict[str, Any]:
+def run(operation: str, params: dict[str, Any], client: str = "pi") -> dict[str, Any]:
     explicit_read_vault = operation in {"read", "outline"} and params.get("vault") is not None
     if explicit_read_vault:
         config_file, config, config_error = None, None, None
@@ -157,7 +157,7 @@ def run(operation: str, params: dict[str, Any]) -> dict[str, Any]:
         if params.get("vault") is not None and (not isinstance(params["vault"], str) or not os.path.isabs(params["vault"])):
             raise ValueError("vault must be an absolute path")
         vault = selected_vault(params, config)
-        payload = cli.doctor(config_file, config, config_error, vault)
+        payload = cli.doctor(config_file, config, config_error, vault, client=client)
         return {"operation": operation, "ok": config_error is None, "payload": payload,
                 **({"code": "invalid-config", "message": "Selected integration config is invalid; see payload.config.error"} if config_error else {})}
     if config_file is not None and params.get("vault") is None and not os.environ.get("OBSIDIAN_VAULT_PATH", "").strip() and config_error:
@@ -256,7 +256,7 @@ def main() -> int:
             if not isinstance(params, dict):
                 raise ValueError("tool parameters must be an object")
             validate(operation, params)
-            result = run_batch(operation, params) if operation in BATCH_OPERATIONS else run(operation, params)
+            result = run_batch(operation, params) if operation in BATCH_OPERATIONS else run(operation, params, client=os.environ.get("OSB_TOOL_CLIENT") if os.environ.get("OSB_TOOL_CLIENT") in {"mcp-read", "mcp-all"} else "pi")
     except ModuleNotFoundError as exc:
         missing = "markdown-it-py is missing; install the shipped requirements.txt" if exc.name in {"markdown_it", "mdurl"} else "A required Python dependency is missing"
         result = fail(operation, "dependency-missing", missing)
