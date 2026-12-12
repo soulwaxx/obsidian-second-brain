@@ -147,6 +147,35 @@ class WikiBatchTests(unittest.TestCase):
         _, state, _ = MODULE.LIFECYCLE.layout(self.vault.resolve(), False)
         self.assertFalse(MODULE.LIFECYCLE.load_state(state, self.vault.resolve())["pending"])
 
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin extended ACL fixture")
+    def test_inherited_acl_refused_before_staging_content(self):
+        parent = self.vault / "wiki"
+        result = subprocess.run(["chmod", "+a", "everyone allow list,search,file_inherit,directory_inherit", str(parent)],
+                                capture_output=True, text=True)
+        if result.returncode:
+            if "not supported" in result.stderr.lower():
+                self.skipTest("fixture filesystem does not support inheritable ACLs: " + result.stderr.strip())
+            self.fail("cannot set fixture ACL: " + result.stderr.strip())
+        fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        with self.assertRaisesRegex(MODULE.BatchError, "extended ACL"):
+            with MODULE._private_stage(fd, "00000000-0000-0000-0000-000000000000"):
+                self.fail("unsafe stage was yielded")
+        self.assertEqual(list(parent.glob(".batch-stage-*")), [])
+
+    def test_unknown_stage_acl_inspection_error_fails_closed(self):
+        class Function:
+            def __init__(self, result):
+                self.result = result
+            def __call__(self, *args):
+                return self.result
+        libc = type("Libc", (), {"acl_get_fd_np": Function(None), "acl_get_entry": Function(-1),
+                                 "acl_free": Function(0)})()
+        with mock.patch.object(MODULE.sys, "platform", "darwin"), \
+             mock.patch.object(MODULE.ctypes, "CDLL", return_value=libc), \
+             self.assertRaisesRegex(MODULE.BatchError, "cannot inspect"):
+            MODULE._require_private_stage_acl(123)
+
     def test_existing_update_and_rollback_stage_privately_through_publication(self):
         target = self.vault / "wiki/old.md"
         target.write_text(PAGE_A)

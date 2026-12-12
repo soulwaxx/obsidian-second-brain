@@ -772,6 +772,63 @@ class RootIndexOwnership(Fixture):
                 self.assertTrue((vault / ".vault-meta/retrieval/bm25.json").is_file())
                 self.assertEqual(BATCH.batch_status(vault)["unfinishedCount"], 0)
 
+    def test_index_only_config_mutation_at_ownership_keeps_recoverable_journal(self):
+        for recovery in (False, True):
+            with self.subTest(recovery=recovery):
+                vault = self.make_vault({"concepts/ok.md": CLEAN})
+                before = self.page(vault, "index.md")
+                after = before.replace(b'okf_version: "0.2"', b'okf_version: "0.3"')
+                bundle = {"version": 1, "operations": [{"path": "wiki/index.md", "expectedHash": BATCH.sha(before),
+                                                       "content": after.decode()}]}
+                plan = BATCH.inspect(vault, bundle, self.config, "okf-upgrade")
+                original_config = self.config.read_bytes() if self.config.exists() else None
+                if recovery:
+                    save = BATCH._save_journal
+                    def interrupt(v, journal):
+                        save(v, journal)
+                        raise OSError("interrupted")
+                    with mock.patch.object(BATCH, "_save_journal", interrupt), self.assertRaises(OSError):
+                        BATCH.apply(vault, bundle, self.config, plan["planHash"], "okf-upgrade")
+                record = BATCH.OWNERSHIP.record_sync
+                def mutate(*args, **kwargs):
+                    result = record(*args, **kwargs)
+                    self.config.write_text(json.dumps({"vaultPath": str(vault), "features": {"retrievalRefresh": False}}))
+                    return result
+                with mock.patch.object(BATCH.OWNERSHIP, "record_sync", mutate), \
+                     self.assertRaisesRegex(BATCH.BatchError, "config identity changed"):
+                    if recovery:
+                        journal = json.loads(next((vault / ".vault-meta/lifecycle/batches").glob("*.json")).read_text())
+                        BATCH.recover(vault, journal["batchId"], self.config)
+                    else:
+                        BATCH.apply(vault, bundle, self.config, plan["planHash"], "okf-upgrade")
+                journal = json.loads(next((vault / ".vault-meta/lifecycle/batches").glob("*.json")).read_text())
+                self.assertNotEqual(journal["phase"], "complete")
+                self.assertEqual(self.page(vault, "index.md"), after)
+                self.assertFalse((vault / "wiki/log.md").exists())
+                self.assertFalse((vault / ".vault-meta/retrieval/bm25.json").exists())
+                if original_config is None:
+                    self.config.unlink()
+                else:
+                    self.config.write_bytes(original_config)
+                self.assertEqual(BATCH.recover(vault, journal["batchId"], self.config)["phase"], "complete")
+
+    def test_index_only_config_mutation_before_publication_refuses(self):
+        vault = self.make_vault({"concepts/ok.md": CLEAN})
+        before = self.page(vault, "index.md")
+        after = before.replace(b'okf_version: "0.2"', b'okf_version: "0.3"')
+        bundle = {"version": 1, "operations": [{"path": "wiki/index.md", "expectedHash": BATCH.sha(before),
+                                               "content": after.decode()}]}
+        plan = BATCH.inspect(vault, bundle, self.config, "okf-upgrade")
+        save = BATCH._save_journal
+        def mutate(v, journal):
+            save(v, journal)
+            if journal["entries"][0]["state"] == "publishing":
+                self.config.write_text(json.dumps({"vaultPath": str(vault), "features": {"retrievalRefresh": False}}))
+        with mock.patch.object(BATCH, "_save_journal", mutate), \
+             self.assertRaisesRegex(BATCH.BatchError, "config identity changed"):
+            BATCH.apply(vault, bundle, self.config, plan["planHash"], "okf-upgrade")
+        self.assertEqual(self.page(vault, "index.md"), before)
+
     def test_old_published_index_recovery_checks_postimage_and_config(self):
         for conflict in (None, "postimage", "config"):
             with self.subTest(conflict=conflict):

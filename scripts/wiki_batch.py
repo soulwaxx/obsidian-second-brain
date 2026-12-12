@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import ctypes
+import errno
 import difflib
 import fcntl
 import hashlib
@@ -917,6 +919,42 @@ def _open_stage(parent: int, name: str) -> int:
     return fd
 
 
+def _require_private_stage_acl(stage: int) -> None:
+    if sys.platform != "darwin":
+        return
+    # Darwin sys/acl.h: ACL_TYPE_EXTENDED=0x100, ACL_FIRST_ENTRY=0.
+    # acl_get_fd_np uses filesec_get_property; a missing ACL yields ENOENT.
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        get_acl = libc.acl_get_fd_np
+        get_acl.argtypes = [ctypes.c_int, ctypes.c_int]
+        get_acl.restype = ctypes.c_void_p
+        get_entry = libc.acl_get_entry
+        get_entry.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+        get_entry.restype = ctypes.c_int
+        free_acl = libc.acl_free
+        free_acl.argtypes = [ctypes.c_void_p]
+        free_acl.restype = ctypes.c_int
+        ctypes.set_errno(0)
+        acl = get_acl(stage, 0x100)
+        if not acl:
+            error = ctypes.get_errno()
+            if error == errno.ENOENT:
+                return
+            raise BatchError(f"cannot inspect batch staging ACL (errno {error})")
+        try:
+            entry = ctypes.c_void_p()
+            if get_entry(acl, 0, ctypes.byref(entry)) == 0:
+                raise BatchError("batch staging directory has an extended ACL")
+            # Darwin reports EINVAL for an empty ACL as well as invalid input;
+            # refuse rather than guessing which occurred.
+            raise BatchError(f"cannot inspect batch staging ACL entry (errno {ctypes.get_errno()})")
+        finally:
+            free_acl(acl)
+    except (OSError, AttributeError) as exc:
+        raise BatchError(f"cannot inspect batch staging ACL: {exc}") from exc
+
+
 def _remove_stage(parent: int, name: str, stage: int) -> None:
     # Never remove an unexpected entry or a directory substituted at the public name.
     if set(os.listdir(stage)) - {"content"}:
@@ -940,6 +978,7 @@ def _private_stage(parent: int, batch_id: str):
     os.mkdir(name, 0o700, dir_fd=parent)
     stage = _open_stage(parent, name)
     try:
+        _require_private_stage_acl(stage)
         yield stage
     finally:
         try:
@@ -1182,6 +1221,8 @@ def _publish_entries(vault: Path, journal: dict, selected_config: Path | None = 
                     latest = _read_at(parent, name)
                     if (sha(latest) if latest is not None else None) != entry["beforeHash"]:
                         raise BatchError(f"target changed immediately before publication: {entry['path']}")
+                    if _index_only_upgrade(journal):
+                        _require_approved_config(journal, config)
                     if entry["beforeHash"] is None:
                         try:
                             os.link(temp_name, name, src_dir_fd=stage, dst_dir_fd=parent,
@@ -1227,6 +1268,8 @@ def _publish(vault: Path, journal: dict, finalize: bool = True,
             _save_journal(vault, journal)
         _require_approved_config(journal, config)
         _call_lifecycle(vault, vault, journal["batchId"], "finalize", config, journal["config"])
+    if _index_only_upgrade(journal):
+        _require_approved_config(journal, config)
     journal["phase"] = "complete"
     _save_journal(vault, journal)
 
