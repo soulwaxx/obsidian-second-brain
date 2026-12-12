@@ -30,7 +30,7 @@ from pathlib import Path
 # Files to exclude from listings (hidden from generated indexes). Shared with
 # guard.py and validate.py so the three agree on what "generated" means.
 from okf_paths import LISTING_SKIP_FILES as SKIP_FILES, in_set
-from ownership import (ensure_git_metadata_safe, record_sync,
+from ownership import (adopt_unchanged, ensure_git_metadata_safe, record_sync,
                        validate_before_sync, verified_entries)
 
 
@@ -606,6 +606,12 @@ def _sync_directory_pinned(wiki_dir, dirpath, dry_run, directory_fd):
         if existing in (generated, unmarked_generated):
             if not public_path_is_pinned():
                 return ('ERROR', rel + '/index.md', 'directory path changed during sync')
+            if existing == generated and marker in existing and not dry_run:
+                try:
+                    adopt_unchanged(os.path.dirname(wiki_dir), rel + '/index.md',
+                                    (index_stat.st_dev, index_stat.st_ino), existing)
+                except OSError as exc:
+                    return ('ERROR', rel + '/index.md', str(exc))
             return ('OK', rel + '/index.md', 'unchanged')
         if marker not in existing:
             return ('ERROR', rel + '/index.md',
