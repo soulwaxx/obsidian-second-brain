@@ -104,6 +104,25 @@ class P8Tests(ConnectCase):
         self.apply('fixture-json', extra=('--remove',))
         self.assertEqual(path.read_bytes(), original)
 
+    def test_rules_original_bytes_survive_shared_owners(self):
+        path = self.json_dir / 'RULES.md'
+        self.json_dir.mkdir()
+        for original in (b'', b'no newline', b'line\n\n\n', b'  \r\n\r\n'):
+            with self.subTest(original=original):
+                path.write_bytes(original)
+                self.apply('fixture-json', 'fixture-shared')
+                self.apply('fixture-json', extra=('--remove',))
+                self.apply('fixture-shared', extra=('--remove',))
+                self.assertEqual(path.read_bytes(), original)
+
+    def test_earlier_wildcard_does_not_override_approval(self):
+        self.registry[:] = ['connect_adapters.opencode']
+        path = self.home / '.config/opencode/opencode.json'
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({'permission': {'obsidian-wiki_*': 'allow'}}))
+        self.apply('opencode')
+        self.assertEqual(self.status()['agents']['opencode']['state'], 'connected')
+
     def test_native_mcp_shadow_is_manual(self):
         self.registry[:] = ['connect_adapters.opencode']
         path = self.home / '.config/opencode/opencode.json'
