@@ -38,4 +38,3 @@ or ask for approval again. A changed diagnostic is a new proposal and requires
 its own exact approval. Revalidate the effective config and vault boundary in
 the same session before resuming wiki work. If the vault/config selection is
 ambiguous, ask; do not guess.
-
