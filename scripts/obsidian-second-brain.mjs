@@ -131,8 +131,8 @@ function failure(code, message, processCode) {
 // `mcp` subcommand: stdio MCP server (newline-delimited JSON-RPC 2.0). Every tool call
 // runs `--pi-tool` in a child launcher, so validation, the deadline and the output caps
 // are the Pi tools' own. stdout carries protocol messages only.
-const MCP_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]; // newest first; tested in tests/mcp-server.mjs
-const MCP_MAX_MESSAGE = 64 * 1024;
+const MCP_VERSIONS = ["2025-11-25", "2025-06-18", "2024-11-05"]; // newest first; tested in tests/mcp-server.mjs
+const MCP_MAX_MESSAGE = 256 * 1024;
 const MCP_LOCATOR_DEADLINE = 3000;
 const MCP_CONFIG_HELPER = fileURLToPath(new URL("./config_contract.py", import.meta.url)); // the helper extensions/obsidian.ts uses
 // Per-profile opening and write policy. The `read` tools cannot change the vault, so it does not forbid the
@@ -235,6 +235,10 @@ const PROFILES = { read: READ_TOOLS, all: [...READ_TOOLS, ...BATCH_TOOLS] };
 function serveMcp() {
   const flags = args.slice(1);
   const usage = (message) => { console.error(`obsidian-second-brain mcp: ${message}\nUsage: obsidian-second-brain mcp [--tools read|all]`); process.exitCode = 2; };
+  if (flags.length === 1 && (flags[0] === "--help" || flags[0] === "-h")) {
+    console.log("Usage: obsidian-second-brain mcp [--tools read|all]");
+    return;
+  }
   let profileName = "read";
   if (flags.length === 2 && flags[0] === "--tools") profileName = flags[1];
   else if (flags.length === 1 && flags[0].startsWith("--tools=")) profileName = flags[0].slice("--tools=".length);
@@ -246,9 +250,31 @@ function serveMcp() {
   const serverInfo = { name: "obsidian-second-brain", version: JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version };
   const launcher = fileURLToPath(import.meta.url);
   const calls = new Map(); // request id -> { child, cancelled }
+  const activeCalls = new Set(); // includes cancelled children until they actually exit
+  const MAX_CONCURRENT_CALLS = 16;
   let closing = false;
+  let outputFailed = false;
+  // A blocked stdio write can keep the event loop alive even after destroy().
+  // Only force exit for a failed transport, and only after child cleanup.
+  const exitAfterOutputFailure = () => {
+    if (outputFailed && activeCalls.size === 0 && !locatorChild) process.exit(1);
+  };
 
-  const send = (message) => { if (!closing) process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`); };
+  const abortOutput = () => {
+    outputFailed = true;
+    shutdown();
+    process.stdout.destroy();
+    exitAfterOutputFailure();
+  };
+
+  // Check complete frames from the current input chunk and all child completions too.
+  const MAX_QUEUED_STDOUT = 1024 * 1024;
+  const send = (message) => {
+    if (closing) return;
+    const frame = Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+    if (process.stdout.writableLength + frame.length > MAX_QUEUED_STDOUT) return abortOutput();
+    process.stdout.write(frame);
+  };
   const fail = (id, code, message) => send({ id, error: { code, message } });
   const idOf = (message) => (typeof message.id === "string" || typeof message.id === "number" ? message.id : null);
   const terminateCall = (call) => {
@@ -257,6 +283,7 @@ function serveMcp() {
   };
   const stop = (call) => {
     call.cancelled = true;
+    if (calls.get(call.id) === call) calls.delete(call.id);
     terminateCall(call);
   };
   // Wiki locator for `initialize`, resolved once with the shared config helper: it only reads the selected
@@ -275,6 +302,8 @@ function serveMcp() {
     locatorChild.stdout.on("data", (chunk) => { if (output.length < MAX_RESULT) output += chunk; });
     locatorChild.on("error", () => done(null));
     locatorChild.on("close", (code) => {
+      locatorChild = undefined;
+      exitAfterOutputFailure();
       try {
         const { config, error } = JSON.parse(output);
         const selected = home(process.env.OBSIDIAN_VAULT_PATH?.trim()) || home(config?.vaultPath);
@@ -292,7 +321,13 @@ function serveMcp() {
     closing = true;
     locatorChild?.kill("SIGKILL");
     for (const call of calls.values()) stop(call);
-    process.stdin.destroy(); // the event loop ends once every child has closed
+    process.stdin.destroy();
+    if (!outputFailed && process.stdout.writableLength > 0) {
+      // Let completed replies drain on EOF, but a peer that stops reading must not keep us alive.
+      setTimeout(() => {
+        if (process.stdout.writableLength > 0) abortOutput();
+      }, 1000).unref();
+    }
   };
   // On stdin EOF running calls end at once, but a pending `initialize` reply is still delivered (bounded by the
   // locator deadline) before the server exits; signals and stdout errors call shutdown() directly.
@@ -307,13 +342,13 @@ function serveMcp() {
 
   function runTool(id, tool, toolArgs) {
     const failed = (code, message) => ({ operation: tool.operation, ok: false, code, message });
-    const call = { cancelled: false };
+    const call = { id, cancelled: false };
     let output = Buffer.alloc(0);
     let overflow = false;
     let timedOut = false;
     const settle = (result) => {
       clearTimeout(watchdog);
-      calls.delete(id);
+      if (calls.get(id) === call) calls.delete(id);
       if (!call.cancelled) send({ id, result: { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: result.ok !== true } });
     };
     // The child launcher enforces the 30 s deadline itself; this only covers a hung launcher. A resumable call's
@@ -327,6 +362,7 @@ function serveMcp() {
       return settle(failed("process-start", "Unable to start the packaged wiki tool"));
     }
     calls.set(id, call);
+    activeCalls.add(call);
     if (tool.stdin) { // batch parameters travel on stdin, not argv (argv is limited to 128 KiB on Linux)
       call.child.stdin.on("error", () => { /* the launcher exited first; its result is reported on close */ });
       call.child.stdin.end(JSON.stringify(toolArgs));
@@ -343,9 +379,11 @@ function serveMcp() {
       if (output.length + chunk.length > MAX_RESULT + 1) { overflow = true; terminateCall(call); return; }
       output = Buffer.concat([output, chunk]);
     });
-    call.child.on("error", () => { if (call.child.pid === undefined) settle(failed("process-start", "Unable to start the packaged wiki tool")); });
+    call.child.on("error", () => { if (call.child.pid === undefined) { activeCalls.delete(call); settle(failed("process-start", "Unable to start the packaged wiki tool")); } });
     call.child.on("close", () => {
-      if (!calls.has(id)) return;
+      activeCalls.delete(call);
+      exitAfterOutputFailure();
+      if (calls.get(id) !== call) { clearTimeout(watchdog); return; }
       if (timedOut) return settle(failed("timeout", "Wiki operation exceeded the 30-second deadline"));
       if (overflow) return settle(failed("output-limit", "Tool result exceeded 64 KiB; request fewer results or a smaller read"));
       let result;
@@ -385,6 +423,10 @@ function serveMcp() {
       if (!toolArgs || typeof toolArgs !== "object" || Array.isArray(toolArgs)) return fail(id, -32602, "Invalid params: arguments must be an object");
       if (!tools.has(params.name)) return fail(id, -32602, `Unknown tool: ${params.name}`);
       if (calls.has(id)) return fail(id, -32600, "Invalid Request: id is already in use by a running call");
+      if (activeCalls.size >= MAX_CONCURRENT_CALLS) {
+        const result = { operation: tools.get(params.name).operation, ok: false, code: "busy", message: "Too many concurrent wiki calls; retry after another call finishes" };
+        return send({ id, result: { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: true } });
+      }
       return runTool(id, tools.get(params.name), toolArgs);
     }
     return fail(id, -32601, `Method not found: ${method}`);
@@ -392,20 +434,39 @@ function serveMcp() {
 
   let pending = Buffer.alloc(0);
   let discarding = false;
+  // Retain a bounded overflow only to parse the complete JSON and recover its top-level id safely.
+  // A truncated prefix cannot establish the id (duplicate keys and quoted text make guessing unsafe).
+  const MCP_MAX_RECOVERY = 2 * MCP_MAX_MESSAGE;
   process.stdin.on("data", (chunk) => {
-    for (let data = chunk; data.length > 0;) {
+    for (let data = chunk; data.length > 0 && !closing;) {
       const end = data.indexOf(0x0a);
       const piece = end === -1 ? data : data.subarray(0, end);
-      if (!discarding && pending.length + piece.length > MCP_MAX_MESSAGE) {
-        discarding = true;
-        pending = Buffer.alloc(0);
-        fail(null, -32600, "Invalid Request: message exceeds 64 KiB");
-      } else if (!discarding) pending = Buffer.concat([pending, piece]);
+      if (!discarding && pending.length + piece.length <= MCP_MAX_RECOVERY) pending = Buffer.concat([pending, piece]);
+      else { discarding = true; pending = Buffer.alloc(0); }
       if (end === -1) break;
-      const line = discarding ? "" : pending.toString("utf8").trim();
+      if (discarding || pending.length > MCP_MAX_MESSAGE) {
+        let id = null;
+        if (!discarding) {
+          try {
+            const message = JSON.parse(pending.toString("utf8"));
+            if (message && typeof message === "object" && !Array.isArray(message)) {
+              if (message.jsonrpc === "2.0" && typeof message.method === "string" && !Object.hasOwn(message, "id")) {
+                pending = Buffer.alloc(0);
+                discarding = false;
+                data = data.subarray(end + 1);
+                continue; // a complete notification must not receive a response
+              }
+              id = idOf(message);
+            }
+          } catch { /* malformed overflow: no trustworthy id */ }
+        }
+        fail(id, -32600, "Invalid Request: message exceeds 256 KiB");
+      } else {
+        const line = pending.toString("utf8").trim();
+        if (line) handle(line);
+      }
       pending = Buffer.alloc(0);
       discarding = false;
-      if (line) handle(line);
       data = data.subarray(end + 1);
     }
   });

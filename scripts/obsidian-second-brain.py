@@ -1006,7 +1006,7 @@ def main() -> int:
         # `okf-upgrade` (CLI only: no MCP or Pi tool) has its own options and mutually exclusive modes.
         return load_source("obsidian_cli_okf_upgrade", str(Path(__file__).with_name("okf_upgrade.py"))).main(
             sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault, load_config=load_config)
-    parser = CliParser(description=__doc__)
+    parser = CliParser(description=__doc__, epilog="mcp: start the stdio MCP server (mcp --help for options)")
     parser.add_argument("command", choices=("connect", "setup", "doctor", "search", "read", "outline", "build", "evidence-report", "batch-inspect", "batch-apply", "batch-recover", "batch-rollback", "capture-inspect", "capture-apply", "observe-inspect", "observe-apply", "baseline-inspect", "baseline-apply", "source-history", "source-check", "source-record"))
     parser.add_argument("query", nargs="?", help="search terms (required for search)")
     parser.add_argument("--vault", help="explicit vault root; overrides OBSIDIAN_VAULT_PATH and config")

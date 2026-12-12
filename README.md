@@ -449,6 +449,8 @@ runner still supports the skill and lifecycle.
 
 Run from the repository checkout:
 
+On a clean checkout, install the TypeBox test dependency as CI does: `npm install --ignore-scripts --no-package-lock --no-fund`.
+
 ```sh
 npm run release:check
 npm test
