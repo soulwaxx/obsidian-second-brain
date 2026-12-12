@@ -95,6 +95,7 @@ def _is_root_level_index(file_path: Path, strict_wiki_dir: Path | None = None) -
 
 
 _SUPPORTED_VERSIONS = ("0.1", "0.2", "0.3")
+_INVALID_VERSION = "okf_version must be '0.3', '0.2' (or legacy '0.1') if present"
 _STRICT_VERSION = "0.3"
 
 
@@ -144,8 +145,12 @@ def _bundle_version_info(file_path: Path, wiki_dir: Path | None = None) -> tuple
         return None, f"invalid root index frontmatter: {error}"
     if not isinstance(data, dict):
         return None, "invalid root index frontmatter: expected a YAML mapping"
-    version = data.get("okf_version")
-    return (version if isinstance(version, str) else None), None
+    if "okf_version" not in data:
+        return None, None
+    version = data["okf_version"]
+    if version not in _SUPPORTED_VERSIONS:
+        return None, f"invalid root index frontmatter: {_INVALID_VERSION}"
+    return version, None
 
 
 def _bundle_version(file_path: Path, wiki_dir: Path | None = None) -> str | None:
@@ -262,8 +267,7 @@ def _validate_frontmatter(
                 errors.append(
                     {
                         "field": "okf_version",
-                        "message": "okf_version must be '0.3', '0.2' (or "
-                        "legacy '0.1') if present",
+                        "message": _INVALID_VERSION,
                     }
                 )
             for field in ("title", "description", "license"):

@@ -86,7 +86,7 @@ class Fixture(unittest.TestCase):
     def git(self, vault, *args):
         subprocess.run(["git", "-C", str(vault), *args], check=True, env=self.env, capture_output=True)
 
-    def make_vault(self, pages=None, root_index=ROOT_INDEX):
+    def make_vault(self, pages=None, root_index=ROOT_INDEX, *, sync_initial=True):
         self.count += 1
         vault = self.base / f"vault{self.count}"
         (vault / "wiki").mkdir(parents=True)
@@ -101,9 +101,10 @@ class Fixture(unittest.TestCase):
             (vault / "wiki/index.md").write_bytes(root_index)
         self.git(vault, "add", ".")
         self.git(vault, "commit", "-qm", "owner")
-        subprocess.run([sys.executable, str(SYNC), str(vault)], check=True, env=self.env, capture_output=True)
-        self.git(vault, "add", ".")
-        self.git(vault, "commit", "-qm", "sync")
+        if sync_initial:
+            subprocess.run([sys.executable, str(SYNC), str(vault)], check=True, env=self.env, capture_output=True)
+            self.git(vault, "add", ".")
+            self.git(vault, "commit", "-qm", "sync")
         self.config.write_text(json.dumps({"vaultPath": str(vault)}), encoding="utf-8")
         return vault
 
@@ -653,7 +654,9 @@ class Version(Fixture):
         }
         for name, (head, expected) in variants.items():
             with self.subTest(name):
-                vault = self.make_vault({"concepts/ok.md": CLEAN}, root_index=head + b"\n" + MARKER.encode())
+                # A legacy checkout can contain a numeric declaration even though normal sync now refuses it.
+                vault = self.make_vault({"concepts/ok.md": CLEAN}, root_index=head + b"\n" + MARKER.encode(),
+                                        sync_initial=name != "unquoted float")
                 kept = self.page(vault, "index.md")
                 self.assertTrue(kept.startswith(head), kept)
                 _, result = self.apply(vault, "--steps", "version")
