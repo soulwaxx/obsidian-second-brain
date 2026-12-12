@@ -83,8 +83,10 @@ user's confirmation of the plan hash.
 - The write-path secret check (`secret_scan.py`) refuses agent writes under
   `wiki/` whose added text contains a likely secret: private key blocks,
   well-known token formats (`sk-`, `sk-ant-`, `ghp_`, `github_pat_`, `xox*`,
-  `AKIA`, `AIza`, `glpat-`, `npm_`), JWTs, credentials in URLs, and
-  `api_key`/`password`/`token`-style assignments with real-looking values. It
+  `AKIA`, `AIza`, `glpat-`, `npm_`, `hf_`, `xapp-`, `SG.`), Slack webhooks,
+  Bearer tokens, JWTs, credentials in URLs, and structured
+  `api_key`/`secret`/`password`/`token`-style assignments with real-looking
+  values. Canonical UUID assignment values are exempt, but plain hex is not. It
   applies to file tools and to batch inspect/apply, for pages and evidence
   ledger JSON. It reports file, line, and pattern type, never the value.
   When refused, remove the value and reference an environment variable or
