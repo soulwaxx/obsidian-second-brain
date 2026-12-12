@@ -91,14 +91,11 @@ _TOKEN_PATTERNS = (
     _token("JSON Web Token",
            r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
 )
-_ASSIGNMENT = re.compile(
-    r"""(?ix)
-    (?<![A-Za-z0-9_-])
-    (?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|secret(?:[_-]?key)?|passw(?:or)?d|token)
-    (?:[_-][A-Za-z0-9]+)*["']?\s*[:=]\s*(?!=)["']?
-    (?P<value>[A-Za-z0-9_\-+/.@:%!#^*~=]{8,})
-    """
-)
+# Read each key once, then classify it; a prefix and suffix around the keyword
+# would otherwise backtrack over every possible split of a long structured key.
+_ASSIGNMENT = re.compile(r"""(?<![A-Za-z0-9_-])(?P<key>[A-Za-z0-9]++(?:[_-][A-Za-z0-9]++)*+)["']?\s*+[:=]""")
+_CREDENTIAL_NAME = re.compile(r"(?:^|[_-])(?:api[_-]?key|secret(?:[_-]?key)?|passw(?:or)?d|token)(?=$|[_-])", re.IGNORECASE)
+_ASSIGNMENT_VALUE = re.compile(r"""\s*+(?!=)["']?(?P<value>[A-Za-z0-9_\-+/.@:%!#^*~=]{8,})""")
 _URL_CREDENTIALS = re.compile(
     r"\b[a-z][a-z0-9+.-]{1,15}://[^\s/:@<>\"'\[\]]+:(?P<value>[^\s/@<>\"'\[\]]{6,})@[^\s/<>\"']+",
     re.IGNORECASE,
@@ -149,13 +146,20 @@ def scan_text(text: str) -> list[Finding]:
             continue
         findings.append((match.start(), "credentials in URL", _digest(password)))
         spans.append(match.span())
+    next_assignment = 0
     for match in _ASSIGNMENT.finditer(text):
-        value = match.group("value")
-        if any(start <= match.start("value") < end for start, end in spans):
+        if match.start() < next_assignment or not _CREDENTIAL_NAME.search(match.group("key")):
+            continue
+        assigned = _ASSIGNMENT_VALUE.match(text, match.end())
+        if assigned is None:
+            continue
+        next_assignment = assigned.end()
+        value = assigned.group("value")
+        if any(start <= assigned.start("value") < end for start, end in spans):
             continue
         if (_placeholder(value) or not any(c.isdigit() for c in value) or not any(c.isalpha() for c in value)
                 or _UUID.fullmatch(value) or _DOTTED_IDENTIFIER.fullmatch(value)
-                or text[match.end():match.end() + 1] == "("):
+                or text[assigned.end():assigned.end() + 1] == "("):
             continue
         findings.append((match.start(), "credential assignment", _digest(value)))
     findings.sort()

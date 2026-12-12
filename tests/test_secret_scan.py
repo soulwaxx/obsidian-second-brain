@@ -126,7 +126,7 @@ class PatternTests(unittest.TestCase):
         # Each prefix repeated inside its own body alphabet used to rescan the run once per repetition.
         units = ["xox" + "b-", "ey" + "J-", "ey" + "Jaaaaaaaaaaa.", "sk" + "-", "sk" + "-ant-", "gh" + "p_",
                  "github" + "_pat_", "AK" + "IA", "AI" + "za", "gl" + "pat-", "npm" + "_", "sk" + "_live_",
-                 "api_key=", "token: ", "service_secret_value=", "hf_", "xapp-", "SG.", "Bearer ", "a://b:", "a://x:", "-----BEGIN " + "PRIVATE KEY-----"]
+                 "api_key=", "token: ", "service_secret_value=", "service_secret_", "hf_", "xapp-", "SG.", "Bearer ", "a://b:", "a://x:", "-----BEGIN " + "PRIVATE KEY-----"]
         slowest = 0.0
         for unit in units:
             for suffix in ("", "a", "-", " "):
