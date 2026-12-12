@@ -554,7 +554,9 @@ class AutoRecallTests(unittest.TestCase):
         self.assertTrue(command["command"].endswith('obsidian-session.sh" recall'))
         self.assertEqual(command["timeout"], 5)
         self.assertEqual(auto_recall.DEADLINE_SECONDS, 3.0)
-        self.assertIn("const RECALL_TIMEOUT_MS = 5000;", (ROOT / "extensions/obsidian.ts").read_text(encoding="utf-8"))
+        # Pi uses the shared hook timeout table; the extension suite exercises the deadline.
+        extension = (ROOT / "extensions/obsidian.ts").read_text(encoding="utf-8")
+        self.assertRegex(extension, r"\brecall:\s*5_?000\b")
 
     def test_example_config_documents_the_disabled_default(self):
         example = json.loads((ROOT / "properties.example.json").read_text(encoding="utf-8"))
