@@ -282,7 +282,10 @@ Guarantees:
   is skipped because it needs owner-specific `--root-id` and `--source-root`.
 - **Write phase on a clone only:** an APFS clone (`cp -c`, plain copy with a
   warning elsewhere) of the whole vault including `.git` and `.vault-meta`
-  in a temporary directory that a trap removes. It exercises the hook-guarded
+  in a temporary directory that a trap removes. Existing batch journals are
+  bound to the original vault and config; the script moves them out of the
+  clone only if source doctor reports no unfinished or unreadable batches.
+  The original journals are never moved or rewritten. It exercises the hook-guarded
   write path (prewrite, postwrite, finalize, denied `wiki/index.md`), a batch
   inspect, apply and recover of one new page, an index rebuild, then doctor and
   lint. The script runs no Git write command.

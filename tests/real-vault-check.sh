@@ -37,7 +37,10 @@
 #    agent-detection locations under $HOME for its `connect` section.
 #  * The write phase runs on a clone only: `cp -c -R` (APFS clone, falling back
 #    to `cp -R` with a warning) of the whole vault including `.git` and
-#    `.vault-meta` into a `mktemp -d` directory, removed by a trap. It runs the
+#    `.vault-meta` into a `mktemp -d` directory, removed by a trap. Terminal
+#    batch journals stay bound to the source vault and are moved out of the
+#    clone after source doctor confirms there is no unfinished/unreadable work.
+#    It runs the
 #    hook-guarded write path (prewrite, postwrite, finalize, and a denied write
 #    to wiki/index.md), a batch inspect -> apply -> recover of one new page, an
 #    index rebuild, then doctor and lint on the clone. This script runs no Git
@@ -415,7 +418,9 @@ class Check:
     # ---------------------------------------------------------- phases
     def read_only(self, pages, queries):
         env = self.env(self.make_config("read-config", self.vault))
-        self.command("ro.doctor", [*self.cli, "doctor", "--json"], env, self.doctor)
+        doctor, ok = self.command("ro.doctor", [*self.cli, "doctor", "--json"], env, self.doctor)
+        self.source_batches_clean = ok and all(doctor["batches"].get(key) == 0
+                                               for key in ("unfinishedCount", "unreadable"))
         for number, query in enumerate(queries, 1):
             self.command(f"ro.search.{number}", [*self.cli, "search", "--json", "--", query], env, self.search(query))
         for number, page in enumerate(pages[:SAMPLE_PAGES], 1):
@@ -485,7 +490,23 @@ class Check:
         ok = copy.returncode == 0 and (Path(self.clone) / "wiki").is_dir()
         self.add("write.clone", "pass" if ok else "fail", time.monotonic() - start,
                  exit_code=copy.returncode, error_code=None if ok else "clone-failed", data={"cloneMode": mode})
-        return ok and self.rebind_clone_state(), mode
+        return ok and self.isolate_clone_batch_history() and self.rebind_clone_state(), mode
+
+    def isolate_clone_batch_history(self):
+        # Prior approvals are bound to their original vault and config. Do not
+        # rebind or replay them against the copy used by the synthetic write suite.
+        root = Path(self.clone)
+        history = root / ".vault-meta" / "lifecycle" / "batches"
+        if any(path.is_symlink() for path in (history, *history.parents[:2])):
+            self.add("write.clone-batches", "fail", 0.0, error_code="unsafe-clone-batch-history")
+            return False
+        if not history.exists():
+            return True
+        if not history.is_dir() or not self.source_batches_clean:
+            self.add("write.clone-batches", "fail", 0.0, error_code="source-batch-history-not-clean")
+            return False
+        history.rename(self.work / "source-batch-history")
+        return True
 
     def rebind_clone_state(self):
         # Lifecycle state records the absolute vault root and refuses any other path, so the
