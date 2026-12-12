@@ -134,12 +134,21 @@ def _listing(fd: int) -> tuple[str, ...]:
     key = before[:2]
     cached = cache.get(key) if cache is not None else None
     if cached is not None:
-        stamp, names, _groups = cached
+        stamp, names, groups_or_errno = cached
         if stamp != before:
             raise READS.SourceChanged("wiki directory changed during observation")
+        if names is None:
+            raise OSError(groups_or_errno, "wiki directory listing failed")
         return names
-    names = tuple(sorted(os.listdir(fd)))
+    try:
+        names = tuple(sorted(os.listdir(fd)))
+    except OSError as exc:
+        if cache is not None:
+            cache[key] = (before, None, exc.errno)
+        raise
     if _stamp(os.fstat(fd)) != before:
+        if cache is not None:
+            cache[key] = (None, None, None)  # Keep a failed snapshot invalid for the rest of the check.
         raise READS.SourceChanged("wiki directory changed during observation")
     if cache is not None:
         groups: dict[str, list[str]] = {}
@@ -876,11 +885,11 @@ def _check(vault: Path, root_id: str, source_root: Path) -> dict[str, Any]:
             pages[page_path]["reviewReasons"] = sorted(set(pages[page_path]["reviewReasons"] + ["page-identity-changed"]))
     try:
         final_pages, final_inventory, final_issues = _discover_pages(vault)
-        if final_inventory != page_inventory or final_pages != all_pages:
-            raise RuntimeError("page-set-changed")
         if final_issues != inventory_issues:
             issues.extend(final_issues)
             raise RuntimeError("page-set-invalid")
+        if final_inventory != page_inventory or final_pages != all_pages:
+            raise RuntimeError("page-set-changed")
     except (OSError, ValueError, RuntimeError):
         page_set_changed = True
         issues.append({"state": "unstable", "reason": "page-set-changed-during-check"})
