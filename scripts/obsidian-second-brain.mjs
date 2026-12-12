@@ -260,18 +260,19 @@ function serveMcp() {
     if (outputFailed && activeCalls.size === 0 && !locatorChild) process.exit(1);
   };
 
+  const abortOutput = () => {
+    outputFailed = true;
+    shutdown();
+    process.stdout.destroy();
+    exitAfterOutputFailure();
+  };
+
   // Check complete frames from the current input chunk and all child completions too.
   const MAX_QUEUED_STDOUT = 1024 * 1024;
   const send = (message) => {
     if (closing) return;
     const frame = Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
-    if (process.stdout.writableLength + frame.length > MAX_QUEUED_STDOUT) {
-      outputFailed = true;
-      shutdown();
-      process.stdout.destroy();
-      exitAfterOutputFailure();
-      return;
-    }
+    if (process.stdout.writableLength + frame.length > MAX_QUEUED_STDOUT) return abortOutput();
     process.stdout.write(frame);
   };
   const fail = (id, code, message) => send({ id, error: { code, message } });
@@ -320,7 +321,13 @@ function serveMcp() {
     closing = true;
     locatorChild?.kill("SIGKILL");
     for (const call of calls.values()) stop(call);
-    process.stdin.destroy(); // the event loop ends once every child has closed
+    process.stdin.destroy();
+    if (!outputFailed && process.stdout.writableLength > 0) {
+      // Let completed replies drain on EOF, but a peer that stops reading must not keep us alive.
+      setTimeout(() => {
+        if (process.stdout.writableLength > 0) abortOutput();
+      }, 1000).unref();
+    }
   };
   // On stdin EOF running calls end at once, but a pending `initialize` reply is still delivered (bounded by the
   // locator deadline) before the server exits; signals and stdout errors call shutdown() directly.

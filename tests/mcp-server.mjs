@@ -432,6 +432,17 @@ print(json.dumps({"algorithm": module.ALGORITHM, "inputScheme": module.INPUT_SCH
   assert.ok(blocked.messages.filter((message) => typeof message.id === "string" && message.id.endsWith(largeId)).length < 32, "the server did not queue all replies");
   assert.ok(blocked.messages.every((message) => !message.unparsable), "delivered complete frames remain valid JSON");
 
+  // EOF allows healthy replies to drain, but must not wait forever below the queue cap.
+  const blockedEof = open();
+  await blockedEof.initialize();
+  blockedEof.child.stdout.pause();
+  const blockedEofExit = once(blockedEof.child, "exit");
+  for (let i = 0; i < 4; i++) blockedEof.send({ jsonrpc: "2.0", id: `${i}${largeId}`, method: "ping" });
+  blockedEof.child.stdin.end();
+  assert.deepEqual(await Promise.race([blockedEofExit, new Promise((resolve) => setTimeout(() => resolve("still running"), 5000))]), [1, null], "EOF with less than 1 MiB queued exits without the reader");
+  blockedEof.child.stdout.resume();
+  await blockedEof.closed;
+
   // All 16 children complete while stdout is stalled; their large mirrored results also obey the cap.
   const completions = open({ env: { PYTHON: shim, MODE: "complete" } });
   await completions.initialize();
