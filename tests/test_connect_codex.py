@@ -332,8 +332,8 @@ class RefusalTests(CodexCase):
         calls = []
         edited = REAL_CONFIG + "# edited during apply\n"
 
-        def racing(path, data, mode):
-            real(path, data, mode)
+        def racing(path, data, mode, expected_before):
+            real(path, data, mode, expected_before)
             calls.append(path)
             if len(calls) == 1:
                 self.config_toml.write_text(edited, encoding="utf-8")

@@ -70,7 +70,7 @@ ADAPTER = Adapter(
         "The last matching rule wins, so a rule of yours placed after them (or in a project config, an agent definition or a V2 `permissions` list) still overrides them; "
         "an existing `allow` for one of those keys is refused instead of overridden.",
         "connect writes the `mcp.obsidian-wiki` entry in the shape OpenCode 1.x documents; OpenCode 2.x (`@opencode/cli`) still reads it and migrates it to `mcp.servers`. "
-        "Existing `mcp.servers` entries are left as they are.",
+        "Existing `mcp.servers` entries are left as they are; a native `obsidian-wiki` entry is refused as a shadow.",
         "OpenCode reads ~/.claude/CLAUDE.md only while AGENTS.md does not exist in its config directory; connect therefore creates AGENTS.md only when no ~/.claude/CLAUDE.md exists. "
         "Creating one yourself later hides CLAUDE.md.",
         "OpenCode also reads skills from ~/.claude/skills and ~/.agents/skills: a skill name already there is not installed again, and the preview names the directory. "
