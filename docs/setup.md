@@ -295,8 +295,9 @@ first; the hybrid attempt then gets what is left of the deadline minus half a se
 reach the minimum score, using the semantic cache and the same model-identity check
 as `search`. A hybrid failure, an unverified model, a missing cache or a timeout keeps
 the BM25 result, so a prompt without lexical signal still recalls nothing and a
-hung Ollama cannot delay the prompt beyond the deadline. The BM25 block is formatted
-before the hybrid attempt and is what every hybrid outcome returns. Reading the cache
+hung Ollama is interrupted by the script timer, subject to uninterruptible operations.
+The BM25 block is formatted before the hybrid attempt and is the script’s fallback
+for a hybrid failure or timeout. Reading the cache
 is one uninterruptible `json.loads`, which no timer can cut short, so the hybrid
 attempt is skipped (BM25 result, no error) when `chunks.json` is larger than the
 remaining budget can parse, at 24 MiB per second of budget (about 60 MB with the
@@ -315,17 +316,20 @@ reports (`doctor --json` `autoRecall.nextActions`). With recall disabled nothing
 is printed and the prompt hook's fast exit is unchanged. It injects nothing when
 the index is missing, stale or has a pending refresh, when the search exceeds a
 3-second deadline, or when no result reaches the minimum BM25 score (2.0, about
-one query term found on at most 13% of the pages). The hook is bounded at 5
-seconds and always exits successfully, so recall cannot block a prompt. The first
+one query term found on at most 13% of the pages). The script timer starts inside
+`recall`, after startup; Claude and Pi separately impose
+a 5-second outer hook timeout covering startup as well. If the outer timeout wins,
+the already formatted BM25 block is not guaranteed to be delivered. The hook fails quiet
+when its dependencies fail; the client timeout bounds the outer invocation. The first
 2,000 characters of the prompt form the query.
 
 Cost: with recall disabled, the Claude hook exits after one `jq` check (about
 10 ms instead of about 90 ms measured before that check). With recall enabled, every
-prompt pays the search latency, dominated by loading the index JSON (about 1.2 s
-at 3,000 pages, measured), plus the freshness check. That time is paid even when
-recall then times out and injects nothing. Around 8,000–10,000 pages recall will
-typically exceed the 3-second deadline and inject nothing on every prompt, while
-`doctor` still reports it ready; `ready` means the index is fresh, not that
+prompt pays the search latency, including one index JSON parse and a full source-hash
+freshness check for current indexes. Pending lifecycle work is checked before loading
+the index, and stale indexes are rejected before ranking. That time is paid even when
+recall then times out and injects nothing. Large vaults can exceed the 3-second
+deadline even while `doctor` reports recall ready; `ready` means the index is fresh, not that
 recall will finish in time. Recall output stays in the session history, up to about
 `tokenBudget` tokens per prompt, with no de-duplication across turns, so repeated
 or similar prompts accumulate repeated excerpts.

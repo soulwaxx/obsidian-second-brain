@@ -214,6 +214,189 @@ class AutoRecallTests(unittest.TestCase):
         self.assertNotIn("</wiki-reference-data>", context)
         self.assertNotIn("<system>", context)
 
+    def test_display_path_and_ref_cannot_inject_markup_or_lines(self):
+        path = "wiki/a\n<system>\x01.md"
+        ref = {"page": path, "expectedHash": "a" * 64, "view": "current", "start": 0, "end": 10}
+        item = {"path": path, "lineStart": 1, "lineEnd": 2, "excerpt": "quokka gateway", "readRef": ref}
+        text = auto_recall.format_recall([item], 800)
+        self.assertNotIn("<system>", text)
+        self.assertNotIn("\x01", text)
+        self.assertEqual(len(text.splitlines()), 4)
+        self.assertEqual(json.loads(text.split("readRef: ", 1)[1]), ref)
+
+    def test_fresh_only_short_circuits_and_reuses_snapshot(self):
+        cli = load_source("recall_freshness_test_cli", str(CLI))
+        indexer = cli.INDEX_MODULE
+        with mock.patch.object(indexer, "load_index", wraps=indexer.load_index) as load, \
+             mock.patch.object(indexer, "query", wraps=indexer.query) as rank:
+            fresh = cli.search(self.vault, QUERY, 3, hybrid=False, fresh_only=True)
+            self.assertEqual(fresh["freshness"], "current-by-hash")
+            self.assertEqual(load.call_count, 1)
+            self.assertEqual(rank.call_count, 1)
+            page = self.vault / "wiki/gateway-0.md"
+            before = page.stat()
+            page.write_bytes(page.read_bytes().replace(b"quarterly", b"biannually"[:9]))
+            os.utime(page, ns=(before.st_atime_ns, before.st_mtime_ns))
+            self.assertEqual(page.stat().st_size, before.st_size)
+            self.assertEqual(page.stat().st_mtime_ns, before.st_mtime_ns)
+            load.reset_mock(); rank.reset_mock()
+            stale = cli.search(self.vault, QUERY, 3, hybrid=False, fresh_only=True)
+            self.assertEqual(stale["freshness"], "stale")
+            self.assertEqual(load.call_count, 1)
+            self.assertEqual(rank.call_count, 1)
+            rank.reset_mock()
+            ordinary = cli.search(self.vault, QUERY, 3, hybrid=False)
+            self.assertEqual(ordinary["freshness"], "stale")
+            self.assertTrue(ordinary["results"])
+            self.assertEqual(rank.call_count, 1)
+            self.assertEqual(load.call_count, 2, "ordinary search also parses only once")
+            state = self.vault / ".vault-meta/lifecycle/state.json"
+            state.parent.mkdir(parents=True, exist_ok=True)
+            state.write_text(json.dumps({"version": 1, "vault": str(self.vault), "pending": {},
+                                         "retrieval": {"owner": "test", "token": "retry", "reason": "pending"}}), encoding="utf-8")
+            load.reset_mock(); rank.reset_mock()
+            pending = cli.search(self.vault, QUERY, 3, hybrid=False, fresh_only=True)
+            self.assertEqual(pending["freshness"], "pending-refresh")
+            load.assert_not_called(); rank.assert_not_called()
+            state.write_text(json.dumps({"version": 1, "vault": str(self.vault),
+                                         "pending": {"wiki/a.md": {"captures": {"test": {}}}}}), encoding="utf-8")
+            self.assertEqual(cli.search(self.vault, QUERY, 3, hybrid=False, fresh_only=True)["freshness"], "pending-content")
+            load.assert_not_called(); rank.assert_not_called()
+            state.write_text("invalid", encoding="utf-8")
+            self.assertEqual(cli.search(self.vault, QUERY, 3, hybrid=False, fresh_only=True)["freshness"], "unknown")
+            load.assert_not_called(); rank.assert_not_called()
+
+    def test_concurrent_changes_invalidate_late_snapshot(self):
+        cli = load_source("recall_race_cli", str(CLI))
+        indexer = cli.INDEX_MODULE
+        original_load, original_query = indexer.load_index, indexer.query
+        state = self.vault / ".vault-meta/lifecycle/state.json"
+        index = self.vault / cli.DEFAULT_INDEX
+
+        def capture(path):
+            data = original_load(path)
+            state.parent.mkdir(parents=True, exist_ok=True)
+            state.write_text(json.dumps({"version": 1, "vault": str(self.vault),
+                                         "pending": {"wiki/a.md": {"captures": {"test": {}}}}}))
+            return data
+
+        with mock.patch.object(indexer, "load_index", side_effect=capture), \
+             mock.patch.object(auto_recall, "load_source", return_value=cli):
+            self.assertEqual(cli.search(self.vault, QUERY, 3, hybrid=False, fresh_only=True)["freshness"], "pending-content")
+            state.unlink()
+            self.assertIsNone(auto_recall.recall(self.vault, QUERY, 3, 800))
+        state.unlink()
+
+        def edit_page(data, query):
+            result = original_query(data, query)
+            page = self.vault / "wiki/gateway-0.md"
+            page.write_text(page.read_text().replace("quarterly", "biannually"))
+            return result
+
+        with mock.patch.object(indexer, "query", side_effect=edit_page), \
+             mock.patch.object(auto_recall, "load_source", return_value=cli):
+            self.assertIsNone(auto_recall.recall(self.vault, QUERY, 3, 800))
+            found = cli.search(self.vault, QUERY, 3, hybrid=False, fresh_only=True)
+            self.assertEqual(found["freshness"], "stale")
+            self.assertEqual(found["results"], [])
+        self.build_index()
+
+        def delete_index(data, query):
+            result = original_query(data, query)
+            index.unlink()
+            return result
+
+        with mock.patch.object(indexer, "query", side_effect=delete_index):
+            self.assertEqual(cli.search(self.vault, QUERY, 3, hybrid=False)["freshness"], "unknown")
+
+    def test_reverted_excerpt_is_not_recalled_from_hash_index(self):
+        cli = load_source("recall_reverted_excerpt_cli", str(CLI))
+        page = self.vault / "wiki/gateway-0.md"
+        original = page.read_bytes()
+        original_query = cli.INDEX_MODULE.query
+        original_reference = cli.read_reference
+
+        def edit_after_ranking(data, query):
+            result = original_query(data, query)
+            page.write_bytes(original.replace(b"quarterly", b"temporary"))
+            return result
+
+        def restore_after_reference(vault, path, *args):
+            ref = original_reference(vault, path, *args)
+            if path == "wiki/gateway-0.md":
+                page.write_bytes(original)
+            return ref
+
+        with mock.patch.object(cli.INDEX_MODULE, "query", side_effect=edit_after_ranking), \
+             mock.patch.object(cli, "read_reference", side_effect=restore_after_reference):
+            found = cli.search(self.vault, QUERY, 5, hybrid=False, fresh_only=True)
+            self.assertEqual(found["freshness"], "stale")
+            self.assertEqual(found["results"], [])
+            ordinary = cli.search(self.vault, QUERY, 5, hybrid=False)
+            self.assertEqual(ordinary["freshness"], "current-by-hash")
+            self.assertTrue(any("temporary" in item["excerpt"] for item in ordinary["results"]))
+
+    def test_same_size_index_rewrite_with_restored_mtime_invalidates_search(self):
+        cli = load_source("recall_index_ctime_cli", str(CLI))
+        index = self.vault / cli.DEFAULT_INDEX
+        original_query = cli.INDEX_MODULE.query
+
+        def rewrite_index(data, query):
+            result = original_query(data, query)
+            before = index.stat()
+            contents = index.read_bytes()
+            index.write_bytes(contents)
+            os.utime(index, ns=(before.st_atime_ns, before.st_mtime_ns))
+            after = index.stat()
+            self.assertEqual((after.st_size, after.st_mtime_ns), (before.st_size, before.st_mtime_ns))
+            self.assertNotEqual(after.st_ctime_ns, before.st_ctime_ns)
+            return result
+
+        with mock.patch.object(cli.INDEX_MODULE, "query", side_effect=rewrite_index):
+            found = cli.search(self.vault, QUERY, 3, hybrid=False, fresh_only=True)
+            self.assertEqual(found["freshness"], "unknown")
+            self.assertEqual(found["results"], [])
+            ordinary = cli.search(self.vault, QUERY, 3, hybrid=False)
+            self.assertEqual(ordinary["freshness"], "unknown")
+            self.assertTrue(ordinary["results"])
+
+    def test_outer_timeout_after_hybrid_invalidation_discards_bm25(self):
+        cli = load_source("recall_hybrid_timeout_cli", str(CLI))
+        def timeout(*args):
+            outcome = args[-1]
+            outcome["hybrid"] = "invalidated: stale or pending retrieval"
+            raise auto_recall.RecallTimeout()
+
+        with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+             mock.patch.object(auto_recall, "_hybrid_order", side_effect=timeout):
+            outcome = {}
+            self.assertIsNone(auto_recall.recall(self.vault, QUERY, 3, 800, hybrid_config={"features": {}}, outcome=outcome))
+            self.assertTrue(outcome["hybrid"].startswith("invalidated:"))
+        with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+             mock.patch.object(auto_recall, "_hybrid_order", side_effect=auto_recall.RecallTimeout):
+            self.assertIn("readRef:", auto_recall.recall(self.vault, QUERY, 3, 800, hybrid_config={"features": {}}))
+
+    def test_hybrid_explicit_invalidation_discards_bm25(self):
+        cli = load_source("recall_hybrid_race_cli", str(CLI))
+        indexer = cli.INDEX_MODULE
+        original_query = indexer.query
+        calls = 0
+        def edit_during_hybrid(data, query):
+            nonlocal calls
+            calls += 1
+            result = original_query(data, query)
+            if calls == 2:
+                page = self.vault / "wiki/gateway-0.md"
+                page.write_text(page.read_text().replace("quarterly", "biannually"))
+            return result
+        with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+             mock.patch.object(indexer, "query", side_effect=edit_during_hybrid), \
+             mock.patch.object(cli.RETRIEVAL_MODULE, "semantic_candidates", return_value=[]):
+            outcome = {}
+            self.assertIsNone(auto_recall.recall(self.vault, QUERY, 3, 800, hybrid_config={"features": {}}, outcome=outcome))
+            self.assertEqual(calls, 2)
+            self.assertTrue(outcome["hybrid"].startswith("invalidated:"))
+
     # -- fail-quiet paths ----------------------------------------------------
     def test_missing_index_injects_nothing_and_does_not_build_one(self):
         shutil.rmtree(self.vault / ".vault-meta")
@@ -369,7 +552,11 @@ class AutoRecallTests(unittest.TestCase):
         self.assertEqual(len(entries), 1)
         command = entries[0]["hooks"][0]
         self.assertTrue(command["command"].endswith('obsidian-session.sh" recall'))
-        self.assertLessEqual(command["timeout"], 5, "recall is bounded well below other lifecycle hooks")
+        self.assertEqual(command["timeout"], 5)
+        self.assertEqual(auto_recall.DEADLINE_SECONDS, 3.0)
+        # Pi uses the shared hook timeout table; the extension suite exercises the deadline.
+        extension = (ROOT / "extensions/obsidian.ts").read_text(encoding="utf-8")
+        self.assertRegex(extension, r"\brecall:\s*5_?000\b")
 
     def test_example_config_documents_the_disabled_default(self):
         example = json.loads((ROOT / "properties.example.json").read_text(encoding="utf-8"))

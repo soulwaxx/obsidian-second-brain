@@ -8,9 +8,10 @@ any network service. Only with ``features.autoRecall.hybrid`` and an enabled,
 valid ``features.semantic`` does it also use the cached semantic chunks, through
 the loopback endpoint of that config and inside the same deadline: the BM25
 result is computed first, hybrid only reorders the BM25 candidates that clear
-the minimum score, and any hybrid failure or timeout keeps the BM25 result.
+the minimum score, and any hybrid failure or timeout keeps the BM25 result unless the search explicitly
+reports the retrieval snapshot has become stale or pending.
 The BM25 block is formatted before the hybrid attempt and is what every hybrid
-outcome falls back to. Parsing ``chunks.json`` is one uninterruptible call (a
+outcome falls back to except explicit invalidation. Parsing ``chunks.json`` is one uninterruptible call (a
 signal handler only runs after it returns), so hybrid is skipped, with a reason
 in ``outcome``, when the cache is larger than what the remaining time can parse
 (``HYBRID_CACHE_BYTES_PER_SECOND``); no thread or child process is involved, so
@@ -62,8 +63,9 @@ class HybridTimeout(BaseException):
 
 
 def _entry(number: int, item: dict[str, Any], excerpt: str) -> str:
-    ref = json.dumps(item["readRef"], separators=(",", ":"), sort_keys=True)
-    return f"{number}. {item['path']} (lines {item['lineStart']}-{item['lineEnd']})\n   excerpt: {excerpt}\n   readRef: {ref}"
+    ref = json.dumps(item["readRef"], separators=(",", ":"), sort_keys=True).replace("<", r"\u003c").replace(">", r"\u003e")
+    path = json.dumps(str(item["path"]), ensure_ascii=True)[1:-1].replace("<", "‹").replace(">", "›")
+    return f"{number}. {path} (lines {item['lineStart']}-{item['lineEnd']})\n   excerpt: {excerpt}\n   readRef: {ref}"
 
 
 def format_recall(results: list[dict[str, Any]], token_budget: int) -> str | None:
@@ -111,7 +113,10 @@ def _hybrid_order(cli, vault: Path, query: str, config: dict[str, Any], pool: li
     outer = signal.signal(signal.SIGALRM, hybrid_expired)
     signal.setitimer(signal.ITIMER_REAL, budget)
     try:
-        found = cli.search(vault, query, HYBRID_POOL, True, None, None, min(budget, semantic_settings(config)["queryTimeout"]), config)
+        found = cli.search(vault, query, HYBRID_POOL, True, None, None, min(budget, semantic_settings(config)["queryTimeout"]), config, fresh_only=True)
+        if found.get("freshness") not in FRESH or found.get("retrievalPending"):
+            outcome["hybrid"] = "invalidated: stale or pending retrieval"
+            return None
         if found.get("fallback") != "hybrid":
             outcome["hybrid"] = f"fallback: {found.get('fallbackReason') or found.get('fallback')}"
             return None
@@ -148,7 +153,7 @@ def recall(vault: Path, prompt: str, max_results: int, token_budget: int, *, dea
         if not query:
             return None
         cli = load_source("auto_recall_cli", str(Path(__file__).with_name("obsidian-second-brain.py")))
-        found = cli.search(vault, query, HYBRID_POOL if hybrid_config else max_results, hybrid=False)
+        found = cli.search(vault, query, HYBRID_POOL if hybrid_config else max_results, hybrid=False, fresh_only=True)
         if found.get("freshness") not in FRESH or found.get("retrievalPending"):
             return None
         usable = [item for item in found["results"]
@@ -162,6 +167,8 @@ def recall(vault: Path, prompt: str, max_results: int, token_budget: int, *, dea
                 text = format_recall(ordered[:max_results], token_budget) or text
         except BaseException:  # includes the outer deadline: the BM25 block is already formatted
             pass
+        if outcome.get("hybrid", "").startswith("invalidated:"):
+            return None
         return text
     except BaseException:
         # Timeouts and any other failure fall back to no recall; the prompt proceeds.
