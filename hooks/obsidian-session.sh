@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Shared Claude/pi lifecycle for the configured Obsidian wiki vault.
 set -uo pipefail
+python=${PYTHON:-python3}
 
 cmd="${1:-}"
 shift || true
@@ -77,7 +78,7 @@ canonical_dir() {
 
 properties=${OBSIDIAN_AGENT_CONFIG:-$HOME/.config/obsidian-second-brain/properties.json}
 # Match the CLI's lexical absolute config path (without resolving symlinks).
-properties=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).expanduser().absolute())' "$properties") || exit 2
+properties=$("$python" -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).expanduser().absolute())' "$properties") || exit 2
 script_root=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 config_data='{}'
 config_error=
@@ -86,7 +87,7 @@ semantic='{}'
 explicit_override=${OBSIDIAN_VAULT_PATH:-}
 if [ -f "$properties" ]; then
   command -v jq >/dev/null 2>&1 || exit 2
-  contract=$(python3 "$script_root/scripts/config_contract.py" "$properties") || exit 2
+  contract=$("$python" "$script_root/scripts/config_contract.py" "$properties") || exit 2
   config_data=$(printf '%s' "$contract" | jq -c '.config // {}')
   config_error=$(printf '%s' "$contract" | jq -r '.error // empty')
   auto_recall=$(printf '%s' "$contract" | jq -c '.autoRecall // {}')
@@ -132,13 +133,13 @@ guard_path() {
     echo "obsidian lifecycle: wiki write guard is unavailable" >&2
     return 1
   }
-  python3 "$mw/guard.py" --if-wiki "$vault" "$target"
+  "$python" "$mw/guard.py" --if-wiki "$vault" "$target"
 }
 
 is_selected_wiki_target() {
   local target=${1:?path required}
   [[ "$target" = /* ]] || target="$invocation_cwd/$target"
-  python3 - "$vault" "$target" <<'PY'
+  "$python" - "$vault" "$target" <<'PY'
 import os, sys
 vault, target = map(os.path.realpath, sys.argv[1:])
 try:
@@ -161,7 +162,7 @@ secret_check() {
     echo "obsidian lifecycle: wiki secret check is unavailable" >&2
     return 1
   }
-  python3 "$mw/secret_scan.py" tool-input --vault "$vault" --path "$target"
+  "$python" "$mw/secret_scan.py" tool-input --vault "$vault" --path "$target"
 }
 
 claude_owner() {
@@ -197,7 +198,7 @@ stop_hook_response() {
 heal_retrieval() {
   [ -z "$config_error" ] || return 0
   feature_enabled retrievalRefresh || return 0
-  python3 "$script_root/scripts/wiki_lifecycle.py" heal --vault "$vault" \
+  "$python" "$script_root/scripts/wiki_lifecycle.py" heal --vault "$vault" \
     --retrieval-script "$script_root/scripts/bm25-index.py" --timeout 4 >/dev/null 2>&1 || true
 }
 
@@ -208,7 +209,7 @@ heal_retrieval() {
 start_semantic_refresh() {
   [ -z "$config_error" ] || return 0
   [ "$(printf '%s' "$semantic" | jq -r '.valid == true and .enabled == true and .refresh == true')" = true ] || return 0
-  (python3 "$script_root/scripts/semantic_refresh.py" start --vault "$vault" --config "$properties" </dev/null >/dev/null 2>&1 &) || true
+  ("$python" "$script_root/scripts/semantic_refresh.py" start --vault "$vault" --config "$properties" </dev/null >/dev/null 2>&1 &) || true
 }
 
 # With features.autoRecall on and recall not ready, say why and print the reviewed
@@ -217,7 +218,7 @@ start_semantic_refresh() {
 recall_not_ready_notice() {
   [ -z "$config_error" ] || return 0
   [ "$(printf '%s' "$auto_recall" | jq -r '.enabled // false')" = true ] || return 0
-  python3 "$script_root/scripts/obsidian-second-brain.py" doctor --vault "$vault" --config "$properties" --json --skip-okf-upgrade 2>/dev/null | jq -r '
+  "$python" "$script_root/scripts/obsidian-second-brain.py" doctor --vault "$vault" --config "$properties" --json --skip-okf-upgrade 2>/dev/null | jq -r '
     select(.autoRecall.enabled == true and .autoRecall.ready == false) |
     .autoRecall.nextActions[0] as $next |
     "Obsidian auto recall is enabled but not ready (\(.autoRecall.reason)); prompts get no wiki recall until it is."
@@ -228,7 +229,7 @@ recall_not_ready_notice() {
 # session that starts again, or its next prompt, cannot report that run's changes. Only a file test unless one exists.
 discard_stale_snapshot() {
   [ -e "$vault/.vault-meta/lifecycle/$(snapshot_file "$1")" ] || return 0
-  python3 "$script_root/scripts/wiki_lifecycle.py" snapshot-discard --vault "$vault" --owner "$1" >/dev/null 2>&1 || true
+  "$python" "$script_root/scripts/wiki_lifecycle.py" snapshot-discard --vault "$vault" --owner "$1" >/dev/null 2>&1 || true
 }
 
 case "$cmd" in
@@ -251,11 +252,11 @@ prewrite)
   owner=$(printf '%s' "$input" | claude_owner)
   tool_id=$(printf '%s' "$input" | jq -r '.tool_use_id // empty')
   if [ -n "$config_error" ]; then
-    repair=$(python3 "$script_root/scripts/config_contract.py" "$properties" --repair-target "$raw" --cwd "$invocation_cwd" | jq -r '.repairTarget // false') || repair=false
+    repair=$("$python" "$script_root/scripts/config_contract.py" "$properties" --repair-target "$raw" --cwd "$invocation_cwd" | jq -r '.repairTarget // false') || repair=false
     if [ "$repair" = true ]; then exit 0; fi
     target=$raw
     [[ "$target" = /* ]] || target="$invocation_cwd/$target"
-    if python3 - "$vault" "$target" <<'PY'
+    if "$python" - "$vault" "$target" <<'PY'
 import os, sys
 root, target = map(os.path.realpath, sys.argv[1:])
 raise SystemExit(0 if os.path.commonpath([root + "/wiki", target]) == root + "/wiki" else 1)
@@ -278,7 +279,7 @@ PY
       fi
       exit 0
     fi
-    if ! capture_error=$(python3 "$script_root/scripts/wiki_lifecycle.py" capture --vault "$vault" --cwd "$invocation_cwd" --path "$raw" --owner "$owner" --tool "$tool_id" 2>&1); then
+    if ! capture_error=$("$python" "$script_root/scripts/wiki_lifecycle.py" capture --vault "$vault" --cwd "$invocation_cwd" --path "$raw" --owner "$owner" --tool "$tool_id" 2>&1); then
       if is_selected_wiki_target "$raw"; then
         deny_prewrite "Wiki prewrite state could not be captured; refusing this wiki write: $capture_error"
       fi
@@ -306,7 +307,7 @@ start)
   fi
   printf 'Configured Obsidian wiki: %s/wiki (OKF v0.3; writes are guarded and validated; sync is Obsidian Git-owned).\n' "$vault"
   printf 'Selected Obsidian integration config: %s (OBSIDIAN_AGENT_CONFIG selects this file; OBSIDIAN_VAULT_PATH overrides vaultPath).\n' "$properties"
-  python3 "$script_root/scripts/wiki_lifecycle.py" diagnose --vault "$vault"
+  "$python" "$script_root/scripts/wiki_lifecycle.py" diagnose --vault "$vault"
   heal_retrieval
   if [ "$no_recall_notice" = 0 ]; then recall_not_ready_notice; fi
   [ "$hook_input" = 0 ] || start_semantic_refresh
@@ -319,12 +320,12 @@ recall-notice)
 
 bash-pre)
   if [ "$want_snapshot" = 1 ] && [ -z "$config_error" ]; then
-    python3 "$script_root/scripts/wiki_lifecycle.py" snapshot --vault "$vault" --owner "$bash_snapshot_owner" >/dev/null 2>&1 || true
+    "$python" "$script_root/scripts/wiki_lifecycle.py" snapshot --vault "$vault" --owner "$bash_snapshot_owner" >/dev/null 2>&1 || true
   fi
   [ "$want_warning" = 1 ] || exit 0
   cwd=$(printf '%s' "$bash_input" | jq -r '.cwd // empty')
   [ -n "$cwd" ] || cwd=$invocation_cwd
-  context=$(printf '%s' "$bash_command" | python3 "$script_root/scripts/bash_wiki_warning.py" --vault "$vault" --cwd "$cwd") || exit 0
+  context=$(printf '%s' "$bash_command" | "$python" "$script_root/scripts/bash_wiki_warning.py" --vault "$vault" --cwd "$cwd") || exit 0
   [ -n "$context" ] || exit 0
   # additionalContext only: no permissionDecision, so the user's permission flow is untouched.
   jq -n --arg context "$context" '{hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:$context}}'
@@ -338,13 +339,13 @@ snapshot | snapshot-discard | detect)
   [ -n "$owner" ] || { echo "usage: obsidian-session.sh $cmd --owner OWNER" >&2; exit 2; }
   [ -z "$config_error" ] || exit 0
   case "$cmd" in
-  snapshot) python3 "$script_root/scripts/wiki_lifecycle.py" snapshot --vault "$vault" --owner "$owner" ;;
+  snapshot) "$python" "$script_root/scripts/wiki_lifecycle.py" snapshot --vault "$vault" --owner "$owner" ;;
   snapshot-discard) discard_stale_snapshot "$owner" ;;
   detect)
     mw=$(middleware_dir)
     detect_args=(detect --vault "$vault" --middleware "$mw" --owner "$owner")
     feature_enabled retrievalRefresh && detect_args+=(--retrieval-script "$script_root/scripts/bm25-index.py")
-    python3 "$script_root/scripts/wiki_lifecycle.py" "${detect_args[@]}"
+    "$python" "$script_root/scripts/wiki_lifecycle.py" "${detect_args[@]}"
     ;;
   esac
   ;;
@@ -359,7 +360,7 @@ recall)
   [ "$(printf '%s' "$auto_recall" | jq -r '.enabled // false')" = true ] || exit 0
   prompt=$(printf '%s' "$recall_input" | jq -r 'if (.prompt | type) == "string" then .prompt else empty end') || exit 0
   [ -n "$prompt" ] || exit 0
-  context=$(printf '%s' "$prompt" | PYTHONDONTWRITEBYTECODE=1 python3 "$script_root/scripts/auto_recall.py" --vault "$vault" \
+  context=$(printf '%s' "$prompt" | PYTHONDONTWRITEBYTECODE=1 "$python" "$script_root/scripts/auto_recall.py" --vault "$vault" \
     --max-results "$(printf '%s' "$auto_recall" | jq -r '.maxResults')" --token-budget "$(printf '%s' "$auto_recall" | jq -r '.tokenBudget')" \
     --config "$properties" 2>/dev/null) || exit 0
   [ -n "$context" ] || exit 0
@@ -372,7 +373,7 @@ prewrite-capture)
   shift
   if [ -n "$config_error" ]; then exit 0; fi
   if ! guard_path "$raw" >/dev/null; then exit 0; fi
-  python3 "$script_root/scripts/wiki_lifecycle.py" capture --vault "$vault" --cwd "$invocation_cwd" --path "$raw" "$@"
+  "$python" "$script_root/scripts/wiki_lifecycle.py" capture --vault "$vault" --cwd "$invocation_cwd" --path "$raw" "$@"
   ;;
 
 postwrite)
@@ -426,7 +427,7 @@ postwrite)
     if ! guard_error=$(guard_path "$raw" 2>&1); then hook_failure "$guard_error"; fi
     record_args=(--vault "$vault" --cwd "$invocation_cwd" --path "$raw" --validator "$mw/validate.py")
     if [ -n "$owner" ] && [ -n "$tool_id" ]; then record_args+=(--owner "$owner" --tool "$tool_id"); fi
-    if ! record_error=$(python3 "$script_root/scripts/wiki_lifecycle.py" record "${record_args[@]}" 2>&1); then hook_failure "$record_error"; fi
+    if ! record_error=$("$python" "$script_root/scripts/wiki_lifecycle.py" record "${record_args[@]}" 2>&1); then hook_failure "$record_error"; fi
   done
   # The Pi adapter calls this subcommand directly and relies on the stable
   # status token. Claude's PostToolUse invocation emits event-specific JSON.
@@ -444,7 +445,7 @@ finalize|finalize-read)
     [ -n "$raw" ] || exit 0
     target=$raw
     [[ "$target" = /* ]] || target="$invocation_cwd/$target"
-    if ! python3 - "$vault" "$target" <<'PY'
+    if ! "$python" - "$vault" "$target" <<'PY'
 import os, sys
 vault, raw_target = sys.argv[1:]
 target = os.path.abspath(raw_target)
@@ -502,7 +503,7 @@ PY
   [ -n "$retrieval" ] && finalize_args+=(--retrieval-script "$retrieval")
   [ -n "$owner" ] && finalize_args+=(--owner "$owner")
   [ -n "$recover_owner" ] && finalize_args+=(--recover-owner "$recover_owner")
-  if finalize_output=$(python3 "$script_root/scripts/wiki_lifecycle.py" finalize "${finalize_args[@]}" 2>&1); then
+  if finalize_output=$("$python" "$script_root/scripts/wiki_lifecycle.py" finalize "${finalize_args[@]}" 2>&1); then
     if [ "$cmd" = finalize-read ] && [ "$finalize_output" = synced-retrieval-pending ]; then
       jq -n '{hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:"Wiki content/navigation/log were published, but BM25 refresh is pending. A durable retrieval-only retry is retained; do not claim search freshness."}}'
     else
@@ -552,7 +553,7 @@ stop)
     if [ "$(printf '%s' "$input" | jq -r '((.background_tasks // []) | length) > 0 or ((.session_crons // []) | length) > 0')" = true ]; then
       # Observe only: do not recover a writer or retry retrieval while tasks run.
       reason="Claude Stop has background tasks or session crons; owner recovery is deferred until they settle"
-      if pending_status=$(python3 "$script_root/scripts/wiki_lifecycle.py" pending --vault "$vault" 2>&1); then
+      if pending_status=$("$python" "$script_root/scripts/wiki_lifecycle.py" pending --vault "$vault" 2>&1); then
         [ "$pending_status" != clean ] || exit 0
       else
         reason=$pending_status
@@ -586,10 +587,10 @@ stop)
   if [ "$detect_run" = 1 ]; then
     detect_args=(--vault "$vault" --middleware "$mw" --owner "$owner" --recover-children)
     [ -n "$retrieval" ] && detect_args+=(--retrieval-script "$retrieval")
-    hook_output=$(python3 "$script_root/scripts/wiki_lifecycle.py" detect "${detect_args[@]}" 2>&1)
+    hook_output=$("$python" "$script_root/scripts/wiki_lifecycle.py" detect "${detect_args[@]}" 2>&1)
     hook_status=$?
   else
-    hook_output=$(python3 "$script_root/scripts/wiki_lifecycle.py" finalize "${finalize_args[@]}" 2>&1)
+    hook_output=$("$python" "$script_root/scripts/wiki_lifecycle.py" finalize "${finalize_args[@]}" 2>&1)
     hook_status=$?
   fi
   if [ "$hook_status" = 0 ]; then
