@@ -28,6 +28,8 @@ Python 3.14 or newer needs PyYAML. The read-only evidence report, outline, and s
 
 Run the relevant commands from the repository root before calling a change complete (sources: `package.json` and `.github/workflows/test.yml`):
 
+On a clean checkout, install the TypeBox test dependency as CI does: `npm install --ignore-scripts --no-package-lock --no-fund`.
+
 ```sh
 npm run release:check
 npm test

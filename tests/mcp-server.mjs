@@ -147,18 +147,26 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
   assert.ok(injectedText.includes(`Configured Obsidian wiki: ${JSON.stringify(`${fs.realpathSync(hostile)}/wiki`)} (OKF v0.3; selected integration config: ${JSON.stringify(hostileConfig)})`), "hostile paths are rendered JSON-quoted");
   assert.ok(!/^INJECTED/m.test(injectedText) && !injectedText.includes("\n"), "a newline in a path cannot start a new instruction line");
   await injected.close();
-  for (const version of ["2025-11-25", "2025-06-18"]) {
+  for (const version of ["2025-11-25", "2025-06-18", "2024-11-05"]) {
     const negotiating = open();
     assert.equal((await negotiating.request("initialize", { protocolVersion: version })).result.protocolVersion, version, `supported version ${version} is echoed`);
     await negotiating.close();
   }
   const unsupported = open();
-  for (const version of ["2025-03-26", "2024-11-05", "1999-01-01"]) {
+  for (const version of ["2025-03-26", "1999-01-01"]) {
     assert.equal((await unsupported.request("initialize", { protocolVersion: version })).result.protocolVersion, "2025-11-25", "unsupported versions get the newest supported version");
   }
   assert.equal((await unsupported.request("initialize", {})).error.code, -32602);
   assert.equal((await unsupported.request("initialize")).error.code, -32602);
   await unsupported.close();
+
+  const legacy = open();
+  await legacy.initialize("2024-11-05");
+  assert.deepEqual((await legacy.request("tools/list")).result.tools.map((tool) => tool.name), READ_TOOLS);
+  const legacyResult = (await legacy.callTool("wiki_search", { query: "espresso" })).result;
+  assert.equal(JSON.parse(legacyResult.content[0].text).operation, "search");
+  assert.equal(JSON.parse(legacyResult.content[0].text).ok, true);
+  await legacy.close();
 
   assert.deepEqual((await client.request("ping")).result, {});
   const listed = (await client.request("tools/list")).result.tools;
@@ -353,7 +361,7 @@ print(json.dumps({"algorithm": module.ALGORITHM, "inputScheme": module.INPUT_SCH
   // Deadline overrun, cancellation and EOF with an unresponsive Python process.
   const shim = path.join(tmp, "python shim");
   const pidFile = path.join(tmp, "descendant.pid");
-  fs.writeFileSync(shim, `#!/bin/sh\ncase "$MODE" in\nstall) exec sleep 30 ;;\nesac\ncase "$2" in\n*config_contract.py) exec "${python}" "$@" ;; # the handshake's locator lookup runs the real helper\nesac\ncase "$MODE" in\nhang) sh -c 'trap "" TERM; echo $$ > "${pidFile}"; while :; do sleep 1; done' & wait ;;\nlarge) head -c 300000 /dev/zero | tr '\\000' x ;;\nesac\n`);
+  fs.writeFileSync(shim, `#!/bin/sh\ncase "$MODE" in\nstall) exec sleep 30 ;;\nesac\ncase "$2" in\n*config_contract.py) exec "${python}" "$@" ;; # the handshake's locator lookup runs the real helper\nesac\ncase "$MODE" in\ncomplete) echo ready >> "${tmp}/ready"; while [ ! -f "${tmp}/release-completions" ]; do sleep 0.05; done; exec "${python}" -c 'import json; print(json.dumps({"operation":"search","ok":True,"payload":{"text":"x"*55000}}))' ;;\nreuse) case "$*" in *replacement*) while [ ! -f "${tmp}/release-replacement" ]; do sleep 0.05; done; echo '{"operation":"search","ok":true}'; exit ;; esac; sh -c 'trap "" TERM; echo $$ > "${pidFile}"; while :; do sleep 1; done' & wait ;;\nhang) sh -c 'trap "" TERM; echo $$ > "${pidFile}"; while :; do sleep 1; done' & wait ;;\nlarge) head -c 300000 /dev/zero | tr '\\000' x ;;\nesac\n`);
   fs.chmodSync(shim, 0o755);
   const hang = (extra = {}) => ({ PYTHON: shim, MODE: "hang", ...extra });
 
@@ -409,20 +417,50 @@ print(json.dumps({"algorithm": module.ALGORITHM, "inputScheme": module.INPUT_SCH
   assert.equal(busy.result.structuredContent.code, "busy");
   await concurrent.close();
 
-  const cancelling = open({ env: hang() });
+  // A disposable client stops consuming stdout while feeding large, complete requests.
+  const blocked = open();
+  await blocked.initialize();
+  blocked.child.stdout.pause();
+  blocked.child.stdin.on("error", () => {});
+  const largeId = "x".repeat(200_000);
+  for (let i = 0; i < 32; i++) blocked.send({ jsonrpc: "2.0", id: `${i}${largeId}`, method: "ping" });
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  blocked.child.stdout.resume();
+  const blockedExit = await Promise.race([blocked.closed, new Promise((resolve) => setTimeout(() => resolve("still running"), 5000))]);
+  assert.deepEqual(blockedExit, { code: 0, signal: null }, "stalled stdout triggers shutdown once the pipe drains");
+  assert.ok(blocked.messages.filter((message) => typeof message.id === "string" && message.id.endsWith(largeId)).length < 32, "the server did not queue all replies");
+  assert.ok(blocked.messages.every((message) => !message.unparsable), "delivered complete frames remain valid JSON");
+
+  // All 16 children complete while stdout is stalled; their large mirrored results also obey the cap.
+  const completions = open({ env: { PYTHON: shim, MODE: "complete" } });
+  await completions.initialize();
+  completions.child.stdout.pause();
+  for (let id = 2000; id < 2016; id++) completions.send({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "wiki_search", arguments: { query: "completion" } } });
+  const readyFile = path.join(tmp, "ready");
+  const readyDeadline = Date.now() + 10000;
+  while ((!fs.existsSync(readyFile) || fs.readFileSync(readyFile, "utf8").trim().split("\n").length < 16) && Date.now() < readyDeadline) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(fs.readFileSync(readyFile, "utf8").trim().split("\n").length, 16, "all child calls are in flight");
+  fs.writeFileSync(path.join(tmp, "release-completions"), "go");
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  completions.child.stdout.resume();
+  assert.deepEqual(await Promise.race([completions.closed, new Promise((resolve) => setTimeout(() => resolve("still running"), 5000))]), { code: 0, signal: null });
+  assert.ok(completions.messages.filter((message) => message.id >= 2000 && message.id < 2016).length < 16, "child completions trigger the same stdout bound");
+  assert.ok(completions.messages.every((message) => !message.unparsable));
+
+  const cancelling = open({ env: hang({ MODE: "reuse" }) });
   await cancelling.initialize();
   cancelling.send({ jsonrpc: "2.0", id: 50, method: "tools/call", params: { name: "wiki_search", arguments: { query: "cancel-marker" } } });
   await waitForFile(pidFile);
   const cancelledGroup = processGroup(Number(fs.readFileSync(pidFile, "utf8")));
-  // Send all three in one turn: cancellation must release the ID before the old child closes.
+  // Reuse before the old close, then keep the replacement alive until after that close.
   cancelling.notify("notifications/cancelled", { requestId: 50 });
   cancelling.send({ jsonrpc: "2.0", id: 50, method: "tools/call", params: { name: "wiki_search", arguments: { query: "replacement" } } });
-  cancelling.notify("notifications/cancelled", { requestId: 50 });
-  assert.deepEqual((await cancelling.request("ping")).result, {});
-  assert.ok(!cancelling.messages.some((message) => message.id === 50), "immediate id reuse is accepted and both cancelled calls are silent");
   await assertGroupGone(cancelledGroup, "cancelled Python/descendant");
-  assert.deepEqual((await cancelling.request("ping")).result, {});
-  assert.ok(!cancelling.messages.some((message) => message.id === 50), "a cancelled call is not answered");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  fs.writeFileSync(path.join(tmp, "release-replacement"), "go");
+  const replacement = await cancelling.waitFor((message) => message.id === 50);
+  assert.equal(replacement.result.structuredContent.ok, true, "replacement survives old child close");
+  assert.equal(cancelling.messages.filter((message) => message.id === 50).length, 1);
   await cancelling.close();
   fs.rmSync(pidFile);
 

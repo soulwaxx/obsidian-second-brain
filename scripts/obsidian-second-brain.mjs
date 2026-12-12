@@ -131,7 +131,7 @@ function failure(code, message, processCode) {
 // `mcp` subcommand: stdio MCP server (newline-delimited JSON-RPC 2.0). Every tool call
 // runs `--pi-tool` in a child launcher, so validation, the deadline and the output caps
 // are the Pi tools' own. stdout carries protocol messages only.
-const MCP_VERSIONS = ["2025-11-25", "2025-06-18"]; // newest first; tested in tests/mcp-server.mjs
+const MCP_VERSIONS = ["2025-11-25", "2025-06-18", "2024-11-05"]; // newest first; tested in tests/mcp-server.mjs
 const MCP_MAX_MESSAGE = 256 * 1024;
 const MCP_LOCATOR_DEADLINE = 3000;
 const MCP_CONFIG_HELPER = fileURLToPath(new URL("./config_contract.py", import.meta.url)); // the helper extensions/obsidian.ts uses
@@ -254,7 +254,18 @@ function serveMcp() {
   const MAX_CONCURRENT_CALLS = 16;
   let closing = false;
 
-  const send = (message) => { if (!closing) process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`); };
+  // Check complete frames from the current input chunk and all child completions too.
+  const MAX_QUEUED_STDOUT = 1024 * 1024;
+  const send = (message) => {
+    if (closing) return;
+    const frame = Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+    if (process.stdout.writableLength + frame.length > MAX_QUEUED_STDOUT) {
+      shutdown();
+      process.stdout.destroy();
+      return;
+    }
+    process.stdout.write(frame);
+  };
   const fail = (id, code, message) => send({ id, error: { code, message } });
   const idOf = (message) => (typeof message.id === "string" || typeof message.id === "number" ? message.id : null);
   const terminateCall = (call) => {
@@ -409,7 +420,7 @@ function serveMcp() {
   // A truncated prefix cannot establish the id (duplicate keys and quoted text make guessing unsafe).
   const MCP_MAX_RECOVERY = 2 * MCP_MAX_MESSAGE;
   process.stdin.on("data", (chunk) => {
-    for (let data = chunk; data.length > 0;) {
+    for (let data = chunk; data.length > 0 && !closing;) {
       const end = data.indexOf(0x0a);
       const piece = end === -1 ? data : data.subarray(0, end);
       if (!discarding && pending.length + piece.length <= MCP_MAX_RECOVERY) pending = Buffer.concat([pending, piece]);
