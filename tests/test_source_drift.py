@@ -630,14 +630,23 @@ class SourceDriftTests(unittest.TestCase):
         (wiki / "page.md").write_text("---\ntype: Note\n---\n")
         inode = wiki.stat().st_ino
         original_listdir, original_stat = os.listdir, os.stat
+        denied_count = 0
 
         def denied_listing(path):
+            nonlocal denied_count
             if isinstance(path, int) and os.fstat(path).st_ino == inode:
+                denied_count += 1
                 raise PermissionError(errno.EACCES, "secret path", "/private/secret")
             return original_listdir(path)
 
-        with mock.patch.object(os, "listdir", side_effect=denied_listing):
-            _, _, issues = DRIFT._discover_pages(self.vault)
+        token = DRIFT._SIBLINGS.set({})
+        try:
+            with mock.patch.object(os, "listdir", side_effect=denied_listing):
+                _, _, issues = DRIFT._discover_pages(self.vault)
+                DRIFT._discover_pages(self.vault)
+            self.assertEqual(denied_count, 1, "unavailable directories are not relisted during a check")
+        finally:
+            DRIFT._SIBLINGS.reset(token)
         issue = next(item for item in issues if item["reason"] == "page-directory-unavailable")
         self.assertEqual(issue["cause"], "permission-denied")
         self.assertNotIn("/private/secret", json.dumps(issues))
@@ -652,6 +661,23 @@ class SourceDriftTests(unittest.TestCase):
         issue = next(item for item in issues if item["reason"] == "page-entry-changed")
         self.assertEqual(issue["cause"], "permission-denied")
         self.assertNotIn("/private/secret", json.dumps(issues))
+
+        discover = DRIFT._discover_pages
+        seen = 0
+
+        def deny_only_final_discovery(vault):
+            nonlocal seen
+            seen += 1
+            if seen == 1:
+                return discover(vault)
+            with mock.patch.object(os, "stat", side_effect=denied_stat):
+                return discover(vault)
+
+        with mock.patch.object(DRIFT, "_discover_pages", side_effect=deny_only_final_discovery):
+            report = self.run_check()
+        self.assertFalse(report["complete"])
+        self.assertTrue(any(item.get("cause") == "permission-denied" for item in report["issues"]), report["issues"])
+        self.assertNotIn("/private/secret", json.dumps(report))
 
     def test_non_nfc_selected_locator_is_refused(self):
         decomposed = "notes/e\u0301.txt"
