@@ -253,6 +253,12 @@ function serveMcp() {
   const activeCalls = new Set(); // includes cancelled children until they actually exit
   const MAX_CONCURRENT_CALLS = 16;
   let closing = false;
+  let outputFailed = false;
+  // A blocked stdio write can keep the event loop alive even after destroy().
+  // Only force exit for a failed transport, and only after child cleanup.
+  const exitAfterOutputFailure = () => {
+    if (outputFailed && activeCalls.size === 0 && !locatorChild) process.exit(1);
+  };
 
   // Check complete frames from the current input chunk and all child completions too.
   const MAX_QUEUED_STDOUT = 1024 * 1024;
@@ -260,8 +266,10 @@ function serveMcp() {
     if (closing) return;
     const frame = Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
     if (process.stdout.writableLength + frame.length > MAX_QUEUED_STDOUT) {
+      outputFailed = true;
       shutdown();
       process.stdout.destroy();
+      exitAfterOutputFailure();
       return;
     }
     process.stdout.write(frame);
@@ -293,6 +301,8 @@ function serveMcp() {
     locatorChild.stdout.on("data", (chunk) => { if (output.length < MAX_RESULT) output += chunk; });
     locatorChild.on("error", () => done(null));
     locatorChild.on("close", (code) => {
+      locatorChild = undefined;
+      exitAfterOutputFailure();
       try {
         const { config, error } = JSON.parse(output);
         const selected = home(process.env.OBSIDIAN_VAULT_PATH?.trim()) || home(config?.vaultPath);
@@ -365,6 +375,7 @@ function serveMcp() {
     call.child.on("error", () => { if (call.child.pid === undefined) { activeCalls.delete(call); settle(failed("process-start", "Unable to start the packaged wiki tool")); } });
     call.child.on("close", () => {
       activeCalls.delete(call);
+      exitAfterOutputFailure();
       if (calls.get(id) !== call) { clearTimeout(watchdog); return; }
       if (timedOut) return settle(failed("timeout", "Wiki operation exceeded the 30-second deadline"));
       if (overflow) return settle(failed("output-limit", "Tool result exceeded 64 KiB; request fewer results or a smaller read"));

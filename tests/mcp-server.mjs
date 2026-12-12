@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -423,11 +424,11 @@ print(json.dumps({"algorithm": module.ALGORITHM, "inputScheme": module.INPUT_SCH
   blocked.child.stdout.pause();
   blocked.child.stdin.on("error", () => {});
   const largeId = "x".repeat(200_000);
+  const blockedExit = once(blocked.child, "exit");
   for (let i = 0; i < 32; i++) blocked.send({ jsonrpc: "2.0", id: `${i}${largeId}`, method: "ping" });
-  await new Promise((resolve) => setTimeout(resolve, 1000));
+  assert.deepEqual(await Promise.race([blockedExit, new Promise((resolve) => setTimeout(() => resolve("still running"), 5000))]), [1, null], "stalled stdout triggers shutdown before the pipe drains");
   blocked.child.stdout.resume();
-  const blockedExit = await Promise.race([blocked.closed, new Promise((resolve) => setTimeout(() => resolve("still running"), 5000))]);
-  assert.deepEqual(blockedExit, { code: 0, signal: null }, "stalled stdout triggers shutdown once the pipe drains");
+  await blocked.closed;
   assert.ok(blocked.messages.filter((message) => typeof message.id === "string" && message.id.endsWith(largeId)).length < 32, "the server did not queue all replies");
   assert.ok(blocked.messages.every((message) => !message.unparsable), "delivered complete frames remain valid JSON");
 
@@ -440,10 +441,11 @@ print(json.dumps({"algorithm": module.ALGORITHM, "inputScheme": module.INPUT_SCH
   const readyDeadline = Date.now() + 10000;
   while ((!fs.existsSync(readyFile) || fs.readFileSync(readyFile, "utf8").trim().split("\n").length < 16) && Date.now() < readyDeadline) await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(fs.readFileSync(readyFile, "utf8").trim().split("\n").length, 16, "all child calls are in flight");
+  const completionsExit = once(completions.child, "exit");
   fs.writeFileSync(path.join(tmp, "release-completions"), "go");
-  await new Promise((resolve) => setTimeout(resolve, 1500));
+  assert.deepEqual(await Promise.race([completionsExit, new Promise((resolve) => setTimeout(() => resolve("still running"), 5000))]), [1, null]);
   completions.child.stdout.resume();
-  assert.deepEqual(await Promise.race([completions.closed, new Promise((resolve) => setTimeout(() => resolve("still running"), 5000))]), { code: 0, signal: null });
+  await completions.closed;
   assert.ok(completions.messages.filter((message) => message.id >= 2000 && message.id < 2016).length < 16, "child completions trigger the same stdout bound");
   assert.ok(completions.messages.every((message) => !message.unparsable));
 
