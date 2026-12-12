@@ -89,7 +89,7 @@ def exclusion_status(vault: Path) -> dict[str, Any]:
 
 
 def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str | None, vault: Path | None,
-           okf_upgrade: bool = True) -> dict[str, Any]:
+           okf_upgrade: bool = True, client: str = "cli") -> dict[str, Any]:
     checks: dict[str, Any] = {
         "config": {"path": str(config_file), "valid": config_error is None, "exists": config_file.exists(), "error": config_error},
         "dependencies": {"python": sys.version.split()[0], "pythonMinimum": "3.14",
@@ -103,7 +103,7 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
         checks.update({"cacheExclusions": {"applicable": False, "effective": None, "detail": "no vault selected"},
                        "lifecycle": {"pending": False, "count": 0, "state": "unavailable: no vault selected"},
                        "retrieval": {"ready": False, "indexExists": False, "reason": "no vault selected"}})
-        return public_doctor(add_okf_upgrade(add_readiness(checks, config_file, config, config_error, vault), vault, okf_upgrade))
+        return public_doctor(add_okf_upgrade(add_readiness(checks, config_file, config, config_error, vault), vault, okf_upgrade), client, config, config_error, vault)
     wiki = vault / "wiki"
     checks["vaultExists"] = vault.is_dir() and not vault.is_symlink()
     checks["wikiExists"] = wiki.is_dir() and not wiki.is_symlink()
@@ -164,11 +164,41 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
     if retry.get("pending") or retry.get("error"):
         retrieval.update({"ready": False, "reason": "published wiki batch has a pending retrieval refresh" if retry.get("pending") else retry["error"]})
     checks["retrieval"] = retrieval
-    return public_doctor(add_okf_upgrade(add_readiness(checks, config_file, config, config_error, vault), vault, okf_upgrade))
+    return public_doctor(add_okf_upgrade(add_readiness(checks, config_file, config, config_error, vault), vault, okf_upgrade), client, config, config_error, vault)
 
 
-def public_doctor(checks: dict[str, Any]) -> dict[str, Any]:
+def public_doctor(checks: dict[str, Any], client: str, config: dict[str, Any] | None,
+                  config_error: str | None, vault: Path | None) -> dict[str, Any]:
     checks["readiness"]["diagnostics"] = {key: checks.pop(key) for key in ("cacheExclusions", "lifecycle", "retrieval")}
+    if client in {"mcp-read", "mcp-all"}:
+        for capability in checks["capabilities"].values():
+            capability.pop("commands", None)
+        for name in ("evidenceReport", "sourceChecks"):
+            capability = checks["capabilities"][name]
+            capability.update(state="unavailable", reason="cli-only", detail=None)
+        if client == "mcp-read":
+            checks["capabilities"]["reviewedWrites"].update(state="unavailable", reason="cli-only", detail=None)
+        elif config_error is None:
+            # MCP batch tools have no vault input: resolve their target exactly as
+            # the write command does, independently of the doctor's read override.
+            try:
+                write_vault = resolve_vault(None, config)
+                valid_target = (write_vault is not None and write_vault.is_dir()
+                                and not write_vault.is_symlink() and (write_vault / "wiki").is_dir()
+                                and not (write_vault / "wiki").is_symlink())
+            except (OSError, ValueError, RuntimeError):
+                write_vault, valid_target = None, False
+            if not valid_target:
+                checks["capabilities"]["reviewedWrites"].update(state="unavailable", reason="write-vault-unavailable", detail=None)
+            elif write_vault != vault:
+                checks["capabilities"]["reviewedWrites"].update(state="unavailable", reason="write-vault-mismatch", detail=None)
+        semantic = checks["capabilities"]["semanticRerank"]
+        if semantic["detail"]:
+            semantic["detail"] = (semantic["detail"].replace("rebuild with `build --semantic-chunks` to report it", "rebuild the semantic cache to report it")
+                                  .replace("; rebuild with build --semantic-chunks", "; rebuild the semantic cache")
+                                  .replace("--hybrid", "hybrid search"))
+        for section in ("readiness", "autoRecall", "okfUpgrade", "connect"):
+            checks[section].pop("nextActions", None)
     checks.pop("vaultExists", None)
     checks.pop("wikiExists", None)
     return checks

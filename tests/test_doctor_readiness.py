@@ -520,6 +520,20 @@ class DoctorReadinessTests(unittest.TestCase):
         self.assertEqual(report["capabilities"]["semanticRerank"]["state"], "supported")
         self.assertEqual(tree_snapshot(self.vault, self.config.parent), before)
 
+    def test_mcp_semantic_details_preserve_coverage_without_cli_commands(self):
+        self.configure()
+        self.build()
+        (self.vault / ".vault-meta/retrieval/chunks.json").write_text("{}", encoding="utf-8")
+        for coverage in (None, {"indexed": 1, "total": 2, "stale": 1, "missing": 0}):
+            with self.subTest(coverage=coverage), mock.patch.object(CLI_MODULE.RETRIEVAL_MODULE, "semantic_cache_coverage", return_value=coverage):
+                report = CLI_MODULE.doctor(self.config, {"vaultPath": str(self.vault)}, None, self.vault, client="mcp-all")
+            semantic = report["capabilities"]["semanticRerank"]
+            self.assertEqual(semantic["coverage"], coverage)
+            self.assertNotIn("build --semantic-chunks", semantic["detail"])
+            self.assertNotIn("--hybrid", semantic["detail"])
+            self.assertNotIn("commands", semantic)
+            self.assertIn("retrieval", report["readiness"]["diagnostics"])
+
     # -- compatibility and presentation --------------------------------------
     def test_legacy_output_and_human_lines_are_preserved(self):
         self.configure()

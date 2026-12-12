@@ -153,7 +153,9 @@ try {
     assert.ok(mcpTools.every((tool) => tool.annotations.readOnlyHint === true));
     const mcpDoctor = await mcpClient.callTool("wiki_doctor", { vault: cliVault });
     assert.equal(mcpDoctor.result.isError, false);
-    assert.deepEqual(mcpDoctor.result.structuredContent, nativeDoctor, "installed MCP doctor equals the installed --pi-tool result");
+    assert.equal(mcpDoctor.result.structuredContent.payload.capabilities.evidenceReport.reason, "cli-only");
+    assert.ok(!Object.hasOwn(mcpDoctor.result.structuredContent.payload.readiness, "nextActions"));
+    assert.deepEqual(mcpDoctor.result.structuredContent.payload.readiness.diagnostics, nativeDoctor.payload.readiness.diagnostics);
   } finally {
     assert.equal((await mcpClient.close()).code, 0, "installed MCP server exits on stdin EOF");
   }
