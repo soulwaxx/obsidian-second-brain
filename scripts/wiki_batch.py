@@ -1056,8 +1056,7 @@ def _prepare_lifecycle(vault: Path, journal: dict, config: Path) -> None:
             _save_journal(vault, journal)
 
 
-def _publish(vault: Path, journal: dict, finalize: bool = True,
-             selected_config: Path | None = None) -> None:
+def _publish_entries(vault: Path, journal: dict, selected_config: Path | None = None) -> None:
     authority = journal["authority"]
     config = _require_approved_config(journal, selected_config)
     _prepare_lifecycle(vault, journal, config)
@@ -1154,7 +1153,12 @@ def _publish(vault: Path, journal: dict, finalize: bool = True,
         finally:
             os.close(parent)
 
-    if authority in PAGE_AUTHORITIES and finalize:
+def _publish(vault: Path, journal: dict, finalize: bool = True,
+             selected_config: Path | None = None, *, entries_published: bool = False) -> None:
+    config = _require_approved_config(journal, selected_config)
+    if not entries_published:
+        _publish_entries(vault, journal, config)
+    if journal["authority"] in PAGE_AUTHORITIES and finalize:
         for entry in journal["entries"]:
             if not entry["recorded"]:
                 _require_approved_config(journal, config)
@@ -1168,6 +1172,17 @@ def _publish(vault: Path, journal: dict, finalize: bool = True,
         _call_lifecycle(vault, vault, journal["batchId"], "finalize", config, journal["config"])
     journal["phase"] = "complete"
     _save_journal(vault, journal)
+
+
+def _index_only_upgrade(journal: dict) -> bool:
+    return (journal["authority"] == "okf-upgrade" and len(journal["entries"]) == 1
+            and journal["entries"][0]["path"] == ROOT_INDEX)
+
+
+def _refuse_pending_lifecycle(vault: Path, state_path: Path) -> None:
+    state = LIFECYCLE.load_state(state_path, vault)
+    if any(entry["captures"] for entry in state["pending"].values()):
+        raise BatchError("another writer session owns pending wiki work; recover or finalize it first")
 
 
 def apply(vault: Path, bundle: dict, config: Path, plan_hash: str, authority: str = "wiki-page",
@@ -1230,9 +1245,7 @@ def apply(vault: Path, bundle: dict, config: Path, plan_hash: str, authority: st
         if authority in PAGE_AUTHORITIES:
             _life, state_path, lock_path = LIFECYCLE.layout(vault, True)
             with LIFECYCLE.locked(lock_path):
-                state = LIFECYCLE.load_state(state_path, vault)
-                if any(entry["captures"] for entry in state["pending"].values()):
-                    raise BatchError("another writer session owns pending wiki work; recover or finalize it first")
+                _refuse_pending_lifecycle(vault, state_path)
                 _save_journal(vault, journal)
                 if on_persisted is not None:
                     on_persisted()  # Lift the bridge deadline as soon as the journal is durable.
@@ -1241,11 +1254,15 @@ def apply(vault: Path, bundle: dict, config: Path, plan_hash: str, authority: st
                     if page is not None:
                         LIFECYCLE.capture_locked(vault, page, f"batch-{batch_id}", "batch", state_path)
                         break
+                # Index paths have no lifecycle capture to exclude a hook writer.
+                # Publish and record ownership before releasing this lock; finalize locks separately.
+                if _index_only_upgrade(journal):
+                    _publish_entries(vault, journal, config)
         else:
             _save_journal(vault, journal)
             if on_persisted is not None:
                 on_persisted()
-        _publish(vault, journal, selected_config=config)
+        _publish(vault, journal, selected_config=config, entries_published=_index_only_upgrade(journal))
         return {"batchId": batch_id, "planHash": plan_hash, "phase": journal["phase"], "noop": False}
 
 
@@ -1279,7 +1296,14 @@ def recover(vault: Path, batch_id: str, config: Path | None = None, *, on_locked
         preimages = _journal_preimages(journal)
         for op in journal["bundle"]["operations"]:
             _validate_draft(vault, op, journal["authority"], preimages.get(op["path"]))
-        _publish(vault, journal, selected_config=approved_config)
+        # A published index already has its ownership record; do not extend the lock over finalize.
+        index_unpublished = _index_only_upgrade(journal) and journal["entries"][0]["state"] != "published"
+        if index_unpublished:
+            _life, state_path, lock_path = LIFECYCLE.layout(vault, True)
+            with LIFECYCLE.locked(lock_path):
+                _refuse_pending_lifecycle(vault, state_path)
+                _publish_entries(vault, journal, approved_config)
+        _publish(vault, journal, selected_config=approved_config, entries_published=index_unpublished)
         return {"batchId": batch_id, "phase": journal["phase"], "applied": True, "noop": False}
 
 

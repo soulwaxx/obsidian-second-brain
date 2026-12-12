@@ -6,6 +6,7 @@ batch engine, lifecycle finalize (navigation, log, BM25) and index ownership che
 """
 from __future__ import annotations
 
+import argparse
 import contextlib
 import io
 import json
@@ -15,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -699,6 +701,84 @@ class RootIndexOwnership(Fixture):
 
     def sync(self, vault):
         return subprocess.run([sys.executable, str(SYNC), str(vault), "--json"], env=self.env, text=True, capture_output=True)
+
+    def test_index_only_apply_and_recovery_exclude_foreign_capture_until_owned(self):
+        for recovery in (False, True):
+            with self.subTest(recovery=recovery):
+                vault = self.make_vault({"concepts/ok.md": CLEAN})
+                before = self.page(vault, "index.md")
+                after = before.replace(b'okf_version: "0.2"', b'okf_version: "0.3"')
+                bundle = {"version": 1, "operations": [{"path": "wiki/index.md", "expectedHash": BATCH.sha(before),
+                                                       "content": after.decode()}]}
+                plan = BATCH.inspect(vault, bundle, self.config, "okf-upgrade")
+                if recovery:
+                    save = BATCH._save_journal
+                    def interrupt(v, journal):
+                        save(v, journal)
+                        raise OSError("interrupted after journal save")
+                    with mock.patch.object(BATCH, "_save_journal", interrupt), self.assertRaises(OSError):
+                        BATCH.apply(vault, bundle, self.config, plan["planHash"], "okf-upgrade")
+                    journal = json.loads(next((vault / ".vault-meta/lifecycle/batches").glob("*.json")).read_text())
+
+                attempted, done = threading.Event(), threading.Event()
+                observed, errors, threads = [], [], []
+                args = argparse.Namespace(vault=str(vault), cwd=str(vault), path=str(vault / "wiki/other.md"),
+                                          owner="foreign", tool="write")
+                def foreign():
+                    attempted.set()
+                    try:
+                        BATCH.LIFECYCLE.capture(args)
+                        observed.append((self.page(vault, "index.md"),
+                                         [item["path"] for item in OWNERSHIP.verified_entries(vault)]))
+                    except Exception as exc:
+                        errors.append(exc)
+                    finally:
+                        done.set()
+                save = BATCH._save_journal
+                def race(v, journal):
+                    save(v, journal)
+                    if not threads:
+                        thread = threading.Thread(target=foreign)
+                        threads.append(thread)
+                        thread.start()
+                        self.assertTrue(attempted.wait(2))
+                        self.assertFalse(done.wait(0.1))
+                # Avoid racing the separate normal finalize against the foreign capture.
+                lifecycle = BATCH._call_lifecycle
+                def no_finalize(v, path, batch_id, action, *args):
+                    if action != "finalize":
+                        return lifecycle(v, path, batch_id, action, *args)
+                with mock.patch.object(BATCH, "_save_journal", race), \
+                     mock.patch.object(BATCH, "_call_lifecycle", no_finalize):
+                    if recovery:
+                        BATCH.recover(vault, journal["batchId"], self.config)
+                    else:
+                        BATCH.apply(vault, bundle, self.config, plan["planHash"], "okf-upgrade")
+                threads[0].join(3)
+                self.assertTrue(done.is_set())
+                self.assertFalse(errors)
+                self.assertEqual(observed[0][0], after)
+                self.assertIn("wiki/index.md", observed[0][1])
+
+    def test_index_only_recovery_refuses_foreign_pending_before_publication(self):
+        vault = self.make_vault({"concepts/ok.md": CLEAN})
+        before = self.page(vault, "index.md")
+        after = before.replace(b'okf_version: "0.2"', b'okf_version: "0.3"')
+        bundle = {"version": 1, "operations": [{"path": "wiki/index.md", "expectedHash": BATCH.sha(before),
+                                               "content": after.decode()}]}
+        plan = BATCH.inspect(vault, bundle, self.config, "okf-upgrade")
+        save = BATCH._save_journal
+        def interrupt(v, journal):
+            save(v, journal)
+            raise OSError("interrupted")
+        with mock.patch.object(BATCH, "_save_journal", interrupt), self.assertRaises(OSError):
+            BATCH.apply(vault, bundle, self.config, plan["planHash"], "okf-upgrade")
+        journal = json.loads(next((vault / ".vault-meta/lifecycle/batches").glob("*.json")).read_text())
+        BATCH.LIFECYCLE.capture(argparse.Namespace(vault=str(vault), cwd=str(vault), path=str(vault / "wiki/other.md"),
+                                                   owner="foreign", tool="write"))
+        with self.assertRaisesRegex(BATCH.BatchError, "another writer"):
+            BATCH.recover(vault, journal["batchId"], self.config)
+        self.assertEqual(self.page(vault, "index.md"), before)
 
     def test_a_root_page_committed_without_a_sync_does_not_block_the_version_apply(self):
         vault = self.make_vault(self.LEGACY)
