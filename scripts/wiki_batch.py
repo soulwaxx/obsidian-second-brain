@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import ctypes
+import errno
 import difflib
 import fcntl
 import hashlib
@@ -28,6 +30,7 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 MIDDLEWARE = PACKAGE_ROOT / "skills/wiki/scripts/okf_mw"
 SECRETS = load_source("wiki_batch_secret_scan", str(MIDDLEWARE / "secret_scan.py"))
 OWNERSHIP = load_source("wiki_batch_ownership", str(MIDDLEWARE / "ownership.py"))
+PATHS = load_source("wiki_batch_paths", str(MIDDLEWARE / "okf_paths.py"))
 BM25_SCRIPT = PACKAGE_ROOT / "scripts/bm25-index.py"
 # `okf-upgrade` is CLI-only (never an MCP or Pi tool): wiki-page rules plus the root `wiki/index.md`, whose
 # `okf_version` only that command changes (`scripts/okf_upgrade.py`).
@@ -121,18 +124,18 @@ def _validate_paths(operations: list[dict], authority: str) -> None:
         if rel.is_absolute() or "\\" in raw or not raw or rel.as_posix() != raw:
             raise BatchError("destination must be a canonical vault-relative POSIX path")
         _authority_path(authority, rel)
-        key = "/".join(part.casefold() for part in rel.parts)
+        key = "/".join(PATHS.path_identity(part) for part in rel.parts)
         if key in folded:
             raise BatchError(f"duplicate or case-colliding destinations: {folded[key]} and {raw}")
         folded[key] = raw
         for depth in range(1, len(rel.parts)):
             prefix = rel.parts[:depth]
-            folded_prefix = "/".join(part.casefold() for part in prefix)
+            folded_prefix = "/".join(PATHS.path_identity(part) for part in prefix)
             spelling = "/".join(prefix)
             prior = directory_spellings.setdefault(folded_prefix, spelling)
             if prior != spelling:
                 raise BatchError(f"case-insensitive directory collision: {prior} and {spelling}")
-        parts_by_path.append((raw, tuple(part.casefold() for part in rel.parts)))
+        parts_by_path.append((raw, tuple(PATHS.path_identity(part) for part in rel.parts)))
     for i, (left, left_parts) in enumerate(parts_by_path):
         for right, right_parts in parts_by_path[i + 1:]:
             shorter = min(len(left_parts), len(right_parts))
@@ -149,17 +152,21 @@ def _target(vault: Path, raw: str, authority: str, create_dirs: bool = False, al
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(vault, flags)
     try:
-        for part in rel.parts[:-1]:
+        for depth, part in enumerate(rel.parts[:-1]):
             names = os.listdir(fd)
-            if part not in names and any(name.casefold() == part.casefold() for name in names):
+            if any(name != part and PATHS.path_identity(name) == PATHS.path_identity(part) for name in names):
                 raise BatchError(f"case-insensitive destination collision at {part}")
+            if part not in names and not PATHS.is_valid_new_name(part):
+                raise BatchError(f"invalid new destination name: {part!r}")
             try:
                 child = os.open(part, flags, dir_fd=fd)
             except FileNotFoundError:
                 if create_dirs:
-                    os.mkdir(part, 0o700, dir_fd=fd)
+                    os.mkdir(part, 0o777, dir_fd=fd)
                     child = os.open(part, flags, dir_fd=fd)
                 elif allow_missing:
+                    if any(not PATHS.is_valid_new_name(item) for item in rel.parts[depth + 1:]):
+                        raise BatchError("invalid new destination name")
                     os.close(fd)
                     return vault / Path(*rel.parts), None, rel.parts[-1]
                 else:
@@ -170,8 +177,10 @@ def _target(vault: Path, raw: str, authority: str, create_dirs: bool = False, al
             fd = child
         name = rel.parts[-1]
         names = os.listdir(fd)
-        if name not in names and any(item.casefold() == name.casefold() for item in names):
+        if any(item != name and PATHS.path_identity(item) == PATHS.path_identity(name) for item in names):
             raise BatchError(f"case-insensitive destination collision at {name}")
+        if name not in names and not PATHS.is_valid_new_name(name):
+            raise BatchError(f"invalid new destination name: {name!r}")
         try:
             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if not stat.S_ISREG(info.st_mode):
@@ -324,6 +333,10 @@ def _ledger_files(vault: Path, *, reject_hardlinks: bool = False) -> dict[str, b
             if key in folded:
                 raise BatchError(f"case-insensitive ledger filename collision: {folded[key]} and {name}")
             folded[key] = name
+            if re.fullmatch(r"\.batch-stage-[0-9a-f-]{36}-[0-9a-f]{32}", name):
+                stage = _open_stage(directory_fd, name)
+                os.close(stage)
+                continue
             if re.fullmatch(r"\.batch-[0-9a-f-]{36}-[0-9a-f]{32}\.tmp", name):
                 try:
                     temp_fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), dir_fd=directory_fd)
@@ -556,7 +569,14 @@ def _load_journal(vault: Path, batch_id: str) -> dict:
         raise BatchError("batch journal has an incompatible vault boundary")
     try:
         bundle = validate_bundle(data["bundle"])
-        _validate_paths(bundle["operations"], data["authority"])
+        # Version-1 journals predate Unicode identity checks; validate their boundary
+        # without applying newer collision policy to retained recovery evidence.
+        for op in bundle["operations"]:
+            raw = op["path"]
+            rel = PurePosixPath(raw)
+            if rel.is_absolute() or "\\" in raw or not raw or rel.as_posix() != raw:
+                raise BatchError("destination must be a canonical vault-relative POSIX path")
+            _authority_path(data["authority"], rel)
         entries = data["entries"]
         if len(entries) != len(bundle["operations"]):
             raise BatchError("journal operation count does not match bundle")
@@ -890,6 +910,83 @@ def batch_for_plan(vault: Path, plan_hash: str, *, field: str = "planHash", auth
     return chosen[0]["batchId"]
 
 
+def _open_stage(parent: int, name: str) -> int:
+    fd = os.open(name, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0), dir_fd=parent)
+    info = os.fstat(fd)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
+        os.close(fd)
+        raise BatchError("batch staging directory is unsafe")
+    return fd
+
+
+def _require_private_stage_acl(stage: int) -> None:
+    if sys.platform != "darwin":
+        return
+    # Darwin sys/acl.h: ACL_TYPE_EXTENDED=0x100, ACL_FIRST_ENTRY=0.
+    # acl_get_fd_np uses filesec_get_property; a missing ACL yields ENOENT.
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        get_acl = libc.acl_get_fd_np
+        get_acl.argtypes = [ctypes.c_int, ctypes.c_int]
+        get_acl.restype = ctypes.c_void_p
+        get_entry = libc.acl_get_entry
+        get_entry.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+        get_entry.restype = ctypes.c_int
+        free_acl = libc.acl_free
+        free_acl.argtypes = [ctypes.c_void_p]
+        free_acl.restype = ctypes.c_int
+        ctypes.set_errno(0)
+        acl = get_acl(stage, 0x100)
+        if not acl:
+            error = ctypes.get_errno()
+            if error == errno.ENOENT:
+                return
+            raise BatchError(f"cannot inspect batch staging ACL (errno {error})")
+        try:
+            entry = ctypes.c_void_p()
+            if get_entry(acl, 0, ctypes.byref(entry)) == 0:
+                raise BatchError("batch staging directory has an extended ACL")
+            # Darwin reports EINVAL for an empty ACL as well as invalid input;
+            # refuse rather than guessing which occurred.
+            raise BatchError(f"cannot inspect batch staging ACL entry (errno {ctypes.get_errno()})")
+        finally:
+            free_acl(acl)
+    except (OSError, AttributeError) as exc:
+        raise BatchError(f"cannot inspect batch staging ACL: {exc}") from exc
+
+
+def _remove_stage(parent: int, name: str, stage: int) -> None:
+    # Never remove an unexpected entry or a directory substituted at the public name.
+    if set(os.listdir(stage)) - {"content"}:
+        raise BatchError("batch staging directory contains unexpected entries")
+    try:
+        os.unlink("content", dir_fd=stage)
+    except FileNotFoundError:
+        pass
+    os.fsync(stage)
+    info = os.fstat(stage)
+    public = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    if (info.st_dev, info.st_ino) != (public.st_dev, public.st_ino):
+        raise BatchError("batch staging directory was replaced")
+    os.rmdir(name, dir_fd=parent)
+    os.fsync(parent)
+
+
+@contextlib.contextmanager
+def _private_stage(parent: int, batch_id: str):
+    name = f".batch-stage-{batch_id}-{uuid.uuid4().hex}"
+    os.mkdir(name, 0o700, dir_fd=parent)
+    stage = _open_stage(parent, name)
+    try:
+        _require_private_stage_acl(stage)
+        yield stage
+    finally:
+        try:
+            _remove_stage(parent, name, stage)
+        finally:
+            os.close(stage)
+
+
 def _remove_batch_temps(vault: Path, journal: dict) -> None:
     """Delete this batch's interrupted `.batch-<id>-<hex>.tmp` publication copies from its target directories.
 
@@ -897,6 +994,7 @@ def _remove_batch_temps(vault: Path, journal: dict) -> None:
     unlinked itself, never followed. The caller holds the writer lock, so no live publication owns these names.
     """
     pattern = re.compile(rf"\.batch-{re.escape(journal['batchId'])}-[0-9a-f]{{32}}\.tmp")
+    stage_pattern = re.compile(rf"\.batch-stage-{re.escape(journal['batchId'])}-[0-9a-f]{{32}}")
     for entry in journal["entries"]:
         _, parent, _ = _target(vault, entry["path"], journal["authority"], allow_missing=True)
         if parent is None:
@@ -905,6 +1003,12 @@ def _remove_batch_temps(vault: Path, journal: dict) -> None:
             for name in os.listdir(parent):
                 if pattern.fullmatch(name) and not stat.S_ISDIR(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode):
                     os.unlink(name, dir_fd=parent)
+                elif stage_pattern.fullmatch(name):
+                    stage = _open_stage(parent, name)
+                    try:
+                        _remove_stage(parent, name, stage)
+                    finally:
+                        os.close(stage)
         finally:
             os.close(parent)
 
@@ -1042,8 +1146,7 @@ def _prepare_lifecycle(vault: Path, journal: dict, config: Path) -> None:
             _save_journal(vault, journal)
 
 
-def _publish(vault: Path, journal: dict, finalize: bool = True,
-             selected_config: Path | None = None) -> None:
+def _publish_entries(vault: Path, journal: dict, selected_config: Path | None = None) -> None:
     authority = journal["authority"]
     config = _require_approved_config(journal, selected_config)
     _prepare_lifecycle(vault, journal, config)
@@ -1071,6 +1174,8 @@ def _publish(vault: Path, journal: dict, finalize: bool = True,
             # The root index is a generated-index path: its write is journaled like sync.py's, so a later sync owns it.
             owned_index = authority == "okf-upgrade" and entry["path"] == ROOT_INDEX
             if current_hash == entry["afterHash"]:
+                # A prior replace may have stopped before its directory sync.
+                os.fsync(parent)
                 if owned_index and entry["state"] == "publishing":
                     # Stopped after the replace but before the ownership record. "publishing" is only saved after the
                     # preimage was validated, so the bytes are this batch's; the baseline flag is not kept, and an
@@ -1084,60 +1189,74 @@ def _publish(vault: Path, journal: dict, finalize: bool = True,
             if owned_index:
                 # Same rule as sync.py: dirty preimage bytes must be owned (journaled) or equal to the committed ones.
                 index_before, index_clean = OWNERSHIP.validate_before_sync(vault, entry["path"], current)
-            temp_name = f".batch-{journal['batchId']}-{uuid.uuid4().hex}.tmp"
-            fd = os.open(temp_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=parent)
-            identity = os.fstat(fd)
-            try:
-                with os.fdopen(fd, "wb") as stream:
-                    fd = -1
-                    stream.write(journal["bundle"]["operations"][entry["index"]]["content"].encode("utf-8"))
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                latest = _read_at(parent, name)
-                if (sha(latest) if latest is not None else None) != entry["beforeHash"]:
-                    raise BatchError(f"target changed immediately before publication: {entry['path']}")
-                tmp_stat = os.stat(temp_name, dir_fd=parent, follow_symlinks=False)
-                if (tmp_stat.st_dev, tmp_stat.st_ino) != (identity.st_dev, identity.st_ino):
-                    raise BatchError("prepared operation file was replaced")
-                if not LIFECYCLE.same_public_parent(path.parent, parent):
-                    raise BatchError("destination directory mapping changed before publication")
-                entry["state"] = "publishing"
-                _save_journal(vault, journal)
-                if authority == "wiki-ledger":
-                    _validate_ledger_operations(vault, [journal["bundle"]["operations"][entry["index"]]],
-                                                publication=True,
-                                                original_preimages={entry["path"]: base64.b64decode(entry["beforeContent"]) if entry["beforeContent"] is not None else None},
-                                                current_batch_id=journal["batchId"])
-                latest = _read_at(parent, name)
-                if (sha(latest) if latest is not None else None) != entry["beforeHash"]:
-                    raise BatchError(f"target changed immediately before publication: {entry['path']}")
-                if entry["beforeHash"] is None:
-                    try:
-                        os.link(temp_name, name, src_dir_fd=parent, dst_dir_fd=parent,
-                                follow_symlinks=False)
-                    except FileExistsError as exc:
-                        raise BatchError(f"create-only target appeared immediately before publication; preserving concurrent bytes: {entry['path']}") from exc
-                    os.unlink(temp_name, dir_fd=parent)
-                else:
-                    os.replace(temp_name, name, src_dir_fd=parent, dst_dir_fd=parent)
-                os.fsync(parent)
-                if owned_index:
-                    OWNERSHIP.record_sync(vault, entry["path"], index_before,
-                                          journal["bundle"]["operations"][entry["index"]]["content"].encode("utf-8"),
-                                          baseline_clean=index_clean)
-            finally:
-                if fd >= 0:
-                    os.close(fd)
+            with _private_stage(parent, journal["batchId"]) as stage:
+                temp_name = "content"
+                fd = os.open(temp_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600 if current is not None else 0o666, dir_fd=stage)
+                identity = os.fstat(fd)
                 try:
-                    os.unlink(temp_name, dir_fd=parent)
-                except FileNotFoundError:
-                    pass
+                    mode = stat.S_IMODE(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode) if current is not None else None
+                    with os.fdopen(fd, "wb") as stream:
+                        fd = -1
+                        stream.write(journal["bundle"]["operations"][entry["index"]]["content"].encode("utf-8"))
+                        stream.flush()
+                        if mode is not None:
+                            os.fchmod(stream.fileno(), mode)
+                        os.fsync(stream.fileno())
+                    os.fsync(stage)
+                    latest = _read_at(parent, name)
+                    if (sha(latest) if latest is not None else None) != entry["beforeHash"]:
+                        raise BatchError(f"target changed immediately before publication: {entry['path']}")
+                    tmp_stat = os.stat(temp_name, dir_fd=stage, follow_symlinks=False)
+                    if (tmp_stat.st_dev, tmp_stat.st_ino) != (identity.st_dev, identity.st_ino):
+                        raise BatchError("prepared operation file was replaced")
+                    if not LIFECYCLE.same_public_parent(path.parent, parent):
+                        raise BatchError("destination directory mapping changed before publication")
+                    entry["state"] = "publishing"
+                    _save_journal(vault, journal)
+                    if authority == "wiki-ledger":
+                        _validate_ledger_operations(vault, [journal["bundle"]["operations"][entry["index"]]],
+                                                    publication=True,
+                                                    original_preimages={entry["path"]: base64.b64decode(entry["beforeContent"]) if entry["beforeContent"] is not None else None},
+                                                    current_batch_id=journal["batchId"])
+                    latest = _read_at(parent, name)
+                    if (sha(latest) if latest is not None else None) != entry["beforeHash"]:
+                        raise BatchError(f"target changed immediately before publication: {entry['path']}")
+                    if _index_only_upgrade(journal):
+                        _require_approved_config(journal, config)
+                    if entry["beforeHash"] is None:
+                        try:
+                            os.link(temp_name, name, src_dir_fd=stage, dst_dir_fd=parent,
+                                    follow_symlinks=False)
+                        except FileExistsError as exc:
+                            raise BatchError(f"create-only target appeared immediately before publication; preserving concurrent bytes: {entry['path']}") from exc
+                        os.unlink(temp_name, dir_fd=stage)
+                    else:
+                        os.replace(temp_name, name, src_dir_fd=stage, dst_dir_fd=parent)
+                    os.fsync(stage)
+                    os.fsync(parent)
+                    if owned_index:
+                        OWNERSHIP.record_sync(vault, entry["path"], index_before,
+                                              journal["bundle"]["operations"][entry["index"]]["content"].encode("utf-8"),
+                                              baseline_clean=index_clean)
+                finally:
+                    if fd >= 0:
+                        os.close(fd)
+                    try:
+                        os.unlink(temp_name, dir_fd=stage)
+                    except FileNotFoundError:
+                        pass
             entry["state"] = "published"
             _save_journal(vault, journal)
         finally:
             os.close(parent)
 
-    if authority in PAGE_AUTHORITIES and finalize:
+def _publish(vault: Path, journal: dict, finalize: bool = True,
+             selected_config: Path | None = None) -> None:
+    config = _require_approved_config(journal, selected_config)
+    _publish_entries(vault, journal, config)
+    # The reserved root index is not a lifecycle page: there is no capture, log entry,
+    # navigation sync, or retrieval obligation to finalize for this batch.
+    if journal["authority"] in PAGE_AUTHORITIES and finalize and not _index_only_upgrade(journal):
         for entry in journal["entries"]:
             if not entry["recorded"]:
                 _require_approved_config(journal, config)
@@ -1149,8 +1268,21 @@ def _publish(vault: Path, journal: dict, finalize: bool = True,
             _save_journal(vault, journal)
         _require_approved_config(journal, config)
         _call_lifecycle(vault, vault, journal["batchId"], "finalize", config, journal["config"])
+    if _index_only_upgrade(journal):
+        _require_approved_config(journal, config)
     journal["phase"] = "complete"
     _save_journal(vault, journal)
+
+
+def _index_only_upgrade(journal: dict) -> bool:
+    return (journal["authority"] == "okf-upgrade" and len(journal["entries"]) == 1
+            and journal["entries"][0]["path"] == ROOT_INDEX)
+
+
+def _refuse_pending_lifecycle(vault: Path, state_path: Path) -> None:
+    state = LIFECYCLE.load_state(state_path, vault)
+    if any(entry["captures"] for entry in state["pending"].values()):
+        raise BatchError("another writer session owns pending wiki work; recover or finalize it first")
 
 
 def apply(vault: Path, bundle: dict, config: Path, plan_hash: str, authority: str = "wiki-page",
@@ -1176,6 +1308,10 @@ def apply(vault: Path, bundle: dict, config: Path, plan_hash: str, authority: st
                                                 original_preimages=_journal_preimages(saved),
                                                 check_current_asset_locator=False)
                 return {"batchId": saved["batchId"], "planHash": plan_hash, "phase": "complete", "noop": True}
+        for prior in directory.glob("*.json"):
+            saved = _load_journal(vault, prior.stem)
+            if saved["planHash"] == plan_hash and saved["phase"] not in {"complete", "rolled-back"}:
+                raise BatchError("batch is unfinished; recover or roll it back first")
         if authority == "wiki-ledger":
             target_ids = {PurePosixPath(op["path"]).stem for op in bundle["operations"]}
             for prior in directory.glob("*.json"):
@@ -1206,10 +1342,28 @@ def apply(vault: Path, bundle: dict, config: Path, plan_hash: str, authority: st
             journal["cliBinding"] = cli_binding
             journal["cliPlanHash"] = cli_plan_hash
         _require_approved_config(journal, config)
-        _save_journal(vault, journal)
-        if on_persisted is not None:
-            on_persisted()  # the journal exists: the MCP bridge lifts its deadline, and recover() can resume from here
-        _publish(vault, journal, selected_config=config)
+        if authority in PAGE_AUTHORITIES:
+            _life, state_path, lock_path = LIFECYCLE.layout(vault, True)
+            with LIFECYCLE.locked(lock_path):
+                _refuse_pending_lifecycle(vault, state_path)
+                _save_journal(vault, journal)
+                if on_persisted is not None:
+                    on_persisted()  # Lift the bridge deadline as soon as the journal is durable.
+                for entry in journal["entries"]:
+                    page = LIFECYCLE.resolve_page(vault, vault, str(vault / entry["path"]))
+                    if page is not None:
+                        LIFECYCLE.capture_locked(vault, page, f"batch-{batch_id}", "batch", state_path)
+                        break
+                # Index paths have no lifecycle capture to exclude a hook writer. Publish,
+                # record ownership, and complete the journal before releasing this lock.
+                if _index_only_upgrade(journal):
+                    _publish(vault, journal, selected_config=config)
+        else:
+            _save_journal(vault, journal)
+            if on_persisted is not None:
+                on_persisted()
+        if not _index_only_upgrade(journal):
+            _publish(vault, journal, selected_config=config)
         return {"batchId": batch_id, "planHash": plan_hash, "phase": journal["phase"], "noop": False}
 
 
@@ -1224,6 +1378,7 @@ def recover(vault: Path, batch_id: str, config: Path | None = None, *, on_locked
         journal = _load_journal(vault, batch_id)
         require_valid_config(config or Path(journal["config"]["path"]))
         approved_config = _require_approved_config(journal, config)
+        _validate_paths(journal["bundle"]["operations"], journal["authority"])
         _remove_batch_temps(vault, journal)
         if journal["phase"] == "complete":
             _verify_postimages(vault, journal)
@@ -1242,7 +1397,15 @@ def recover(vault: Path, batch_id: str, config: Path | None = None, *, on_locked
         preimages = _journal_preimages(journal)
         for op in journal["bundle"]["operations"]:
             _validate_draft(vault, op, journal["authority"], preimages.get(op["path"]))
-        _publish(vault, journal, selected_config=approved_config)
+        if _index_only_upgrade(journal):
+            _life, state_path, lock_path = LIFECYCLE.layout(vault, True)
+            with LIFECYCLE.locked(lock_path):
+                if journal["entries"][0]["state"] != "published":
+                    _refuse_pending_lifecycle(vault, state_path)
+                # Also recheck the published postimage and config under the lock for older journals.
+                _publish(vault, journal, selected_config=approved_config)
+        else:
+            _publish(vault, journal, selected_config=approved_config)
         return {"batchId": batch_id, "phase": journal["phase"], "applied": True, "noop": False}
 
 
@@ -1255,8 +1418,10 @@ def rollback(vault: Path, batch_id: str, config: Path | None = None) -> dict:
     with _locked(vault):
         journal = _load_journal(vault, batch_id)
         require_valid_config(config or Path(journal["config"]["path"]))
+        _validate_paths(journal["bundle"]["operations"], journal["authority"])
         if journal["phase"] in {"finalizing", "complete"}:
             raise BatchError("batch lifecycle finalization may have published; rollback is not allowed")
+        _remove_batch_temps(vault, journal)
         conflicts = []
         for entry in reversed(journal["entries"]):
             if entry["state"] in {"pending", "rolled-back"}:
@@ -1269,6 +1434,7 @@ def rollback(vault: Path, batch_id: str, config: Path | None = None) -> dict:
                 current = _read_at(parent, name)
                 current_hash = sha(current) if current is not None else None
                 if current_hash == entry["beforeHash"]:
+                    os.fsync(parent)  # A previous rollback may have stopped after replace/unlink.
                     entry["state"] = "rolled-back"
                 elif current_hash != entry["afterHash"]:
                     conflicts.append(entry["path"])
@@ -1284,28 +1450,33 @@ def rollback(vault: Path, batch_id: str, config: Path | None = None) -> dict:
                     previous = base64.b64decode(entry["beforeContent"])
                     if sha(previous) != entry["beforeHash"]:
                         raise BatchError("journal preimage is corrupt")
-                    temp = f".batch-rollback-{batch_id}-{entry['index']}-{uuid.uuid4().hex}.tmp"
-                    fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=parent)
-                    try:
-                        with os.fdopen(fd, "wb") as stream:
-                            fd = -1
-                            stream.write(previous)
-                            stream.flush()
-                            os.fsync(stream.fileno())
-                        latest = _read_at(parent, name)
-                        if (sha(latest) if latest is not None else None) != entry["afterHash"] or not LIFECYCLE.same_public_parent(path.parent, parent):
-                            conflicts.append(entry["path"])
-                            continue
-                        os.replace(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
-                        os.fsync(parent)
-                        entry["state"] = "rolled-back"
-                    finally:
-                        if fd >= 0:
-                            os.close(fd)
+                    with _private_stage(parent, batch_id) as stage:
+                        temp = "content"
+                        fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=stage)
                         try:
-                            os.unlink(temp, dir_fd=parent)
-                        except FileNotFoundError:
-                            pass
+                            mode = stat.S_IMODE(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode)
+                            with os.fdopen(fd, "wb") as stream:
+                                fd = -1
+                                stream.write(previous)
+                                stream.flush()
+                                os.fchmod(stream.fileno(), mode)
+                                os.fsync(stream.fileno())
+                            os.fsync(stage)
+                            latest = _read_at(parent, name)
+                            if (sha(latest) if latest is not None else None) != entry["afterHash"] or not LIFECYCLE.same_public_parent(path.parent, parent):
+                                conflicts.append(entry["path"])
+                                continue
+                            os.replace(temp, name, src_dir_fd=stage, dst_dir_fd=parent)
+                            os.fsync(stage)
+                            os.fsync(parent)
+                            entry["state"] = "rolled-back"
+                        finally:
+                            if fd >= 0:
+                                os.close(fd)
+                            try:
+                                os.unlink(temp, dir_fd=stage)
+                            except FileNotFoundError:
+                                pass
             finally:
                 os.close(parent)
             _save_journal(vault, journal)
@@ -1314,6 +1485,16 @@ def rollback(vault: Path, batch_id: str, config: Path | None = None) -> dict:
             _save_journal(vault, journal)
             return {"batchId": batch_id, "phase": journal["phase"], "rolledBack": False, "conflicts": conflicts}
         if journal["authority"] in PAGE_AUTHORITIES:
+            # A crash can occur after the first capture but before its journal
+            # acknowledgement. Recover that ownership before clearing it.
+            _, state_path, lock_path = LIFECYCLE.layout(vault, True)
+            with LIFECYCLE.locked(lock_path):
+                state = LIFECYCLE.load_state(state_path, vault)
+                for entry in journal["entries"]:
+                    page = LIFECYCLE.resolve_page(vault, vault, str(vault / entry["path"]))
+                    captures = state["pending"].get(str(page), {}).get("captures", {}) if page else {}
+                    if "batch" in captures.get(f"batch-{batch_id}", {}):
+                        entry["captured"] = True
             for entry in journal["entries"]:
                 if entry["captured"] and not entry["recorded"]:
                     _record_lifecycle(vault, journal, entry)

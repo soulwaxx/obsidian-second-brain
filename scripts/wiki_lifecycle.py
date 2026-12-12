@@ -187,26 +187,31 @@ def capture(args: argparse.Namespace) -> None:
         raise LifecycleError("owned capture requires a tool identity")
     life, state_path, lock_path = layout(vault, True)
     with locked(lock_path):
-        state = load_state(state_path, vault)
-        for other_key, other_entry in state["pending"].items():
-            other_captures = other_entry["captures"]
-            if any(candidate != owner for candidate in other_captures):
-                raise LifecycleError(
-                    "another writer session owns pending wiki work; refusing a concurrent capture "
-                    f"without changing it: {other_key}"
-                )
-        key = str(page)
-        entry = state["pending"].get(key)
-        if entry is None:
-            before = digest(page)
-            entry = {"existed": before is not None, "before": before, "changed": False, "captures": {}}
-        captures = entry.setdefault("captures", {})
-        owner_tools = captures.setdefault(owner, {})
-        # Preserve the first pre-write snapshot through edits and repair retries.
-        owner_tools.setdefault(tool, "active")
-        entry["path"] = str(page)
-        state["pending"][key] = entry
-        atomic_json(state_path, state)
+        capture_locked(vault, page, owner, tool, state_path)
+
+
+def capture_locked(vault: Path, page: Path, owner: str, tool: str, state_path: Path) -> None:
+    """Capture with the lifecycle lock held by the caller."""
+    state = load_state(state_path, vault)
+    for other_key, other_entry in state["pending"].items():
+        other_captures = other_entry["captures"]
+        if any(candidate != owner for candidate in other_captures):
+            raise LifecycleError(
+                "another writer session owns pending wiki work; refusing a concurrent capture "
+                f"without changing it: {other_key}"
+            )
+    key = str(page)
+    entry = state["pending"].get(key)
+    if entry is None:
+        before = digest(page)
+        entry = {"existed": before is not None, "before": before, "changed": False, "captures": {}}
+    captures = entry.setdefault("captures", {})
+    owner_tools = captures.setdefault(owner, {})
+    # Preserve the first pre-write snapshot through edits and repair retries.
+    owner_tools.setdefault(tool, "active")
+    entry["path"] = str(page)
+    state["pending"][key] = entry
+    atomic_json(state_path, state)
 
 
 _VALIDATORS: dict[Path, object] = {}
