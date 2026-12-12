@@ -439,12 +439,18 @@ try {
   const wikiNames = ["wiki_search", "wiki_outline", "wiki_read", "wiki_doctor"];
   const modelTools = (context) => getCurrentTools(context.messages);
   const modelWikiTools = (context) => modelTools(context).filter((tool) => wikiNames.includes(tool.name)).map((tool) => tool.name);
+  // Pi 1.8 lists codemode declarations in its tool description; 1.9 moves
+  // them to a system-prompt section. Inspect only that model-visible catalog,
+  // not the locator hint, which names the tools in both exposure modes.
+  const codemodeCatalog = (context) => context.messages.find((entry) => entry.role === "system")?.sections?.codemode
+    ?? modelTools(context).find((tool) => tool.name === "codemode").description;
   const lastToolText = (context) => context.messages.findLast((entry) => entry.role === "toolResult").content.map((part) => part.text).join("\n");
   const query = { query: "synthetic native wiki" };
 
   async function checkExposure(mode, defaultTools, steps, { excludeTools, limitToWikiTools = false, prompt = "Check the wiki." } = {}) {
     fs.writeFileSync(config, JSON.stringify({ vaultPath: nativeVault, pi: { toolExposure: mode } }));
-    const settingsManager = SettingsManager.inMemory({ defaultTools, retry: { enabled: false } });
+    // The catalog budget defaults to zero in Pi 1.9; make listing observable.
+    const settingsManager = SettingsManager.inMemory({ defaultTools, codemode: { inlineBudget: 20000 }, retry: { enabled: false } });
     const resourceLoader = new DefaultResourceLoader({
       cwd: nativeVault, agentDir: path.join(home, ".pi", "agent"), settingsManager,
       additionalExtensionPaths: [path.resolve("extensions/obsidian.ts")],
@@ -483,7 +489,8 @@ try {
   }]);
   await checkExposure("codemode", ["+codemode"], [(context) => {
     assert.deepEqual(modelWikiTools(context), []);
-    assert.match(modelTools(context).find((tool) => tool.name === "codemode").description, /obsidian-wiki[\s\S]*wiki_search/);
+    assert.match(codemodeCatalog(context), /obsidian-wiki/);
+    for (const name of wikiNames) assert.ok(codemodeCatalog(context).includes(name), `${name} is listed in the codemode catalog`);
     assert.match(JSON.stringify(context.messages), /including Pi discovery/);
     return { name: "codemode", arguments: { code: `const s = await tools.wiki_search(${JSON.stringify(query)}); const r = await tools.wiki_read(s.payload.results[0].readRef); text(r.payload.text);` } };
   }, (context) => {
@@ -492,7 +499,7 @@ try {
   }], { prompt: "/skill:wiki-query What does the native wiki say?" });
   await checkExposure("deferred", ["+codemode", "+tool_search"], [(context) => {
     assert.deepEqual(modelWikiTools(context), []);
-    assert.doesNotMatch(modelTools(context).find((tool) => tool.name === "codemode").description, /wiki_search/);
+    for (const name of wikiNames) assert.ok(!codemodeCatalog(context).includes(name), `${name} is not listed in the deferred catalog`);
     return { name: "codemode", arguments: { code: `const found = await searchTools("wiki search", { namespace: "obsidian-wiki", limit: 1 }); text(found[0].name); text((await tools.wiki_doctor({})).payload.pi.runtimeToolExposure);` } };
   }, (context) => {
     assert.match(lastToolText(context), /wiki_search[\s\S]*deferred/);

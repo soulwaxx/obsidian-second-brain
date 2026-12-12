@@ -21,8 +21,12 @@ the following values. Reload the extension or restart Pi after changing it.
 | Value | How to reach the tools in Pi 1.5+ |
 | --- | --- |
 | `direct` (default) | The four tools are declared as before, subject to Pi's tool selection. |
-| `codemode` | No separate initial declarations. Pi's `codemode` lists the tools under `obsidian-wiki`; scripts call e.g. `tools.wiki_search({ query: "project notes" })`. |
-| `deferred` | Neither initially declared nor listed in the `codemode` description. Search for `wiki search` with `tool_search` to make it a direct call, or find it in a codemode script with `searchTools()` or `describeTool()` and call it there. |
+| `codemode` | No separate initial declarations. Pi's `codemode` catalog lists the tools under `obsidian-wiki` when its inline budget permits; scripts call e.g. `tools.wiki_search({ query: "project notes" })`. |
+| `deferred` | Neither initially declared nor listed in the `codemode` catalog. Search for `wiki search` with `tool_search` to make it a direct call, or find it in a codemode script with `searchTools()` or `describeTool()` and call it there. |
+
+Pi 1.8 puts the catalog in the tool description; Pi 1.9 puts it in a system
+prompt section, with a default inline budget of zero. Namespace discovery and
+explicit tool lookup remain available when individual declarations do not fit.
 
 With `codemode` or `deferred` exposure, the startup locator message gets one
 extra line naming `wiki_search`, `wiki_outline`, `wiki_read`, and `wiki_doctor`
