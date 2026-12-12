@@ -147,23 +147,105 @@ class WikiBatchTests(unittest.TestCase):
         _, state, _ = MODULE.LIFECYCLE.layout(self.vault.resolve(), False)
         self.assertFalse(MODULE.LIFECYCLE.load_state(state, self.vault.resolve())["pending"])
 
-    def test_existing_update_stages_private_until_written(self):
+    def test_existing_update_and_rollback_stage_privately_through_publication(self):
         target = self.vault / "wiki/old.md"
         target.write_text(PAGE_A)
         target.chmod(0o666)
         bundle = self.bundle(self.operation("wiki/old.md", PAGE_B, MODULE.sha(PAGE_A.encode())))
         plan = self.inspect(bundle)
-        original = MODULE.os.fdopen
-        modes = []
+        original_open, original_replace, save = MODULE.os.fdopen, MODULE.os.replace, MODULE._save_journal
+        writes, publications = [], []
+
         def fdopen(fd, mode, *args, **kwargs):
             if mode == "wb":
-                modes.append(stat.S_IMODE(os.fstat(fd).st_mode))
-            return original(fd, mode, *args, **kwargs)
-        # Inspect the mode at first write, before the final mode is restored.
-        with mock.patch.object(MODULE.os, "fdopen", fdopen):
-            MODULE.apply(self.vault, bundle, self.config, plan["planHash"])
-        self.assertEqual(modes, [0o600])
+                writes.append(stat.S_IMODE(os.fstat(fd).st_mode))
+            return original_open(fd, mode, *args, **kwargs)
+
+        def replace(src, dst, *args, **kwargs):
+            if src == "content":
+                stage = kwargs["src_dir_fd"]
+                self.assertEqual(stat.S_IMODE(os.fstat(stage).st_mode), 0o700)
+                self.assertEqual(stat.S_IMODE(os.stat(src, dir_fd=stage).st_mode), 0o666)
+                fd = os.open(src, os.O_RDONLY, dir_fd=stage)
+                try:
+                    publications.append(os.read(fd, 4096))
+                finally:
+                    os.close(fd)
+            return original_replace(src, dst, *args, **kwargs)
+
+        def interrupt(vault, journal):
+            if journal["entries"][0]["state"] == "published":
+                raise OSError("stop before acknowledgement")
+            return save(vault, journal)
+
+        with mock.patch.object(MODULE.os, "fdopen", fdopen), mock.patch.object(MODULE.os, "replace", replace):
+            with mock.patch.object(MODULE, "_save_journal", interrupt), self.assertRaises(OSError):
+                MODULE.apply(self.vault, bundle, self.config, plan["planHash"])
+            journal = json.loads(next((self.vault / ".vault-meta/lifecycle/batches").glob("*.json")).read_text())
+            self.assertEqual(MODULE.rollback(self.vault, journal["batchId"], self.config)["phase"], "rolled-back")
+        self.assertEqual(writes, [0o600, 0o600])
+        self.assertEqual(publications, [PAGE_B.encode(), PAGE_A.encode()])
+        self.assertEqual(target.read_text(), PAGE_A)
         self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o666)
+        self.assertEqual(list(target.parent.glob(".batch-stage-*")), [])
+
+    def test_recovery_and_rollback_remove_private_remnants_without_following_links(self):
+        for action in (MODULE.recover, MODULE.rollback):
+            with self.subTest(action=action.__name__), tempfile.TemporaryDirectory() as temp:
+                vault = Path(temp) / "vault"
+                (vault / "wiki").mkdir(parents=True)
+                config = Path(temp) / "properties.json"
+                bundle = self.bundle(self.operation())
+                plan = MODULE.inspect(vault, bundle, config, "wiki-page")
+                with mock.patch.object(MODULE, "_publish", side_effect=OSError("stop")), self.assertRaises(OSError):
+                    MODULE.apply(vault, bundle, config, plan["planHash"])
+                journal = json.loads(next((vault / ".vault-meta/lifecycle/batches").glob("*.json")).read_text())
+                stage = vault / "wiki" / f".batch-stage-{journal['batchId']}-{'a' * 32}"
+                stage.mkdir(mode=0o700)
+                outside = Path(temp) / "outside"
+                outside.write_text("keep")
+                (stage / "content").symlink_to(outside)
+                action(vault, journal["batchId"], config)
+                self.assertFalse(stage.exists())
+                self.assertEqual(outside.read_text(), "keep")
+
+    def test_process_stop_after_replace_recovers_and_cleans_stage(self):
+        for action in (MODULE.recover, MODULE.rollback):
+            with self.subTest(action=action.__name__), tempfile.TemporaryDirectory() as temp:
+                vault = Path(temp) / "vault"
+                (vault / "wiki").mkdir(parents=True)
+                target = vault / "wiki/old.md"
+                target.write_text(PAGE_A)
+                target.chmod(0o666)
+                config = Path(temp) / "properties.json"
+                bundle = self.bundle(self.operation("wiki/old.md", PAGE_B, MODULE.sha(PAGE_A.encode())))
+                plan = MODULE.inspect(vault, bundle, config, "wiki-page")
+                script = """
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import wiki_batch
+replace = os.replace
+def stop(src, dst, *args, **kwargs):
+    result = replace(src, dst, *args, **kwargs)
+    if src == 'content':
+        os._exit(73)
+    return result
+os.replace = stop
+wiki_batch.apply(__import__('pathlib').Path(sys.argv[2]), json.loads(sys.argv[4]),
+                 __import__('pathlib').Path(sys.argv[3]), sys.argv[5])
+"""
+                result = subprocess.run([sys.executable, "-c", script, str(ROOT / "scripts"), str(vault),
+                                         str(config), json.dumps(bundle), plan["planHash"]],
+                                        env=dict(os.environ, HOME=temp, OBSIDIAN_AGENT_CONFIG=str(config)),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 73, result.stderr)
+                self.assertEqual(target.read_text(), PAGE_B)
+                self.assertEqual(len(list(target.parent.glob(".batch-stage-*"))), 1)
+                journal = json.loads(next((vault / ".vault-meta/lifecycle/batches").glob("*.json")).read_text())
+                action(vault, journal["batchId"], config)
+                self.assertEqual(target.read_text(), PAGE_B if action == MODULE.recover else PAGE_A)
+                self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o666)
+                self.assertEqual(list(target.parent.glob(".batch-stage-*")), [])
 
     def test_cli_malformed_lifecycle_preflight_is_json_without_journal(self):
         bundle = self.bundle(self.operation())

@@ -331,6 +331,10 @@ def _ledger_files(vault: Path, *, reject_hardlinks: bool = False) -> dict[str, b
             if key in folded:
                 raise BatchError(f"case-insensitive ledger filename collision: {folded[key]} and {name}")
             folded[key] = name
+            if re.fullmatch(r"\.batch-stage-[0-9a-f-]{36}-[0-9a-f]{32}", name):
+                stage = _open_stage(directory_fd, name)
+                os.close(stage)
+                continue
             if re.fullmatch(r"\.batch-[0-9a-f-]{36}-[0-9a-f]{32}\.tmp", name):
                 try:
                     temp_fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), dir_fd=directory_fd)
@@ -904,6 +908,46 @@ def batch_for_plan(vault: Path, plan_hash: str, *, field: str = "planHash", auth
     return chosen[0]["batchId"]
 
 
+def _open_stage(parent: int, name: str) -> int:
+    fd = os.open(name, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0), dir_fd=parent)
+    info = os.fstat(fd)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
+        os.close(fd)
+        raise BatchError("batch staging directory is unsafe")
+    return fd
+
+
+def _remove_stage(parent: int, name: str, stage: int) -> None:
+    # Never remove an unexpected entry or a directory substituted at the public name.
+    if set(os.listdir(stage)) - {"content"}:
+        raise BatchError("batch staging directory contains unexpected entries")
+    try:
+        os.unlink("content", dir_fd=stage)
+    except FileNotFoundError:
+        pass
+    os.fsync(stage)
+    info = os.fstat(stage)
+    public = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    if (info.st_dev, info.st_ino) != (public.st_dev, public.st_ino):
+        raise BatchError("batch staging directory was replaced")
+    os.rmdir(name, dir_fd=parent)
+    os.fsync(parent)
+
+
+@contextlib.contextmanager
+def _private_stage(parent: int, batch_id: str):
+    name = f".batch-stage-{batch_id}-{uuid.uuid4().hex}"
+    os.mkdir(name, 0o700, dir_fd=parent)
+    stage = _open_stage(parent, name)
+    try:
+        yield stage
+    finally:
+        try:
+            _remove_stage(parent, name, stage)
+        finally:
+            os.close(stage)
+
+
 def _remove_batch_temps(vault: Path, journal: dict) -> None:
     """Delete this batch's interrupted `.batch-<id>-<hex>.tmp` publication copies from its target directories.
 
@@ -911,6 +955,7 @@ def _remove_batch_temps(vault: Path, journal: dict) -> None:
     unlinked itself, never followed. The caller holds the writer lock, so no live publication owns these names.
     """
     pattern = re.compile(rf"\.batch-{re.escape(journal['batchId'])}-[0-9a-f]{{32}}\.tmp")
+    stage_pattern = re.compile(rf"\.batch-stage-{re.escape(journal['batchId'])}-[0-9a-f]{{32}}")
     for entry in journal["entries"]:
         _, parent, _ = _target(vault, entry["path"], journal["authority"], allow_missing=True)
         if parent is None:
@@ -919,6 +964,12 @@ def _remove_batch_temps(vault: Path, journal: dict) -> None:
             for name in os.listdir(parent):
                 if pattern.fullmatch(name) and not stat.S_ISDIR(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode):
                     os.unlink(name, dir_fd=parent)
+                elif stage_pattern.fullmatch(name):
+                    stage = _open_stage(parent, name)
+                    try:
+                        _remove_stage(parent, name, stage)
+                    finally:
+                        os.close(stage)
         finally:
             os.close(parent)
 
@@ -1084,6 +1135,8 @@ def _publish_entries(vault: Path, journal: dict, selected_config: Path | None = 
             # The root index is a generated-index path: its write is journaled like sync.py's, so a later sync owns it.
             owned_index = authority == "okf-upgrade" and entry["path"] == ROOT_INDEX
             if current_hash == entry["afterHash"]:
+                # A prior replace may have stopped before its directory sync.
+                os.fsync(parent)
                 if owned_index and entry["state"] == "publishing":
                     # Stopped after the replace but before the ownership record. "publishing" is only saved after the
                     # preimage was validated, so the bytes are this batch's; the baseline flag is not kept, and an
@@ -1097,57 +1150,60 @@ def _publish_entries(vault: Path, journal: dict, selected_config: Path | None = 
             if owned_index:
                 # Same rule as sync.py: dirty preimage bytes must be owned (journaled) or equal to the committed ones.
                 index_before, index_clean = OWNERSHIP.validate_before_sync(vault, entry["path"], current)
-            temp_name = f".batch-{journal['batchId']}-{uuid.uuid4().hex}.tmp"
-            fd = os.open(temp_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600 if current is not None else 0o666, dir_fd=parent)
-            identity = os.fstat(fd)
-            try:
-                mode = stat.S_IMODE(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode) if current is not None else None
-                with os.fdopen(fd, "wb") as stream:
-                    fd = -1
-                    stream.write(journal["bundle"]["operations"][entry["index"]]["content"].encode("utf-8"))
-                    stream.flush()
-                    if mode is not None:
-                        os.fchmod(stream.fileno(), mode)
-                    os.fsync(stream.fileno())
-                latest = _read_at(parent, name)
-                if (sha(latest) if latest is not None else None) != entry["beforeHash"]:
-                    raise BatchError(f"target changed immediately before publication: {entry['path']}")
-                tmp_stat = os.stat(temp_name, dir_fd=parent, follow_symlinks=False)
-                if (tmp_stat.st_dev, tmp_stat.st_ino) != (identity.st_dev, identity.st_ino):
-                    raise BatchError("prepared operation file was replaced")
-                if not LIFECYCLE.same_public_parent(path.parent, parent):
-                    raise BatchError("destination directory mapping changed before publication")
-                entry["state"] = "publishing"
-                _save_journal(vault, journal)
-                if authority == "wiki-ledger":
-                    _validate_ledger_operations(vault, [journal["bundle"]["operations"][entry["index"]]],
-                                                publication=True,
-                                                original_preimages={entry["path"]: base64.b64decode(entry["beforeContent"]) if entry["beforeContent"] is not None else None},
-                                                current_batch_id=journal["batchId"])
-                latest = _read_at(parent, name)
-                if (sha(latest) if latest is not None else None) != entry["beforeHash"]:
-                    raise BatchError(f"target changed immediately before publication: {entry['path']}")
-                if entry["beforeHash"] is None:
-                    try:
-                        os.link(temp_name, name, src_dir_fd=parent, dst_dir_fd=parent,
-                                follow_symlinks=False)
-                    except FileExistsError as exc:
-                        raise BatchError(f"create-only target appeared immediately before publication; preserving concurrent bytes: {entry['path']}") from exc
-                    os.unlink(temp_name, dir_fd=parent)
-                else:
-                    os.replace(temp_name, name, src_dir_fd=parent, dst_dir_fd=parent)
-                os.fsync(parent)
-                if owned_index:
-                    OWNERSHIP.record_sync(vault, entry["path"], index_before,
-                                          journal["bundle"]["operations"][entry["index"]]["content"].encode("utf-8"),
-                                          baseline_clean=index_clean)
-            finally:
-                if fd >= 0:
-                    os.close(fd)
+            with _private_stage(parent, journal["batchId"]) as stage:
+                temp_name = "content"
+                fd = os.open(temp_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600 if current is not None else 0o666, dir_fd=stage)
+                identity = os.fstat(fd)
                 try:
-                    os.unlink(temp_name, dir_fd=parent)
-                except FileNotFoundError:
-                    pass
+                    mode = stat.S_IMODE(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode) if current is not None else None
+                    with os.fdopen(fd, "wb") as stream:
+                        fd = -1
+                        stream.write(journal["bundle"]["operations"][entry["index"]]["content"].encode("utf-8"))
+                        stream.flush()
+                        if mode is not None:
+                            os.fchmod(stream.fileno(), mode)
+                        os.fsync(stream.fileno())
+                    os.fsync(stage)
+                    latest = _read_at(parent, name)
+                    if (sha(latest) if latest is not None else None) != entry["beforeHash"]:
+                        raise BatchError(f"target changed immediately before publication: {entry['path']}")
+                    tmp_stat = os.stat(temp_name, dir_fd=stage, follow_symlinks=False)
+                    if (tmp_stat.st_dev, tmp_stat.st_ino) != (identity.st_dev, identity.st_ino):
+                        raise BatchError("prepared operation file was replaced")
+                    if not LIFECYCLE.same_public_parent(path.parent, parent):
+                        raise BatchError("destination directory mapping changed before publication")
+                    entry["state"] = "publishing"
+                    _save_journal(vault, journal)
+                    if authority == "wiki-ledger":
+                        _validate_ledger_operations(vault, [journal["bundle"]["operations"][entry["index"]]],
+                                                    publication=True,
+                                                    original_preimages={entry["path"]: base64.b64decode(entry["beforeContent"]) if entry["beforeContent"] is not None else None},
+                                                    current_batch_id=journal["batchId"])
+                    latest = _read_at(parent, name)
+                    if (sha(latest) if latest is not None else None) != entry["beforeHash"]:
+                        raise BatchError(f"target changed immediately before publication: {entry['path']}")
+                    if entry["beforeHash"] is None:
+                        try:
+                            os.link(temp_name, name, src_dir_fd=stage, dst_dir_fd=parent,
+                                    follow_symlinks=False)
+                        except FileExistsError as exc:
+                            raise BatchError(f"create-only target appeared immediately before publication; preserving concurrent bytes: {entry['path']}") from exc
+                        os.unlink(temp_name, dir_fd=stage)
+                    else:
+                        os.replace(temp_name, name, src_dir_fd=stage, dst_dir_fd=parent)
+                    os.fsync(stage)
+                    os.fsync(parent)
+                    if owned_index:
+                        OWNERSHIP.record_sync(vault, entry["path"], index_before,
+                                              journal["bundle"]["operations"][entry["index"]]["content"].encode("utf-8"),
+                                              baseline_clean=index_clean)
+                finally:
+                    if fd >= 0:
+                        os.close(fd)
+                    try:
+                        os.unlink(temp_name, dir_fd=stage)
+                    except FileNotFoundError:
+                        pass
             entry["state"] = "published"
             _save_journal(vault, journal)
         finally:
@@ -1322,6 +1378,7 @@ def rollback(vault: Path, batch_id: str, config: Path | None = None) -> dict:
         _validate_paths(journal["bundle"]["operations"], journal["authority"])
         if journal["phase"] in {"finalizing", "complete"}:
             raise BatchError("batch lifecycle finalization may have published; rollback is not allowed")
+        _remove_batch_temps(vault, journal)
         conflicts = []
         for entry in reversed(journal["entries"]):
             if entry["state"] in {"pending", "rolled-back"}:
@@ -1334,6 +1391,7 @@ def rollback(vault: Path, batch_id: str, config: Path | None = None) -> dict:
                 current = _read_at(parent, name)
                 current_hash = sha(current) if current is not None else None
                 if current_hash == entry["beforeHash"]:
+                    os.fsync(parent)  # A previous rollback may have stopped after replace/unlink.
                     entry["state"] = "rolled-back"
                 elif current_hash != entry["afterHash"]:
                     conflicts.append(entry["path"])
@@ -1349,30 +1407,33 @@ def rollback(vault: Path, batch_id: str, config: Path | None = None) -> dict:
                     previous = base64.b64decode(entry["beforeContent"])
                     if sha(previous) != entry["beforeHash"]:
                         raise BatchError("journal preimage is corrupt")
-                    temp = f".batch-rollback-{batch_id}-{entry['index']}-{uuid.uuid4().hex}.tmp"
-                    fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=parent)
-                    try:
-                        mode = stat.S_IMODE(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode)
-                        with os.fdopen(fd, "wb") as stream:
-                            fd = -1
-                            stream.write(previous)
-                            stream.flush()
-                            os.fchmod(stream.fileno(), mode)
-                            os.fsync(stream.fileno())
-                        latest = _read_at(parent, name)
-                        if (sha(latest) if latest is not None else None) != entry["afterHash"] or not LIFECYCLE.same_public_parent(path.parent, parent):
-                            conflicts.append(entry["path"])
-                            continue
-                        os.replace(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
-                        os.fsync(parent)
-                        entry["state"] = "rolled-back"
-                    finally:
-                        if fd >= 0:
-                            os.close(fd)
+                    with _private_stage(parent, batch_id) as stage:
+                        temp = "content"
+                        fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=stage)
                         try:
-                            os.unlink(temp, dir_fd=parent)
-                        except FileNotFoundError:
-                            pass
+                            mode = stat.S_IMODE(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode)
+                            with os.fdopen(fd, "wb") as stream:
+                                fd = -1
+                                stream.write(previous)
+                                stream.flush()
+                                os.fchmod(stream.fileno(), mode)
+                                os.fsync(stream.fileno())
+                            os.fsync(stage)
+                            latest = _read_at(parent, name)
+                            if (sha(latest) if latest is not None else None) != entry["afterHash"] or not LIFECYCLE.same_public_parent(path.parent, parent):
+                                conflicts.append(entry["path"])
+                                continue
+                            os.replace(temp, name, src_dir_fd=stage, dst_dir_fd=parent)
+                            os.fsync(stage)
+                            os.fsync(parent)
+                            entry["state"] = "rolled-back"
+                        finally:
+                            if fd >= 0:
+                                os.close(fd)
+                            try:
+                                os.unlink(temp, dir_fd=stage)
+                            except FileNotFoundError:
+                                pass
             finally:
                 os.close(parent)
             _save_journal(vault, journal)
