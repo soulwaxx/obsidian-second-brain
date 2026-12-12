@@ -1154,11 +1154,12 @@ def _publish_entries(vault: Path, journal: dict, selected_config: Path | None = 
             os.close(parent)
 
 def _publish(vault: Path, journal: dict, finalize: bool = True,
-             selected_config: Path | None = None, *, entries_published: bool = False) -> None:
+             selected_config: Path | None = None) -> None:
     config = _require_approved_config(journal, selected_config)
-    if not entries_published:
-        _publish_entries(vault, journal, config)
-    if journal["authority"] in PAGE_AUTHORITIES and finalize:
+    _publish_entries(vault, journal, config)
+    # The reserved root index is not a lifecycle page: there is no capture, log entry,
+    # navigation sync, or retrieval obligation to finalize for this batch.
+    if journal["authority"] in PAGE_AUTHORITIES and finalize and not _index_only_upgrade(journal):
         for entry in journal["entries"]:
             if not entry["recorded"]:
                 _require_approved_config(journal, config)
@@ -1254,15 +1255,16 @@ def apply(vault: Path, bundle: dict, config: Path, plan_hash: str, authority: st
                     if page is not None:
                         LIFECYCLE.capture_locked(vault, page, f"batch-{batch_id}", "batch", state_path)
                         break
-                # Index paths have no lifecycle capture to exclude a hook writer.
-                # Publish and record ownership before releasing this lock; finalize locks separately.
+                # Index paths have no lifecycle capture to exclude a hook writer. Publish,
+                # record ownership, and complete the journal before releasing this lock.
                 if _index_only_upgrade(journal):
-                    _publish_entries(vault, journal, config)
+                    _publish(vault, journal, selected_config=config)
         else:
             _save_journal(vault, journal)
             if on_persisted is not None:
                 on_persisted()
-        _publish(vault, journal, selected_config=config, entries_published=_index_only_upgrade(journal))
+        if not _index_only_upgrade(journal):
+            _publish(vault, journal, selected_config=config)
         return {"batchId": batch_id, "planHash": plan_hash, "phase": journal["phase"], "noop": False}
 
 
@@ -1296,14 +1298,15 @@ def recover(vault: Path, batch_id: str, config: Path | None = None, *, on_locked
         preimages = _journal_preimages(journal)
         for op in journal["bundle"]["operations"]:
             _validate_draft(vault, op, journal["authority"], preimages.get(op["path"]))
-        # A published index already has its ownership record; do not extend the lock over finalize.
-        index_unpublished = _index_only_upgrade(journal) and journal["entries"][0]["state"] != "published"
-        if index_unpublished:
+        if _index_only_upgrade(journal):
             _life, state_path, lock_path = LIFECYCLE.layout(vault, True)
             with LIFECYCLE.locked(lock_path):
-                _refuse_pending_lifecycle(vault, state_path)
-                _publish_entries(vault, journal, approved_config)
-        _publish(vault, journal, selected_config=approved_config, entries_published=index_unpublished)
+                if journal["entries"][0]["state"] != "published":
+                    _refuse_pending_lifecycle(vault, state_path)
+                # Also recheck the published postimage and config under the lock for older journals.
+                _publish(vault, journal, selected_config=approved_config)
+        else:
+            _publish(vault, journal, selected_config=approved_config)
         return {"batchId": batch_id, "phase": journal["phase"], "applied": True, "noop": False}
 
 

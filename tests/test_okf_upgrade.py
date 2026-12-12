@@ -723,13 +723,20 @@ class RootIndexOwnership(Fixture):
                 attempted, done = threading.Event(), threading.Event()
                 observed, errors, threads = [], [], []
                 args = argparse.Namespace(vault=str(vault), cwd=str(vault), path=str(vault / "wiki/other.md"),
-                                          owner="foreign", tool="write")
+                                          owner="foreign", tool="write", validator=str(BATCH.MIDDLEWARE / "validate.py"))
                 def foreign():
                     attempted.set()
                     try:
                         BATCH.LIFECYCLE.capture(args)
+                        saved = json.loads(next((vault / ".vault-meta/lifecycle/batches").glob("*.json")).read_text())
                         observed.append((self.page(vault, "index.md"),
-                                         [item["path"] for item in OWNERSHIP.verified_entries(vault)]))
+                                         [item["path"] for item in OWNERSHIP.verified_entries(vault)], saved["phase"]))
+                        (vault / "wiki/other.md").write_bytes(self.LOOSE)
+                        BATCH.LIFECYCLE.record(args)
+                        subprocess.run([sys.executable, str(ROOT / "scripts/wiki_lifecycle.py"), "finalize",
+                                        "--vault", str(vault), "--middleware", str(BATCH.MIDDLEWARE),
+                                        "--owner", "foreign", "--retrieval-script", str(BATCH.BM25_SCRIPT)],
+                                       check=True, capture_output=True, env=self.env)
                     except Exception as exc:
                         errors.append(exc)
                     finally:
@@ -743,22 +750,66 @@ class RootIndexOwnership(Fixture):
                         thread.start()
                         self.assertTrue(attempted.wait(2))
                         self.assertFalse(done.wait(0.1))
-                # Avoid racing the separate normal finalize against the foreign capture.
+                # Exercise the actual batch path; a page finalize here is a regression.
                 lifecycle = BATCH._call_lifecycle
-                def no_finalize(v, path, batch_id, action, *args):
-                    if action != "finalize":
-                        return lifecycle(v, path, batch_id, action, *args)
+                def reject_finalize(v, path, batch_id, action, *args):
+                    self.assertNotEqual(action, "finalize")
+                    return lifecycle(v, path, batch_id, action, *args)
                 with mock.patch.object(BATCH, "_save_journal", race), \
-                     mock.patch.object(BATCH, "_call_lifecycle", no_finalize):
+                     mock.patch.object(BATCH, "_call_lifecycle", reject_finalize):
                     if recovery:
                         BATCH.recover(vault, journal["batchId"], self.config)
                     else:
                         BATCH.apply(vault, bundle, self.config, plan["planHash"], "okf-upgrade")
-                threads[0].join(3)
+                threads[0].join(15)
                 self.assertTrue(done.is_set())
-                self.assertFalse(errors)
+                self.assertFalse(errors, errors)
                 self.assertEqual(observed[0][0], after)
                 self.assertIn("wiki/index.md", observed[0][1])
+                self.assertEqual(observed[0][2], "complete")
+                self.assertIn(b"other.md", self.page(vault, "index.md"))
+                self.assertIn("other\\.md", (vault / "wiki/log.md").read_text())
+                self.assertTrue((vault / ".vault-meta/retrieval/bm25.json").is_file())
+                self.assertEqual(BATCH.batch_status(vault)["unfinishedCount"], 0)
+
+    def test_old_published_index_recovery_checks_postimage_and_config(self):
+        for conflict in (None, "postimage", "config"):
+            with self.subTest(conflict=conflict):
+                vault = self.make_vault({"concepts/ok.md": CLEAN})
+                before = self.page(vault, "index.md")
+                after = before.replace(b'okf_version: "0.2"', b'okf_version: "0.3"')
+                bundle = {"version": 1, "operations": [{"path": "wiki/index.md", "expectedHash": BATCH.sha(before),
+                                                       "content": after.decode()}]}
+                plan = BATCH.inspect(vault, bundle, self.config, "okf-upgrade")
+                save = BATCH._save_journal
+                def interrupt(v, journal):
+                    save(v, journal)
+                    if journal["entries"][0]["state"] == "published":
+                        raise OSError("interrupted after publication")
+                with mock.patch.object(BATCH, "_save_journal", interrupt), self.assertRaises(OSError):
+                    BATCH.apply(vault, bundle, self.config, plan["planHash"], "okf-upgrade")
+                path = next((vault / ".vault-meta/lifecycle/batches").glob("*.json"))
+                journal = json.loads(path.read_text())
+                journal["phase"] = "finalizing"  # journal produced by the previous implementation
+                journal["entries"][0]["recorded"] = True
+                save(vault, journal)
+                BATCH.LIFECYCLE.capture(argparse.Namespace(vault=str(vault), cwd=str(vault), path=str(vault / "wiki/other.md"),
+                                                           owner="foreign", tool="write"))
+                if conflict == "postimage":
+                    (vault / "wiki/index.md").write_bytes(after + b"drift\n")
+                if conflict == "config":
+                    self.config.write_text(json.dumps({"vaultPath": str(vault), "features": {"retrievalRefresh": False}}))
+                current = self.page(vault, "index.md")
+                if conflict:
+                    with self.assertRaises(BATCH.BatchError):
+                        BATCH.recover(vault, journal["batchId"], self.config)
+                    self.assertEqual(json.loads(path.read_text())["phase"], "finalizing")
+                else:
+                    with mock.patch.object(BATCH, "_call_lifecycle", side_effect=AssertionError("unexpected lifecycle call")):
+                        self.assertEqual(BATCH.recover(vault, journal["batchId"], self.config)["phase"], "complete")
+                    self.assertFalse((vault / "wiki/log.md").exists())
+                    self.assertFalse((vault / ".vault-meta/retrieval/bm25.json").exists())
+                self.assertEqual(self.page(vault, "index.md"), current)
 
     def test_index_only_recovery_refuses_foreign_pending_before_publication(self):
         vault = self.make_vault({"concepts/ok.md": CLEAN})
