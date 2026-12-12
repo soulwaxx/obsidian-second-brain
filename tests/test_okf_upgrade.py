@@ -86,7 +86,7 @@ class Fixture(unittest.TestCase):
     def git(self, vault, *args):
         subprocess.run(["git", "-C", str(vault), *args], check=True, env=self.env, capture_output=True)
 
-    def make_vault(self, pages=None, root_index=ROOT_INDEX):
+    def make_vault(self, pages=None, root_index=ROOT_INDEX, *, sync_initial=True):
         self.count += 1
         vault = self.base / f"vault{self.count}"
         (vault / "wiki").mkdir(parents=True)
@@ -101,9 +101,10 @@ class Fixture(unittest.TestCase):
             (vault / "wiki/index.md").write_bytes(root_index)
         self.git(vault, "add", ".")
         self.git(vault, "commit", "-qm", "owner")
-        subprocess.run([sys.executable, str(SYNC), str(vault)], check=True, env=self.env, capture_output=True)
-        self.git(vault, "add", ".")
-        self.git(vault, "commit", "-qm", "sync")
+        if sync_initial:
+            subprocess.run([sys.executable, str(SYNC), str(vault)], check=True, env=self.env, capture_output=True)
+            self.git(vault, "add", ".")
+            self.git(vault, "commit", "-qm", "sync")
         self.config.write_text(json.dumps({"vaultPath": str(vault)}), encoding="utf-8")
         return vault
 
@@ -402,8 +403,8 @@ class ManualEdits(Fixture):
             "concepts/anchor.md": "frontmatter uses YAML anchors or aliases",
             "concepts/folded.md": "the status value is not a single-line scalar",
             "concepts/flowtop.md": "top-level frontmatter mapping is in flow style",
-            "concepts/conflict.md": "x-osb-status already holds a different value",
-            "concepts/dup.md": "duplicate key 'status'"})
+            "concepts/conflict.md": "x-osb-status already holds a different value"})
+        self.assertEqual([x["path"] for x in plan["findings"]["unparseable"]], ["concepts/dup.md"])
         for rel, content in pages.items():
             if rel != "concepts/ok.md":
                 self.assertEqual(self.page(vault, rel), content)
@@ -423,12 +424,12 @@ class ManualEdits(Fixture):
         page = MODULE.EDITS.Page("concepts/p.md", text)
         draft = MODULE.EDITS.Draft()
         at = text.index("---\n", 4)
-        draft.edit(at, at, "title: T\n", "x-keys", "duplicate the key")  # parses to the same dict: the last key wins
+        draft.edit(at, at, "title: T\n", "x-keys", "duplicate the key")  # the strict parser now rejects this duplicate
         ctx = mock.Mock(declared="0.2", version_step=False, wiki_dir=self.base)
-        self.assertEqual(VALIDATE._parse_frontmatter_yaml(MODULE.EDITS.apply_edits(text, draft.edits))[0], page.data)
+        self.assertIsNotNone(VALIDATE._parse_frontmatter_yaml(MODULE.EDITS.apply_edits(text, draft.edits))[1])
         after, reason = MODULE.EDITS.finish(page, draft, ctx)
         self.assertIsNone(after)
-        self.assertIn("duplicate key 'title'", reason)
+        self.assertIn("YAML parse error", reason)
 
     def test_keepOriginalAs_cannot_be_a_key_renameKeys_creates(self):
         vault = self.make_vault({"concepts/p.md": b"---\ntype: concept\nstatus: evergreen\nlifecycle: active\n---\n"})
@@ -653,7 +654,9 @@ class Version(Fixture):
         }
         for name, (head, expected) in variants.items():
             with self.subTest(name):
-                vault = self.make_vault({"concepts/ok.md": CLEAN}, root_index=head + b"\n" + MARKER.encode())
+                # A legacy checkout can contain a numeric declaration even though normal sync now refuses it.
+                vault = self.make_vault({"concepts/ok.md": CLEAN}, root_index=head + b"\n" + MARKER.encode(),
+                                        sync_initial=name != "unquoted float")
                 kept = self.page(vault, "index.md")
                 self.assertTrue(kept.startswith(head), kept)
                 _, result = self.apply(vault, "--steps", "version")
