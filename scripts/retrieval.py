@@ -20,21 +20,20 @@ DEFAULT_CHUNKS = Path(".vault-meta/retrieval/chunks.json")
 MAX_QUERY_CHARS = 4000
 MAX_SEMANTIC_CANDIDATES = 100
 RRF_K = 60
-DATE = re.compile(r"(?<!\d)\d{4}-\d{2}(?:-\d{2})?(?!\d)")
+projection = _index_module.projection
 HEADING = re.compile(r"(?m)^(#{2,6})\s+([^\n]+)$")
-TOKEN = re.compile(r"[\w]+", re.UNICODE)
 
 
 def dated_matches(data, results, query, date, vault):
     """Return exact dated notes and canonical pages with relevant dated sections."""
-    terms = {word.casefold() for word in TOKEN.findall(DATE.sub(" ", query))}
-    query_terms = [word.casefold() for word in TOKEN.findall(DATE.sub(" ", query))]
+    query_terms = _index_module.whole_tokens(projection.ISO_DATE.sub(" ", projection.normalize(query)))
+    terms = set(query_terms)
     titles = data.get("titles", {})
     matching_stems = {}
     for page, _ in results:
-        stem = Path(page).stem
+        stem = projection.normalize(Path(page).stem)
         if stem.endswith("-" + date.group()):
-            stem_terms = [word.casefold() for word in TOKEN.findall(stem[:-len(date.group()) - 1])]
+            stem_terms = _index_module.whole_tokens(stem[:-len(date.group()) - 1])
             if stem_terms:
                 if len(stem_terms) <= len(query_terms) and query_terms[:len(stem_terms)] == stem_terms:
                     matching_stems[page] = stem_terms
@@ -51,7 +50,7 @@ def dated_matches(data, results, query, date, vault):
         text = (vault / page).read_text(encoding="utf-8", errors="replace")
         headings = list(HEADING.finditer(text))
         for index, heading in enumerate(headings):
-            if not DATE.search(heading.group(2)) or date.group() not in heading.group(2):
+            if not projection.date_match(heading.group(2)) or date.group() not in projection.normalize(heading.group(2)):
                 continue
             end = len(text)
             for following in headings[index + 1:]:
@@ -59,7 +58,7 @@ def dated_matches(data, results, query, date, vault):
                     end = following.start()
                     break
             section = text[heading.start():end]
-            section_terms = {word.casefold() for word in TOKEN.findall(section)}
+            section_terms = set(_index_module.whole_tokens(section))
             if not qualifiers or qualifiers & section_terms:
                 canonical.add(page)
                 break
@@ -371,7 +370,7 @@ def hybrid_results(query, data, vault, lexical, endpoint, model, timeout, limit,
         else:
             path = vault / page
             text = _index_module.projection.read_source(path)
-            date = DATE.search(query)
+            date = projection.date_match(query)
             excerpt, line_start, line_end = _index_module.projection.excerpt(
                 text, _index_module.tokens(query), historical=bool(date), iso_date=date.group() if date else None)
             lines = retrieval_reads._lines(text)

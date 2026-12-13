@@ -881,19 +881,21 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
             raise ValueError("retrieval cache path contains a symlink")
         index_identity = _search_index_identity(index)
         data = INDEX_MODULE.load_index(index)
-        candidates = []
-        for page, score in INDEX_MODULE.query(data, query):
-            relative = Path(page)
-            if relative.is_absolute() or ".." in relative.parts or not relative.parts or relative.parts[0] != "wiki":
-                continue
-            if INDEX_MODULE.eligible(vault / relative, vault):
-                candidates.append((page, score))
-        date_match = RETRIEVAL_MODULE.DATE.search(query)
+        groups = [[], []]
+        for group, ranked in zip(groups, INDEX_MODULE.query_groups(data, query)):
+            for page, score in ranked:
+                relative = Path(page)
+                if relative.is_absolute() or ".." in relative.parts or not relative.parts or relative.parts[0] != "wiki":
+                    continue
+                if INDEX_MODULE.eligible(vault / relative, vault):
+                    group.append((page, score))
+        date_match = INDEX_MODULE.projection.date_match(query)
         exact: set[str] = set()
         canonical: set[str] = set()
         if date_match:
-            exact, canonical = RETRIEVAL_MODULE.dated_matches(data, candidates, query, date_match, vault)
-            candidates.sort(key=lambda item: (0 if item[0] in exact else 1 if item[0] in canonical else 2, -item[1], item[0]))
+            exact, canonical = RETRIEVAL_MODULE.dated_matches(data, groups[0], query, date_match, vault)
+            groups[0].sort(key=lambda item: (0 if item[0] in exact else 1 if item[0] in canonical else 2, -item[1], item[0]))
+        candidates = groups[0] + groups[1]
         response["projection"] = data["projectionScheme"]
         response["view"] = "historical" if date_match else "current"
         semantic = []

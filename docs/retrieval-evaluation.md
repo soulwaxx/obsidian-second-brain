@@ -24,7 +24,10 @@ The repository-only [knowledge-maintenance experiment](https://github.com/soulwa
 Use an explicit vault root and gold path. The evaluator never installs models,
 builds indexes, repairs caches, or changes authored pages. Prepare caches through
 separate explicit builds on disposable roots, following the
-[setup and retrieval contracts](setup.md#local-retrieval).
+[setup and retrieval contracts](setup.md#local-retrieval). Lexical format changes
+require rebuilding the disposable BM25 cache before evaluation; semantic caches
+are unaffected. NFKC whole-token matches rank first; CJK bigrams and identifier
+components fill remaining slots without changing primary BM25 scores.
 
 ```sh
 # Fully offline BM25; no Ollama required.

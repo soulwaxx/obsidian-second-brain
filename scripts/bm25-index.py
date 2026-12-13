@@ -13,12 +13,13 @@ from pathlib import Path
 
 from config_contract import SEMANTIC_DEFAULTS
 import retrieval_projection as projection
+from retrieval_tokenizer import tokens, whole_tokens, split_tokens
 
-TOKEN = re.compile(r"[\w]+", re.UNICODE)
 HEADING = re.compile(r"(?m)^#\s+(.+?)\s*#*\s*$")
 DEFAULT_INDEX = Path(".vault-meta/retrieval/bm25.json")
 RESERVED = {"index.md", "log.md", "_plan.md"}
 MAX_COUNT = 2**31 - 1
+INDEX_VERSION = 2
 
 
 def eligible(path, root, *, discovery=False):
@@ -89,10 +90,6 @@ def open_output_parent(root, output):
         raise
 
 
-def tokens(text):
-    return [word.casefold() for word in TOKEN.findall(text)]
-
-
 def markdown_sources(root):
     """Walk visible wiki directories without suppressing traversal errors."""
     wiki = Path(root) / "wiki"
@@ -138,6 +135,8 @@ def build(root=Path("."), output=None):
     source_hashes = source_manifest(root)
     documents = {}
     history = {}
+    aliases = {}
+    historical_aliases = {}
     titles = {}
     historical_titles = {}
     for path in markdown_sources(root):
@@ -146,23 +145,26 @@ def build(root=Path("."), output=None):
         if hashlib.sha256(raw).hexdigest() != source_hashes.get(rel):
             raise ValueError("index source changed while reading")
         text = raw.decode("utf-8", errors="replace")
-        historical_words = tokens(text)
+        historical_words, historical_parts = split_tokens(text)
         if historical_words:
             history[rel] = historical_words
+            historical_aliases[rel] = historical_parts
             heading = HEADING.search(text)
             if heading:
-                historical_titles[rel] = tokens(heading.group(1))
+                historical_titles[rel] = whole_tokens(heading.group(1))
         projected = projection.current(text)
-        words = tokens(projected)
+        words, parts = split_tokens(projected)
         if words:
             documents[rel] = words
+            aliases[rel] = parts
             heading = HEADING.search(projected)
             if heading:
-                titles[rel] = tokens(heading.group(1))
+                titles[rel] = whole_tokens(heading.group(1))
     lengths, postings = document_postings(documents)
     historical_lengths, historical_postings = document_postings(history)
-    data = {"version": 1, "documents": len(documents), "lengths": lengths, "terms": postings, "titles": titles,
+    data = {"version": INDEX_VERSION, "documents": len(documents), "lengths": lengths, "terms": postings, "titles": titles,
             "sourceHashes": source_hashes, "projectionScheme": projection.SCHEME,
+            "aliasTerms": document_postings(aliases)[1], "historicalAliasTerms": document_postings(historical_aliases)[1],
             "historicalLengths": historical_lengths, "historicalTerms": historical_postings, "historicalTitles": historical_titles}
     return publish_index(root, output, data, source_hashes, initial_identity)
 
@@ -294,7 +296,7 @@ def publish_index(root, output, data, source_hashes, initial_identity):
 def load_index(path):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     lengths, terms = data["lengths"], data["terms"]
-    if data.get("version") != 1 or not isinstance(lengths, dict) or not isinstance(terms, dict):
+    if data.get("version") != INDEX_VERSION or not isinstance(lengths, dict) or not isinstance(terms, dict):
         raise ValueError("unsupported or malformed index")
     if type(data.get("documents")) is not int or data["documents"] > MAX_COUNT:
         raise ValueError("malformed document count")
@@ -316,6 +318,14 @@ def load_index(path):
                    or any(p not in history_lengths or type(n) is not int or not 0 < n <= MAX_COUNT for p, n in entries.items())
                    for word, entries in history_terms.items())):
         raise ValueError("malformed historical postings")
+    for key, view_lengths in (("aliasTerms", lengths), ("historicalAliasTerms", history_lengths)):
+        alias_postings = data.get(key)
+        if (not isinstance(alias_postings, dict)
+                or any(not isinstance(word, str) or not isinstance(entries, dict)
+                       or any(page not in view_lengths or type(count) is not int or not 0 < count <= MAX_COUNT
+                              for page, count in entries.items())
+                       for word, entries in alias_postings.items())):
+            raise ValueError("malformed alias postings")
     source_hashes = data.get("sourceHashes")
     if source_hashes is not None and (not isinstance(source_hashes, dict)
             or any(not isinstance(page, str) or not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
@@ -328,31 +338,53 @@ def load_index(path):
     return data
 
 
-def query(data, text):
-    terms = tokens(text)
+def query_groups(data, text):
+    """Rank exact whole-word matches first, then expansion-only backfill."""
+    terms, query_aliases = split_tokens(text)
     if not terms:
-        return []
-    historical = bool(projection.ISO_DATE.search(text)) and "historicalLengths" in data
+        return [], []
+    historical = bool(projection.date_match(text)) and "historicalLengths" in data
     lengths = data["historicalLengths"] if historical else data["lengths"]
     postings = data["historicalTerms"] if historical else data["terms"]
+    aliases = data["historicalAliasTerms"] if historical else data["aliasTerms"]
     titles = data.get("historicalTitles", {}) if historical else data.get("titles", {})
     avg = sum(lengths.values()) / max(len(lengths), 1)
-    scores = {}
     k1, b = 1.5, 0.75
-    for term in terms:
-        found = postings.get(term, {})
-        df = len(found)
-        if not df:
-            continue
-        idf = math.log(1 + (len(lengths) - df + 0.5) / (df + 0.5))
-        for page, freq in found.items():
-            norm = freq + k1 * (1 - b + b * lengths[page] / avg)
-            scores[page] = scores.get(page, 0.0) + idf * freq * (k1 + 1) / norm
-    title_bonus = max(scores.values(), default=0.0)
+
+    def score(keys, expanded=False):
+        scores = {}
+        for term in keys:
+            found = postings.get(term, {})
+            if expanded and term in aliases:
+                found = dict(found)
+                for page, freq in aliases[term].items():
+                    found[page] = found.get(page, 0) + freq
+            df = len(found)
+            if not df:
+                continue
+            idf = math.log(1 + (len(lengths) - df + 0.5) / (df + 0.5))
+            for page, freq in found.items():
+                if expanded and page in primary:
+                    continue
+                norm = freq + k1 * (1 - b + b * lengths[page] / avg)
+                scores[page] = scores.get(page, 0.0) + idf * freq * (k1 + 1) / norm
+        return scores
+
+    primary = score(terms)
+    title_bonus = max(primary.values(), default=0.0)
     for page, title in titles.items():
-        if title == terms and page in scores:
-            scores[page] += title_bonus
-    return sorted(scores.items(), key=lambda item: (-item[1], item[0]))
+        if title == terms and page in primary:
+            primary[page] += title_bonus
+    # Whole-only postings for primary query terms cannot add a backfill candidate.
+    expanded_keys = dict.fromkeys(term for term in terms if term in aliases) | dict.fromkeys(query_aliases)
+    expanded = score(expanded_keys, expanded=True)
+    sort = lambda scores: sorted(scores.items(), key=lambda item: (-item[1], item[0]))
+    return sort(primary), sort(expanded)
+
+
+def query(data, text):
+    primary, expanded = query_groups(data, text)
+    return primary + expanded
 
 
 def main():

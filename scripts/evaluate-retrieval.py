@@ -59,7 +59,7 @@ def validate_gold(gold, vault):
         if (case.get("intent") not in ("current", "historical") or case.get("split") not in ("development", "held-out")
                 or not isinstance(case.get("category"), str) or not case["category"].strip()):
             raise ValueError("gold requires temporal intent, split and category")
-        dates = [R.DATE.search(case["queries"][language]) for language in ("en", "it")]
+        dates = [R.projection.date_match(case["queries"][language]) for language in ("en", "it")]
         date_scopes = [date.group() if date else None for date in dates]
         if date_scopes[0] != date_scopes[1]:
             raise ValueError("paired queries require the same ISO-date policy/scope")
@@ -207,7 +207,7 @@ def evidence_metrics(results, case, vault):
         ref = result.get("readRef")
         if (isinstance(ref, dict) and ref.get("page") == result["path"]
                 and ref.get("expectedHash") == digest(source.encode("utf-8"))
-                and ref.get("view") == ("raw" if R.DATE.search(case["queries"]["en"]) else "current")
+                and ref.get("view") == ("raw" if R.projection.date_match(case["queries"]["en"]) else "current")
                 and type(ref.get("start")) is int and type(ref.get("end")) is int
                 and 0 <= ref["start"] <= ref["end"] <= len(source)):
             start, end = ref["start"], ref["end"]
@@ -396,7 +396,7 @@ def evaluate(vault, gold, *, live=False, model=None, endpoint="http://127.0.0.1:
             compatible_pages = 0
             semantic_status = "not-requested"
             query_error = error
-            if live and R.DATE.search(query):
+            if live and R.projection.date_match(query):
                 semantic_status = "lexical-date-policy"
             elif live and not error:
                 try:
