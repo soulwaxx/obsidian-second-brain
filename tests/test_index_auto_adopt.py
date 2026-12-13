@@ -128,6 +128,109 @@ class IndexAutoAdopt(unittest.TestCase):
         self.assertFalse(self.journal.exists())
         self.assertEqual(self.index.read_bytes(), self.original + b'concurrent edit\n')
 
+    def test_directory_replaced_with_same_index_inode(self):
+        original = sync.adopt_unchanged
+        def swap(*args, **kwargs):
+            moved = self.root / 'old-wiki'
+            self.wiki.rename(moved)
+            self.wiki.mkdir()
+            (moved / 'index.md').rename(self.index)
+            return original(*args, **kwargs)
+        with mock.patch.object(sync, 'adopt_unchanged', side_effect=swap):
+            self.assertEqual(self.run_sync()[0], 'ERROR')
+        self.assertFalse(self.journal.exists())
+
+    def test_candidate_changed_after_journal_staged(self):
+        fsync = ownership.os.fsync
+        def alter(fd):
+            fsync(fd)
+            if not self.journal.exists():
+                self.index.write_bytes(self.original + b'late edit')
+        with mock.patch.object(ownership.os, 'fsync', side_effect=alter):
+            self.assertEqual(self.run_sync()[0], 'ERROR')
+        self.assertFalse(self.journal.exists())
+        self.assertTrue(self.index.read_bytes().endswith(b'late edit'))
+
+    def test_journal_replacement_after_load_preserved(self):
+        self.assertEqual(self.run_sync()[0], 'OK')
+        state = json.loads(self.journal.read_text())
+        del state['entries']['wiki/index.md']
+        self.journal.write_text(json.dumps(state))
+        replacement = json.dumps({'schema': 1, 'entries': {
+            'wiki/other/index.md': {'path': 'wiki/other/index.md', 'before': None, 'after': 'new'}}}).encode()
+        load = ownership._load_locked
+        def swap(context):
+            result = load(context)
+            tmp = self.journal.with_suffix('.new')
+            tmp.write_bytes(replacement)
+            os.replace(tmp, self.journal)
+            return result
+        with mock.patch.object(ownership, '_load_locked', side_effect=swap):
+            self.assertEqual(self.run_sync()[0], 'ERROR')
+        self.assertEqual(self.journal.read_bytes(), replacement)
+
+    def test_fifo_substitution_during_candidate_open_is_nonblocking(self):
+        real_open = ownership.os.open
+        load = ownership._load_locked
+        armed = False
+        def arm(context):
+            nonlocal armed
+            result = load(context)
+            armed = True
+            return result
+        def substitute(path, flags, *args, **kwargs):
+            nonlocal armed
+            if armed and path == 'index.md' and kwargs.get('dir_fd') is not None:
+                armed = False
+                self.index.unlink()
+                os.mkfifo(self.index)
+            return real_open(path, flags, *args, **kwargs)
+        with mock.patch.object(ownership, '_load_locked', side_effect=arm), \
+             mock.patch.object(ownership.os, 'open', side_effect=substitute):
+            self.assertEqual(self.run_sync()[0], 'ERROR')
+        self.assertFalse(self.journal.exists())
+
+    def test_directory_replaced_after_staging_with_same_index(self):
+        fsync = ownership.os.fsync
+        moved = self.root / 'old-wiki'
+        def swap_after_stage(fd):
+            fsync(fd)
+            if not moved.exists():
+                self.wiki.rename(moved)
+                self.wiki.mkdir()
+                (moved / 'index.md').rename(self.index)
+        with mock.patch.object(ownership.os, 'fsync', side_effect=swap_after_stage):
+            self.assertEqual(self.run_sync()[0], 'ERROR')
+        self.assertFalse(self.journal.exists())
+        self.assertEqual(self.index.read_bytes(), self.original)
+
+    def test_hardlink_added_after_staging_is_refused(self):
+        fsync = ownership.os.fsync
+        alias = self.root / 'alias'
+        def link_after_stage(fd):
+            fsync(fd)
+            if not alias.exists():
+                os.link(self.index, alias)
+        with mock.patch.object(ownership.os, 'fsync', side_effect=link_after_stage):
+            self.assertEqual(self.run_sync()[0], 'ERROR')
+        self.assertFalse(self.journal.exists())
+        self.assertEqual(alias.read_bytes(), self.original)
+
+    def test_in_place_journal_edit_after_load_is_preserved(self):
+        self.assertEqual(self.run_sync()[0], 'OK')
+        state = json.loads(self.journal.read_text())
+        del state['entries']['wiki/index.md']
+        self.journal.write_text(json.dumps(state))
+        replacement = b'{"schema":1,"entries":{}}\n '
+        load = ownership._load_locked
+        def edit(context):
+            result = load(context)
+            self.journal.write_bytes(replacement)
+            return result
+        with mock.patch.object(ownership, '_load_locked', side_effect=edit):
+            self.assertEqual(self.run_sync()[0], 'ERROR')
+        self.assertEqual(self.journal.read_bytes(), replacement)
+
 
 if __name__ == '__main__':
     unittest.main()

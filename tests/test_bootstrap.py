@@ -134,7 +134,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert repeat["writes"] == []
     invoke(git_vault, git_config, "--apply", "--confirm", repeat_hash)
 
-    # Apply sync adopts an exact, marked existing index without changing it.
+    # A canonical-looking pre-existing index is not adopted by bootstrap.
     legacy = root / "legacy-index"
     (legacy / "wiki").mkdir(parents=True)
     legacy_config = root / "legacy-index-config.json"
@@ -150,9 +150,21 @@ with tempfile.TemporaryDirectory() as temp:
     legacy_bytes = (legacy / "wiki/index.md").read_bytes()
     (legacy / "wiki/new.md").write_text('---\ntype: note\ntitle: New\n---\n')
     legacy_sync = subprocess.run([sys.executable, str(SCRIPT.parents[0] / ".." / "skills/wiki/scripts/okf_mw/sync.py"), str(legacy)], text=True, capture_output=True)
-    assert legacy_sync.returncode == 0, legacy_sync.stdout + legacy_sync.stderr
-    assert (legacy / "wiki/index.md").read_bytes() != legacy_bytes
-    assert "[New](./new.md)" in (legacy / "wiki/index.md").read_text()
+    assert legacy_sync.returncode != 0 and "unowned dirty bytes" in legacy_sync.stdout
+    assert (legacy / "wiki/index.md").read_bytes() == legacy_bytes
+
+    # Bootstrap's disposable trial cannot turn a hardlinked existing index
+    # into an adoption, even if a nested index later collides.
+    nested = legacy / "wiki/nested"
+    nested.mkdir()
+    (nested / "index.md").write_text("user-owned nested index\n")
+    hardlink = root / "legacy-alias"
+    os.link(legacy / "wiki/index.md", hardlink)
+    invoke(legacy, legacy_config, ok=False)
+    journal = legacy / ".vault-meta/okf-index-ownership.json"
+    assert not journal.exists()
+    assert hardlink.read_bytes() == legacy_bytes
+    hardlink.unlink()
 
     # Stale plan: a newly appearing quickstart invalidates confirmation.
     stale_vault = root / "stale"
