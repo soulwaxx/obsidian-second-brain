@@ -39,7 +39,7 @@ empty range). UTF-8 decoding replaces malformed sequences, and CRLF pairs remain
 in text and coordinates. The digest covers original bytes, not decoded text or
 a projection. `raw` is the default view. `current` applies the same
 coordinate-preserving strikethrough projection used by current retrieval; its
-identity is `current-strike-mask-v1`.
+identity is `current-strike-mask-v2`.
 
 `--max-chars` defaults to 12000 and is bounded to 1–12000. A
 truncated response reports exact selected and returned ranges and a continuation

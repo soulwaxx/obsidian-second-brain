@@ -134,6 +134,13 @@ def validate_record(record: Any, expected_id: str | None = None, *, check_source
             raise LedgerError("source id must be a stable generated source identity")
         if not isinstance(record.get("locator"), str) or not record["locator"].strip():
             raise LedgerError("source locator must be a nonempty string")
+        # Existing records remain readable; reject private local path forms on
+        # publication, without restricting portable URI or descriptive locators.
+        locator = record["locator"].lstrip()
+        if check_source_identity and (locator.startswith(("/", "~", "\\"))
+                                      or re.match(r"(?i)^file:", locator)
+                                      or re.match(r"^[A-Za-z]:[\\/]", locator)):
+            raise LedgerError("source locator must not be a private local path")
         if not isinstance(record.get("contentHash"), str) or not _HASH.fullmatch(record["contentHash"]):
             raise LedgerError("source contentHash must be a sha256:<hex> digest")
         if not isinstance(record.get("freshness"), str) or record["freshness"] not in {"unknown", "current", "stale"}:

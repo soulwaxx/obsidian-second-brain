@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import contextvars
 import hashlib
 import json
 import os
@@ -21,6 +22,7 @@ READS = load_source("source_drift_reads", str(Path(__file__).with_name("retrieva
 _MIDDLEWARE = str(Path(__file__).parents[1] / "skills/wiki/scripts/okf_mw")
 sys.path.insert(0, _MIDDLEWARE)
 try:
+    PATHS = load_source("source_drift_paths", str(Path(_MIDDLEWARE) / "okf_paths.py"))
     VALIDATOR = load_source("source_drift_validator", str(Path(_MIDDLEWARE) / "validate.py"))
 finally:
     sys.path.remove(_MIDDLEWARE)
@@ -122,6 +124,52 @@ def _load(vault: Path) -> tuple[dict[str, dict[str, Any]], dict[str, bytes], lis
     return records, raw_records, issues
 
 
+# One listing per directory identity per check; mutation invalidates the snapshot.
+_SIBLINGS = contextvars.ContextVar("drift_siblings", default=None)
+
+
+def _listing(fd: int) -> tuple[str, ...]:
+    cache = _SIBLINGS.get()
+    before = _stamp(os.fstat(fd))
+    key = before[:2]
+    cached = cache.get(key) if cache is not None else None
+    if cached is not None:
+        stamp, names, groups_or_errno = cached
+        if stamp != before:
+            raise READS.SourceChanged("wiki directory changed during observation")
+        if names is None:
+            raise OSError(groups_or_errno, "wiki directory listing failed")
+        return names
+    try:
+        names = tuple(sorted(os.listdir(fd)))
+    except OSError as exc:
+        if cache is not None:
+            cache[key] = (before, None, exc.errno)
+        raise
+    if _stamp(os.fstat(fd)) != before:
+        if cache is not None:
+            cache[key] = (None, None, None)  # Keep a failed snapshot invalid for the rest of the check.
+        raise READS.SourceChanged("wiki directory changed during observation")
+    if cache is not None:
+        groups: dict[str, list[str]] = {}
+        for entry in names:
+            groups.setdefault(PATHS.path_identity(entry), []).append(entry)
+        cache[key] = (before, names, groups)
+    return names
+
+
+def _check_siblings(fd: int, name: str) -> None:
+    names = _listing(fd)
+    cache = _SIBLINGS.get()
+    if cache is None:
+        matches = (entry for entry in names if PATHS.path_identity(entry) == PATHS.path_identity(name))
+    else:
+        info = os.fstat(fd)
+        matches = cache[(info.st_dev, info.st_ino)][2].get(PATHS.path_identity(name), ())
+    if any(entry != name for entry in matches):
+        raise READS.ReadError("ambiguous case or Unicode-normalization path alias")
+
+
 def _discover_pages(vault: Path) -> tuple[set[str], tuple[Any, ...], list[dict[str, Any]]]:
     """Enumerate visible eligible Markdown pages without following links."""
     root_chain = READS._open_root(Path(os.path.abspath(vault)))
@@ -131,7 +179,7 @@ def _discover_pages(vault: Path) -> tuple[set[str], tuple[Any, ...], list[dict[s
     directory_state: list[tuple[str, tuple[int, ...], tuple[str, ...]]] = []
     issues: list[dict[str, Any]] = []
     try:
-        READS._check_siblings(root_fd, "wiki")
+        _check_siblings(root_fd, "wiki")
         wiki_fd = os.open("wiki", _DIR_FLAGS, dir_fd=root_fd)
         opened.append(wiki_fd)
 
@@ -139,36 +187,39 @@ def _discover_pages(vault: Path) -> tuple[set[str], tuple[Any, ...], list[dict[s
             rel_dir = "/".join(("wiki", *prefix))
             before = os.fstat(fd)
             try:
-                names = tuple(sorted(os.listdir(fd)))
+                names = _listing(fd)
             except OSError as exc:
                 names = ("<unavailable>",)
-                issues.append({"path": rel_dir, "state": _state(_reason(exc)), "reason": "page-directory-unavailable"})
+                issues.append({"path": rel_dir, "state": _state(_reason(exc)), "reason": "page-directory-unavailable", "cause": _reason(exc)})
                 directory_state.append((rel_dir, _stamp(before), names))
                 return
             directory_state.append((rel_dir, _stamp(before), names))
             groups: dict[str, list[str]] = {}
             for name in names:
-                groups.setdefault(unicodedata.normalize("NFC", name).casefold(), []).append(name)
+                groups.setdefault(PATHS.path_identity(name), []).append(name)
             collisions = {name for group in groups.values() if len(group) > 1 for name in group}
             for name in names:
-                safe_name = ("\\" not in name and unicodedata.normalize("NFC", name) == name
-                             and not any(ord(char) < 32 or ord(char) == 127 for char in name))
-                safe_path = "/".join(("wiki", *prefix, name)) if safe_name else "wiki/<unsafe-path>"
+                if name.startswith("."):
+                    continue
+                try:
+                    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                except OSError as exc:
+                    issues.append({"path": rel_dir, "state": "unstable" if _reason(exc) == "missing" else "operational-error", "reason": "page-entry-changed", "cause": _reason(exc)})
+                    continue
+                # Non-Markdown attachments are not page paths and their spelling
+                # must not invalidate an otherwise readable wiki.
+                if not (stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or name.casefold().endswith(".md")):
+                    continue
+                safe_name = ("\\" not in name and all(unicodedata.category(char) != "Cc" for char in name))
+                safe_path = "/".join(("wiki", *prefix, name)) if safe_name else rel_dir
                 if name in collisions:
                     issues.append({"path": safe_path, "state": "unsafe-unresolvable", "reason": "path-collision"})
                     continue
                 if not safe_name:
-                    issues.append({"path": safe_path, "state": "unsafe-unresolvable", "reason": "unsafe-page-name"})
-                    continue
-                if name.startswith("."):
+                    issues.append({"path": rel_dir, "state": "unsafe-unresolvable", "reason": "unsafe-page-name"})
                     continue
                 child_rel = (*prefix, name)
                 child_path = "/".join(("wiki", *child_rel))
-                try:
-                    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                except OSError as exc:
-                    issues.append({"path": child_path, "state": "unstable" if _reason(exc) == "missing" else "operational-error", "reason": "page-entry-changed"})
-                    continue
                 if stat.S_ISLNK(info.st_mode):
                     issues.append({"path": child_path, "state": "unsafe-unresolvable", "reason": "symlink-page-path"})
                     continue
@@ -192,16 +243,18 @@ def _discover_pages(vault: Path) -> tuple[set[str], tuple[Any, ...], list[dict[s
             chain: list[int] = []
             try:
                 for part in rel_dir.split("/"):
-                    READS._check_siblings(fd, part)
+                    _check_siblings(fd, part)
                     fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
                     chain.append(fd)
-                if _stamp(os.fstat(fd)) != before_stamp or tuple(sorted(os.listdir(fd))) != before_names:
+                if _stamp(os.fstat(fd)) != before_stamp or _listing(fd) != before_names:
                     issues.append({"path": rel_dir, "state": "unstable", "reason": "page-set-changed"})
             except OSError:
                 issues.append({"path": rel_dir, "state": "unstable", "reason": "page-set-changed"})
             finally:
                 for child_fd in reversed(chain):
                     os.close(child_fd)
+        # Re-list the vault root even if its cached stamp appears unchanged.
+        READS._check_siblings(root_fd, "wiki")
         READS._verify_root(Path(os.path.abspath(vault)), root_chain)
         inventory = (tuple(sorted(files)), tuple(sorted(directory_state)))
         return files, inventory, issues
@@ -220,11 +273,11 @@ def _read_page(vault: Path, relative: str) -> tuple[bytes, str, tuple[int, ...]]
     opened: list[int] = []
     try:
         for part in parts[:-1]:
-            READS._check_siblings(fd, part)
+            _check_siblings(fd, part)
             fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
             opened.append(fd)
         name = parts[-1]
-        READS._check_siblings(fd, name)
+        _check_siblings(fd, name)
         try:
             descriptor = os.open(name, _FILE_FLAGS, dir_fd=fd)
         except OSError:
@@ -245,13 +298,13 @@ def _read_page(vault: Path, relative: str) -> tuple[bytes, str, tuple[int, ...]]
             verify_opened: list[int] = []
             try:
                 for part, original in zip(parts[:-1], opened):
-                    READS._check_siblings(verify_fd, part)
+                    _check_siblings(verify_fd, part)
                     child = os.open(part, _DIR_FLAGS, dir_fd=verify_fd)
                     verify_opened.append(child)
                     if _stamp(os.fstat(child)) != _stamp(os.fstat(original)):
                         raise READS.SourceChanged("wiki parent changed while page was read")
                     verify_fd = child
-                READS._check_siblings(verify_fd, name)
+                _check_siblings(verify_fd, name)
                 terminal = os.stat(name, dir_fd=verify_fd, follow_symlinks=False)
                 if _stamp(terminal) != _stamp(after):
                     raise READS.SourceChanged("wiki page changed while being read")
@@ -291,8 +344,8 @@ def _graph(records: dict[str, dict[str, Any]]) -> tuple[dict[str, list[dict[str,
     assets = {key: value for key, value in records.items() if value["kind"] == "asset"}
     for source in sources.values():
         try:
-            canonical = LEDGER.make_source_digest(source["locator"], source["contentHash"])
-            if canonical["id"] != source["id"]:
+            canonical = LEDGER.source_identity(source["locator"], source["contentHash"])
+            if canonical != source["id"]:
                 bad_assets[source["id"]] = "invalid-source-identity"
         except (ValueError, TypeError):
             bad_assets[source["id"]] = "invalid-source-identity"
@@ -446,6 +499,14 @@ def _refresh_impacts(selected: dict[str, dict[str, Any]], pages: dict[str, dict[
 
 
 def check(vault: Path, root_id: str, source_root: Path) -> dict[str, Any]:
+    token = _SIBLINGS.set({})
+    try:
+        return _check(vault, root_id, source_root)
+    finally:
+        _SIBLINGS.reset(token)
+
+
+def _check(vault: Path, root_id: str, source_root: Path) -> dict[str, Any]:
     """Compare exact selected-root bytes, declared provenance, and current page hashes."""
     if not isinstance(root_id, str) or not ROOT_ID.fullmatch(root_id):
         raise DriftInputError("--root-id must be a portable identifier")
@@ -475,7 +536,7 @@ def check(vault: Path, root_id: str, source_root: Path) -> dict[str, Any]:
         if root_validated and root_error == "missing":
             root_error = "unstable"
         root_state = "operational-error" if root_error == "missing" else _state(root_error)
-        issues.append({"state": root_state, "reason": "selected-root-unavailable"})
+        issues.append({"state": root_state, "reason": "selected-root-unavailable", "cause": root_error})
 
     for asset_id, asset in sorted(selected_assets.items()):
         item = {"id": asset_id, "rootId": root_id, "locator": asset["locator"], "state": "unchecked"}
@@ -530,15 +591,24 @@ def check(vault: Path, root_id: str, source_root: Path) -> dict[str, Any]:
     for values in observations.values():
         for observation in values:
             observations_for_source.setdefault(observation["sourceId"], []).append(observation)
+    discovery_failed = False
     try:
         all_pages, page_inventory, inventory_issues = _discover_pages(vault)
         issues.extend(inventory_issues)
     except (OSError, ValueError) as exc:
-        all_pages, page_inventory = set(), ((), ())
+        discovery_failed = True
+        all_pages, page_inventory, inventory_issues = set(), ((), ()), []
         code = _reason(exc)
         issues.append({"state": _state(code), "reason": "wiki-page-discovery-" + code})
     page_paths = all_pages | {baseline["page"] for baseline in baselines}
-    bundle_version = VALIDATOR._bundle_version(vault / "wiki", vault / "wiki")
+    bundle_version = None
+    if not discovery_failed:
+        bundle_version, bundle_error = VALIDATOR._bundle_version_info(vault / "wiki", vault / "wiki")
+        if bundle_error:
+            # Validator diagnostics can contain paths or YAML values. Never expose them.
+            cause = ("root-index-unreadable" if bundle_error.startswith("cannot read")
+                     else "invalid-root-index-frontmatter")
+            raise DriftInputError(cause)
     pages: dict[str, dict[str, Any]] = {}
     page_snapshots: dict[str, tuple[bytes, tuple[int, ...]] | None] = {}
     page_meta: dict[str, dict[str, Any]] = {}
@@ -546,6 +616,8 @@ def check(vault: Path, root_id: str, source_root: Path) -> dict[str, Any]:
         page = {"path": page_path, "state": "current", "claims": [], "sourceReferences": [], "baselines": [], "reviewReasons": []}
         pages[page_path] = page
         try:
+            if discovery_failed:
+                raise READS.ReadError("wiki discovery unavailable")
             raw, page_hash, stamp = _read_page(vault, page_path)
             page_snapshots[page_path] = (raw, stamp)
             metadata, error = _metadata(raw, page_path, bundle_version)
@@ -824,11 +896,11 @@ def check(vault: Path, root_id: str, source_root: Path) -> dict[str, Any]:
             pages[page_path]["reviewReasons"] = sorted(set(pages[page_path]["reviewReasons"] + ["page-identity-changed"]))
     try:
         final_pages, final_inventory, final_issues = _discover_pages(vault)
-        if final_inventory != page_inventory or final_pages != all_pages:
-            raise RuntimeError("page-set-changed")
         if final_issues != inventory_issues:
             issues.extend(final_issues)
             raise RuntimeError("page-set-invalid")
+        if final_inventory != page_inventory or final_pages != all_pages:
+            raise RuntimeError("page-set-changed")
     except (OSError, ValueError, RuntimeError):
         page_set_changed = True
         issues.append({"state": "unstable", "reason": "page-set-changed-during-check"})

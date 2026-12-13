@@ -42,7 +42,7 @@ ADAPTER = Adapter(
     notes=(
         "Cursor user rules live in its settings (Customize > Rules), not in a file, so connect writes no rules block; "
         "the MCP server's initialize instructions carry the wiki rules. Add the project rule snippet to a project only if you want them repeated there.",
-        "Restart Cursor or refresh the MCP servers in Customize so it loads the new `obsidian-wiki` server; Cursor asks for approval before each MCP tool call.",
+        "Restart Cursor or refresh the MCP servers in Customize so it loads the new `obsidian-wiki` server; Keep `wiki_batch_apply` and `wiki_batch_recover` on approval; broad approvals or auto-run settings can bypass prompts.",
         "Cursor also reads skills from ~/.agents/skills, ~/.claude/skills and ~/.codex/skills: a skill name already there is not installed again, and the preview names the directory. "
         "Rerun connect after that copy goes away (doctor reports it).",
         "If you turn on 'Sync Skills for Cloud Agents' in Cursor, it moves ~/.cursor/skills into its synced storage; rerun `doctor` afterwards, because the local copies are then reported missing.",

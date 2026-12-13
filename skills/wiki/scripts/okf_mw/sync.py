@@ -30,7 +30,7 @@ from pathlib import Path
 # Files to exclude from listings (hidden from generated indexes). Shared with
 # guard.py and validate.py so the three agree on what "generated" means.
 from okf_paths import LISTING_SKIP_FILES as SKIP_FILES, in_set
-from ownership import (ensure_git_metadata_safe, record_sync,
+from ownership import (adopt_unchanged, ensure_git_metadata_safe, record_sync,
                        validate_before_sync, verified_entries)
 
 
@@ -237,7 +237,7 @@ def _subdirs_at(directory_fd):
 
 
 def _read_page_at(directory_fd, name):
-    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
     fd = os.open(name, flags, dir_fd=directory_fd)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -372,7 +372,7 @@ def _read_index_at(directory_fd, name='index.md'):
         raise
     if not stat.S_ISREG(before.st_mode):
         raise OSError('existing index.md is not a regular file')
-    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
     fd = os.open(name, flags, dir_fd=directory_fd)
     try:
         opened = os.fstat(fd)
@@ -507,7 +507,7 @@ def _open_directory_at(wiki_dir, dirpath):
         raise
 
 
-def _sync_directory_pinned(wiki_dir, dirpath, dry_run, directory_fd):
+def _sync_directory_pinned(wiki_dir, dirpath, dry_run, directory_fd, adopt=True):
     """Sync a single directory under *wiki_dir*.
 
     Parameters
@@ -582,7 +582,7 @@ def _sync_directory_pinned(wiki_dir, dirpath, dry_run, directory_fd):
             before_hash, baseline_clean = validate_before_sync(
                 os.path.dirname(wiki_dir), rel + '/index.md', existing)
         except OSError as exc:
-            return ('ERROR', rel + '/index.md', str(exc))
+            return ('ERROR', rel + '/index.md', str(exc) + '; review obsidian-second-brain index-adopt')
         if dry_run:
             if not public_path_is_pinned():
                 return ('ERROR', rel + '/index.md', 'directory path changed during sync')
@@ -606,6 +606,13 @@ def _sync_directory_pinned(wiki_dir, dirpath, dry_run, directory_fd):
         if existing in (generated, unmarked_generated):
             if not public_path_is_pinned():
                 return ('ERROR', rel + '/index.md', 'directory path changed during sync')
+            if existing == generated and marker in existing and not dry_run and adopt:
+                try:
+                    adopt_unchanged(os.path.dirname(wiki_dir), rel + '/index.md',
+                                    (index_stat.st_dev, index_stat.st_ino), existing,
+                                    (os.fstat(directory_fd).st_dev, os.fstat(directory_fd).st_ino))
+                except OSError as exc:
+                    return ('ERROR', rel + '/index.md', str(exc))
             return ('OK', rel + '/index.md', 'unchanged')
         if marker not in existing:
             return ('ERROR', rel + '/index.md',
@@ -616,7 +623,7 @@ def _sync_directory_pinned(wiki_dir, dirpath, dry_run, directory_fd):
         before_hash, baseline_clean = validate_before_sync(
             os.path.dirname(wiki_dir), rel + '/index.md', existing)
     except OSError as exc:
-        return ('ERROR', rel + '/index.md', str(exc))
+        return ('ERROR', rel + '/index.md', str(exc) + '; review obsidian-second-brain index-adopt')
 
     if dry_run:
         file_count = len(_md_files(full_path))
@@ -646,7 +653,7 @@ def _sync_directory_pinned(wiki_dir, dirpath, dry_run, directory_fd):
             f'{dir_count} directories')
 
 
-def sync_directory(wiki_dir, dirpath, dry_run=False):
+def sync_directory(wiki_dir, dirpath, dry_run=False, adopt=True):
     """Sync a directory while pinning each path component without following symlinks."""
     _, root_error = _bundle_version_info(Path(wiki_dir) / 'index.md', Path(wiki_dir))
     if root_error:
@@ -657,7 +664,7 @@ def sync_directory(wiki_dir, dirpath, dry_run=False):
         rel = os.path.join('wiki', dirpath) if dirpath else 'wiki'
         return ('ERROR', rel, str(exc))
     try:
-        return _sync_directory_pinned(wiki_dir, dirpath, dry_run, directory_fd)
+        return _sync_directory_pinned(wiki_dir, dirpath, dry_run, directory_fd, adopt)
     finally:
         os.close(directory_fd)
 
@@ -675,6 +682,7 @@ def main():
     parser.add_argument('--json', action='store_true',
                         help='Print structured sync results and verified ownership changes')
 
+    parser.add_argument('--no-adopt', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     wiki_root = os.path.abspath(args.wiki_root)
@@ -711,7 +719,7 @@ def main():
                   file=sys.stderr)
             sys.exit(1)
         status, rel, detail = sync_directory(
-            wiki_dir, target_raw, dry_run=args.dry_run)
+            wiki_dir, target_raw, dry_run=args.dry_run, adopt=not args.no_adopt)
         results.append((status, rel, detail))
     else:
         # Walk the entire wiki tree
@@ -725,7 +733,7 @@ def main():
             dirpath = '' if rel_dir == '.' else rel_dir
 
             status, rel, detail = sync_directory(
-                wiki_dir, dirpath, dry_run=args.dry_run)
+                wiki_dir, dirpath, dry_run=args.dry_run, adopt=not args.no_adopt)
             results.append((status, rel, detail))
 
     if args.json:

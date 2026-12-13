@@ -160,7 +160,7 @@ The command prints the full record JSON (`freshness: unknown`, review
 `wiki-ledger` batch. To repair a stored record that `source-check` reports as
 `invalid-source-identity` (it can no longer be edited in place), publish a new
 record generated this way and point the claims and pages that cite the old ID at
-the new one. `--locator` is stored exactly as given. Local sources
+the new one. `--locator` is stored exactly as given. New source records refuse absolute paths, home-relative paths, Windows absolute paths and `file:` locators; use portable references instead. Existing records remain readable. Local sources
 recorded by `observe-inspect`/`observe-apply` use the portable locator
 `local:<root-id>/<percent-encoded relative path>`; prefer those commands for
 local roots because they also create the asset and observation records.

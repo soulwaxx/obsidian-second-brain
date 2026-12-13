@@ -8,7 +8,7 @@ import path from "node:path";
 const script = fileURLToPath(new URL("./obsidian-second-brain.py", import.meta.url));
 const bridge = fileURLToPath(new URL("./pi_wiki_tools.py", import.meta.url));
 const args = process.argv.slice(2);
-const native = args[0] === "--pi-tool";
+const native = args[0] === "--pi-tool" || args[0] === "--mcp-tool-read" || args[0] === "--mcp-tool-all";
 const mcp = args[0] === "mcp";
 const target = native ? bridge : script;
 const python = process.env.PYTHON || "python3";
@@ -72,7 +72,7 @@ if (!native && !mcp) {
   process.on("SIGINT", abort);
   process.on("SIGTERM", abort);
   try {
-    child = spawn(python, childArgs, { stdio: [STDIN_OPERATIONS.has(args[1]) ? "inherit" : "ignore", "pipe", "pipe"], detached: process.platform !== "win32", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
+    child = spawn(python, childArgs, { stdio: [STDIN_OPERATIONS.has(args[1]) ? "inherit" : "ignore", "pipe", "pipe"], detached: process.platform !== "win32", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", OSB_TOOL_CLIENT: args[0] === "--mcp-tool-all" ? "mcp-all" : args[0] === "--mcp-tool-read" ? "mcp-read" : "pi" } });
   } catch (error) {
     finish(failure("process-start", "Unable to start the Python tool process", null));
   }
@@ -129,7 +129,7 @@ function failure(code, message, processCode) {
 }
 
 // `mcp` subcommand: stdio MCP server (newline-delimited JSON-RPC 2.0). Every tool call
-// runs `--pi-tool` in a child launcher, so validation, the deadline and the output caps
+// runs the client-aware bridge in a child launcher, so validation, the deadline and the output caps
 // are the Pi tools' own. stdout carries protocol messages only.
 const MCP_VERSIONS = ["2025-11-25", "2025-06-18", "2024-11-05"]; // newest first; tested in tests/mcp-server.mjs
 const MCP_MAX_MESSAGE = 256 * 1024;
@@ -186,7 +186,7 @@ const READ_TOOLS = [
       query: { type: "string", minLength: 1, maxLength: 4000 }, vault: vaultInput,
       limit: { type: "integer", minimum: 1, maximum: 100 }, hybrid: { type: "boolean" },
       ollamaUrl: { type: "string", minLength: 1, maxLength: 300 }, ollamaModel: { type: "string", minLength: 1, maxLength: 200 },
-      timeout: { type: "number", minimum: 0.1, maximum: 30 } } } },
+      timeout: { type: "number", minimum: 0.1, maximum: 20 } } } },
   { name: "wiki_outline", title: "Wiki outline", operation: "outline",
     annotations: READ_ONLY,
     description: "Return hash-bound outline labels and source coordinates for one visible wiki Markdown page; use expectedHash for pagination.",
@@ -356,7 +356,7 @@ function serveMcp() {
     // forwards its marker on stderr; the watchdog stands down then. Cancellation or EOF still stop the call.
     const watchdog = setTimeout(() => { timedOut = true; if (call.child) terminateCall(call); }, DEADLINE + 1500);
     try {
-      call.child = spawn(process.execPath, [launcher, "--pi-tool", tool.operation, ...(tool.stdin ? [] : [JSON.stringify(toolArgs)])],
+      call.child = spawn(process.execPath, [launcher, `--mcp-tool-${profileName}`, tool.operation, ...(tool.stdin ? [] : [JSON.stringify(toolArgs)])],
         { stdio: [tool.stdin ? "pipe" : "ignore", "pipe", tool.resumable ? "pipe" : "ignore"], env: process.env });
     } catch {
       return settle(failed("process-start", "Unable to start the packaged wiki tool"));

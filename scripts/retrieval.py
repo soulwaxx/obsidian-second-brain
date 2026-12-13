@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import re
+import time
 from pathlib import Path
 import urllib.error
 import urllib.request
@@ -11,6 +12,7 @@ import urllib.request
 from module_loading import load_source
 from loopback_url import validate_loopback_url
 import semantic_profiles as _profiles
+import retrieval_reads
 
 _index_module = load_source("bm25_index", str(Path(__file__).with_name("bm25-index.py")))
 DEFAULT_INDEX = Path(".vault-meta/retrieval/bm25.json")
@@ -129,9 +131,11 @@ def semantic_cache_coverage(vault):
     The installed model identity is not checked (that needs the service); search reports it."""
     chunk_module = _chunk_module()
     vault = Path(vault)
-    cached = chunk_module.read_coverage(_safe_cache_path(vault))
+    cache_path = _safe_cache_path(vault)
+    cached = chunk_module.read_coverage(cache_path)
     if cached is None:
         return None
+    identity = chunk_module.read_identity(cache_path)
     # Only eligible pages are opened (the checks of _page_list: under wiki/, no symlink, regular file);
     # a cache key that is not one (absolute, "..", FIFO, symlink, vanished) is never opened.
     eligible = []
@@ -139,7 +143,7 @@ def semantic_cache_coverage(vault):
     for path in chunk_module._page_list(vault):
         relative = path.relative_to(vault).as_posix()
         eligible.append(relative)
-        if relative not in cached:
+        if relative not in cached or identity is None:
             continue
         try:
             source = _index_module.projection.read_source(path)
@@ -267,12 +271,16 @@ def semantic_candidates(query, vault, endpoint, model, timeout, coverage=None, p
     A ``coverage`` dict is filled from the cache before any query embedding is requested. The query is
     embedded with the query prefix of the prompt profile whose vectors the cache holds (see
     ``_valid_semantic_pages`` for ``prompt``, ``status`` and ``follow_cache``)."""
+    deadline = time.monotonic() + timeout
     status = {} if status is None else status
     chunk_module, pages = _valid_semantic_pages(vault, model, endpoint, timeout, coverage, prompt, status, follow_cache)
     if not pages:
         return []
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("hybrid search deadline exceeded")
     url = chunk_module.local_endpoint(endpoint)
-    query_vector = chunk_module.embeddings([status["prompt"]["query"] + query[:MAX_QUERY_CHARS]], url, status["model"], timeout)[0]
+    query_vector = chunk_module.embeddings([status["prompt"]["query"] + query[:MAX_QUERY_CHARS]], url, status["model"], remaining)[0]
     if not any(query_vector):
         raise ValueError("Ollama returned a zero query embedding")
     return score_semantic_pages(pages, query_vector, vault)
@@ -351,8 +359,8 @@ def hybrid_results(query, data, vault, lexical, endpoint, model, timeout, limit,
             _, similarity, _, chunk = semantic_info
             start, end = chunk["start"], chunk["end"]
             source = chunk["source"]
-            line_start = source.count("\n", 0, start) + 1
-            line_end = source.count("\n", 0, end) + (1 if end == 0 or source[end - 1:end] != "\n" else 0)
+            line_start = retrieval_reads._line(source, start)
+            line_end = retrieval_reads._line(source, end - 1) if end > start else line_start
             excerpt = " ".join(chunk.get("displaySource", source)[start:end].split())
             if len(excerpt) > 360:
                 excerpt = excerpt[:359].rstrip() + "…"
@@ -366,9 +374,9 @@ def hybrid_results(query, data, vault, lexical, endpoint, model, timeout, limit,
             date = DATE.search(query)
             excerpt, line_start, line_end = _index_module.projection.excerpt(
                 text, _index_module.tokens(query), historical=bool(date), iso_date=date.group() if date else None)
-            lines = text.splitlines(keepends=True)
-            start = sum(map(len, lines[:line_start - 1]))
-            end = sum(map(len, lines[:line_end]))
+            lines = retrieval_reads._lines(text)
+            start = lines[line_start - 1][0]
+            end = lines[line_end - 1][1]
             output.append({"page": page, "score": fused, "semanticScore": None,
                            "start": start, "end": end, "lineStart": line_start, "lineEnd": line_end,
                            "excerpt": excerpt, "match": "bm25"})

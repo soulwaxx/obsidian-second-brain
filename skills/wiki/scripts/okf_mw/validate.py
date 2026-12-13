@@ -33,6 +33,7 @@ import argparse
 import json
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -102,8 +103,8 @@ _STRICT_VERSION = "0.3"
 def _has_root_index(directory: Path) -> bool:
     try:
         with os.scandir(directory) as entries:
-            return any(entry.name.casefold() == "index.md" and entry.is_file(follow_symlinks=False)
-                       for entry in entries)
+            # Presence selects this bundle even if the reserved entry is invalid.
+            return any(entry.name.casefold() == "index.md" for entry in entries)
     except OSError:
         return False
 
@@ -115,7 +116,8 @@ def _find_wiki_dir(file_path: Path) -> Path | None:
     bundle root, so the outermost candidate wins. None (e.g. a temp draft)
     keeps the lenient v0.2 rules.
     """
-    for parent in reversed(file_path.resolve().parents):
+    # Resolve directory aliases but do not follow the file being validated.
+    for parent in reversed((file_path.parent.resolve() / file_path.name).parents):
         if parent.name.casefold() == "wiki" and _has_root_index(parent):
             return parent
     return None
@@ -127,13 +129,39 @@ def _bundle_version_info(file_path: Path, wiki_dir: Path | None = None) -> tuple
     if wiki_dir is None:
         return None, None
     try:
-        with os.scandir(wiki_dir) as entries:
-            for entry in entries:
-                if entry.name.casefold() == "index.md" and entry.is_file(follow_symlinks=False):
-                    text = Path(entry.path).read_text(encoding="utf-8")
-                    break
-            else:
-                return None, None
+        # Pin the directory and open the selected regular file without following
+        # a replacement symlink or blocking on a replacement FIFO.
+        dir_fd = os.open(wiki_dir, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            directory = os.fstat(dir_fd)
+            with os.scandir(dir_fd) as entries:
+                for entry in entries:
+                    if entry.name.casefold() == "index.md":
+                        name = entry.name
+                        before = entry.stat(follow_symlinks=False)
+                        if not stat.S_ISREG(before.st_mode):
+                            raise OSError("root index is not a regular file")
+                        fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) |
+                                     getattr(os, "O_NONBLOCK", 0), dir_fd=dir_fd)
+                        try:
+                            opened = os.fstat(fd)
+                            if (not stat.S_ISREG(opened.st_mode) or
+                                    (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino)):
+                                raise OSError("root index changed while being opened")
+                            with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as stream:
+                                text = stream.read()
+                        finally:
+                            os.close(fd)
+                        after = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                        public_dir = os.stat(wiki_dir)
+                        if ((after.st_dev, after.st_ino) != (opened.st_dev, opened.st_ino) or
+                                (public_dir.st_dev, public_dir.st_ino) != (directory.st_dev, directory.st_ino)):
+                            raise OSError("root index path changed while being read")
+                        break
+                else:
+                    return None, None
+        finally:
+            os.close(dir_fd)
     except (OSError, UnicodeError) as exc:
         return None, f"cannot read root index frontmatter: {exc}"
     if not _has_frontmatter_delimiters(text):
@@ -732,6 +760,10 @@ def validate_file(
         )
 
     filename = path.name
+    bundle = Path(wiki_dir) if wiki_dir else _find_wiki_dir(path)
+    version, root_error = _bundle_version_info(path, bundle)
+    if root_error:
+        return _result([{"field": "root index", "message": root_error}])
 
     # Read file content
     try:
@@ -744,11 +776,6 @@ def validate_file(
         return _result(
             [{"field": "file", "message": f"cannot read file as UTF-8: {e}"}]
         )
-
-    bundle = Path(wiki_dir) if wiki_dir else _find_wiki_dir(path)
-    version, root_error = _bundle_version_info(path, bundle)
-    if root_error:
-        return _result([{"field": "root index", "message": root_error}])
 
     reserved = in_set(filename, RESERVED_WIKI_FILES)
 

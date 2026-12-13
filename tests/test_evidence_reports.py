@@ -43,6 +43,21 @@ class EvidenceReportTests(unittest.TestCase):
             self.assertEqual(page["references"][0]["state"], expected)
             self.assertEqual("invalid-legacy-provenance" in page["issues"], version == "0.3")
 
+    def test_invalid_present_root_is_reported_instead_of_legacy_classification(self):
+        wiki = self.vault / "wiki"
+        (wiki / "page.md").write_text("---\ntype: Note\nsources: [old-source]\n---\n")
+        root = wiki / "index.md"
+        self.assertEqual(MODULE.build_report(self.vault)["pages"][0]["references"][0]["state"],
+                         "legacy-source-unchecked")
+        for content in ('---\nokf_version: "9.9"\n---\n', '---\nokf_version: [\n---\n'):
+            root.write_text(content)
+            with self.assertRaisesRegex(MODULE.ReportError, "invalid root index frontmatter"):
+                MODULE.build_report(self.vault)
+        root.unlink()
+        root.symlink_to(wiki / "page.md")
+        with self.assertRaisesRegex(MODULE.ReportError, "cannot read root index frontmatter"):
+            MODULE.build_report(self.vault)
+
     def write_record(self, record):
         path = self.vault / LEDGER.record_path(record)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -85,7 +100,7 @@ class EvidenceReportTests(unittest.TestCase):
         self.assertFalse((self.vault / "wiki/meta/evidence").exists())
 
     def test_as_of_staleness_review_and_source_reference_checks(self):
-        source = LEDGER.make_source("file:///notes/source.txt", b"snapshot", freshness="stale")
+        source = LEDGER.make_source("https://example.test/notes/source.txt", b"snapshot", freshness="stale")
         self.write_record(source)
         claim = LEDGER.make_claim("claim-one", "A claim", support=[source["id"]],
                                   contradictions=["source-000000000000000000000000"])
@@ -297,7 +312,7 @@ class EvidenceReportTests(unittest.TestCase):
         outside = self.root / "outside"
         evidence = outside / "meta/evidence"
         evidence.mkdir(parents=True)
-        record = LEDGER.make_source("file:///OUTSIDE-PRIVATE-LOCATION", b"outside")
+        record = LEDGER.make_source("https://example.test/OUTSIDE-PRIVATE-LOCATION", b"outside")
         outside_record = evidence / f"{record['id']}.json"
         outside_record.write_text(json.dumps(record), encoding="utf-8")
         outside_before = self.snapshot(outside)

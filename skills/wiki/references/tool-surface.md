@@ -82,7 +82,7 @@ Do not set the
 extension already uses the configured one.
 
 - Pi, omp, and Claude Code may run the package CLI through the package-relative
-  launcher procedure in [focused workflows](focused-workflows.md#run-the-package-cli)
+  launcher procedure in [focused workflows](cli-launcher.md#run-the-package-cli)
   only when the read tools cannot be reached (for example the server is disabled).
 - An MCP-only agent has no CLI fallback and no package path. If the read tools
   are not listed, say the wiki server is not connected and stop; do not read or
@@ -131,6 +131,7 @@ an MCP-only agent.
 
 These need the package scripts, a lifecycle hook, or a local app. For an
 MCP-only agent each is **not available here; run it from Claude, Pi or the CLI**:
+deleting, moving, and renaming pages (the batch tools only create or replace pages),
 vault setup and configuration, retrieval index builds (including semantic
 chunks), source capture, source observations and baselines, evidence-ledger
 batches, the `source-record` generator, evidence reports, link-graph lint and the link-compatibility audit,

@@ -147,7 +147,7 @@ def resolve_path(path: Path, directory: bool = False) -> Path:
     return Path(os.path.realpath(path)) if directory else Path(os.path.realpath(path.parent)) / path.name
 
 
-def write_atomic(path: Path, data: bytes, mode: int) -> None:
+def write_atomic(path: Path, data: bytes, mode: int, expected_before: bytes | None) -> None:
     """Temp file in the destination directory, fsync, then rename over the target."""
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.osb-")
     try:
@@ -156,6 +156,8 @@ def write_atomic(path: Path, data: bytes, mode: int) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.chmod(temp, mode)
+        if read_file(path) != expected_before:
+            raise ConnectError("destination-changed", f"{path} changed during staging")
         os.replace(temp, path)
     except BaseException:
         try:
@@ -192,6 +194,8 @@ def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 def parse_config(fmt: str, text: str | None, path: Path | None = None) -> dict[str, Any]:
     if text is None or not text.strip():
         return {}
+    if fmt == "json" and text.startswith("\ufeff"):
+        raise Refusal("config-unparseable", f"cannot merge into {path or 'config'}: UTF-8 BOM is not supported; remove it by hand", path)
     try:
         if fmt == "json":
             doc = json.loads(text, object_pairs_hook=_no_duplicates)
@@ -334,9 +338,11 @@ def _indent(text: str | None) -> int | str:
 def dump_config(fmt: str, doc: dict[str, Any], text: str | None) -> str:
     if fmt == "json":
         out = json.dumps(doc, indent=_indent(text), ensure_ascii=False)
-        return out + "\n" if text is None or text.endswith("\n") else out
+        out = out + "\n" if text is None or text.endswith("\n") else out
+        return out.replace("\n", "\r\n") if text and "\r\n" in text else out
     import yaml
-    return yaml.safe_dump(doc, sort_keys=False, allow_unicode=True, default_flow_style=False)
+    out = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True, default_flow_style=False)
+    return out.replace("\n", "\r\n") if text and "\r\n" in text else out
 
 
 def _toml_key(key: str) -> str:
@@ -432,9 +438,13 @@ def _toml_regions(text: str, table: tuple[str, ...]) -> list[tuple[int, int, boo
 def cut_block(text: str, start: int, end: int) -> str:
     """Remove a marked block together with the one blank line that separated it, undoing an append."""
     head, tail = text[:start], text[end:]
-    if head.endswith("\n\n"):
+    if head.endswith("\r\n\r\n"):
+        head = head[:-2]
+    elif head.endswith("\n\n"):
         head = head[:-1]
-    if tail.startswith("\n"):
+    if tail.startswith("\r\n"):
+        tail = tail[2:]
+    elif tail.startswith("\n"):
         tail = tail[1:]
     return head + tail
 
@@ -453,6 +463,8 @@ def toml_cut(text: str, table: tuple[str, ...], insert: str | None = None) -> st
         head, tail = text[:start], text[end:]
         if insert and index == place:
             text = head + insert + tail
+        elif head.endswith("\r\n\r\n"):
+            text = head[:-2] + tail
         elif head.endswith("\n\n"):
             text = head[:-1] + tail
         elif not head and tail.startswith("\n"):
@@ -515,10 +527,11 @@ def merge_config(fmt: str, text: str | None, key_path: tuple[str, ...], name: st
     if current is not None and entry_hash(current) != owned:
         raise Refusal("entry-differs", f"{path or 'config'}: the entry {name!r} that connect wrote was changed afterwards (by hand or by the agent, for example a saved tool approval); connect will not overwrite it, so update or remove it by hand", path)
     if fmt == "toml":
-        block = toml_block(key_path, name, entry)
         body = text or ""
+        nl = "\r\n" if "\r\n" in body else "\n"
+        block = toml_block(key_path, name, entry).replace("\n", nl)
         if current is None:
-            new_text = body + ("" if not body or body.endswith("\n") else "\n") + ("\n" if body.strip() else "") + block
+            new_text = body + ("" if not body or body.endswith("\n") else nl) + (nl if body.strip() else "") + block
         else:
             new_text = toml_cut(body, (*key_path, name), block)
             if new_text is None:
@@ -610,6 +623,24 @@ def merge_extras(fmt: str, text: str | None, extras: tuple[ExtraEntry, ...], old
         return text, records
     ensure_rewrite_safe(fmt, text, path)
     return dump_config(fmt, doc, text), records
+
+
+def check_opencode_shadow(doc: dict[str, Any], path: Path) -> None:
+    mcp = doc.get("mcp")
+    servers = mcp.get("servers") if isinstance(mcp, dict) else None
+    if isinstance(servers, dict) and "obsidian-wiki" in servers:
+        raise Refusal("entry-differs", f"{path}: native mcp.servers.obsidian-wiki shadows the entry; resolve it by hand", path)
+
+
+def check_opencode_permissions(doc: dict[str, Any], extras: tuple[ExtraEntry, ...], path: Path) -> None:
+    permission = doc.get("permission")
+    if not isinstance(permission, dict):
+        return
+    for extra in extras:
+        matches = [(key, value) for key, value in permission.items()
+                   if re.fullmatch(re.escape(key).replace(r"\*", ".*").replace(r"\?", "."), extra.name)]
+        if matches and matches[-1][1] not in ("ask", "deny"):
+            raise Refusal("extra-differs", f"{path}: later permission rule {matches[-1][0]!r} overrides {extra.name}; change it by hand", path)
 
 
 def remove_extras(fmt: str, text: str | None, olds: dict[tuple[tuple[str, ...], str], dict[str, Any]],
@@ -709,7 +740,8 @@ def _mcp_valid(item: Any) -> bool:
 
 def _rules_valid(item: Any) -> bool:
     return (isinstance(item, dict) and _absolute(item.get("path")) and isinstance(item.get("blockSha256"), str)
-            and isinstance(item.get("createdFile"), bool) and isinstance(item.get("header", ""), str))
+            and isinstance(item.get("createdFile"), bool) and isinstance(item.get("header", ""), str)
+            and item.get("appendSeparator", "") in ("", "\n", "\n\n", "\r\n", "\r\n\r\n"))
 
 
 def _skills_valid(item: Any) -> bool:
@@ -1016,9 +1048,15 @@ def plan_mcp(adapter: Adapter, ctx: Context, planner: Planner, old: dict[str, An
                     ctx.notes.append(f"{adapter.name}: {kept_name} in {path} was changed after connect; it stays")
             new_text = text if keep_entry else merge_config(fmt, text, key_path, name, None, old["entrySha256"], created, path, created_keys)
         else:
+            if old and old.get("adopted") and lookup(parse_config(fmt, text, path), key_path, name, path) != entry:
+                raise Refusal("entry-differs", f"{path}: adopted entry {name!r} differs; update it by hand", path)
+            if adapter.name == "opencode":
+                check_opencode_shadow(parse_config(fmt, text, path), path)
             new_text = entry_text = merge_config(fmt, text, key_path, name, entry, old["entrySha256"] if old else None, created, path)
             if target.extra:
                 new_text, extra_records = merge_extras(fmt, new_text, target.extra, olds, path)
+                if adapter.name == "opencode":
+                    check_opencode_permissions(parse_config(fmt, new_text, path), target.extra, path)
     except Refusal as refusal:
         if entry is not None:
             refusal.snippet = render_snippet(fmt, key_path, name, entry, target.extra)
@@ -1076,24 +1114,39 @@ def plan_rules(adapter: Adapter, ctx: Context, planner: Planner, old: dict[str, 
     if ctx.remove:
         if span is None:
             return None
-        remaining = cut_block(text, span[0], span[1])
+        separator = old.get("appendSeparator")
+        if separator is not None and text[:span[0]].endswith(separator):
+            head = text[:span[0]]
+            tail = text[span[1]:]
+            nl = "\r\n" if "\r\n" in text else "\n"
+            remaining = (head[:-len(separator)] if separator else head) + (tail[len(nl):] if tail.startswith(nl) else tail)
+        else:
+            remaining = cut_block(text, span[0], span[1])
         # The file goes only when it still holds nothing but the header connect wrote with the block.
         only_ours = created and remaining.strip() == old.get("header", "").strip()
         planner.set(path, "rules", adapter.name, None if only_ours else remaining.encode("utf-8"))
         return None
     body = rules_body(ctx.vault, ctx.config_file)
-    block = rules_block(body)
+    nl = "\r\n" if text and "\r\n" in text else "\n"
+    block = rules_block(body).replace("\n", nl)
     header = (adapter.rules.header or "") if text is None else (old or {}).get("header", "")
+    separator = (old or {}).get("appendSeparator")
+    if old is None and span is not None:
+        shared = next((record["rules"] for record in ctx.manifest["agents"].values()
+                       if record.get("rules") and record["rules"]["path"] == str(path)), None)
+        separator = (shared or {}).get("appendSeparator")
+        if separator is None and path in planner.ops:
+            separator = planner.ops[path].detail.get("appendSeparator")
     if text is None:
         new_text = (header.rstrip("\n") + "\n\n" if header.strip() else "") + block + "\n"
-    elif not text.strip():
-        new_text = block + "\n"
     elif span is None:
-        new_text = text.rstrip("\n") + "\n\n" + block + "\n"
+        separator = nl if text.endswith("\n") else nl + nl if text else ""
+        new_text = text + separator + block + nl
     else:
         new_text = text[:span[0]] + block + text[span[1]:]
-    planner.set(path, "rules", adapter.name, new_text.encode("utf-8"), backup=True, block=block, **({"header": header} if text is None and header else {}))
-    return {"path": str(path), "blockSha256": sha256(block), "createdFile": created, "header": header}
+    planner.set(path, "rules", adapter.name, new_text.encode("utf-8"), backup=True, block=block, **({"appendSeparator": separator} if separator is not None else {}),
+                **({"header": header} if text is None and header else {}))
+    return {"path": str(path), "blockSha256": sha256(block), "createdFile": created, "header": header, **({"appendSeparator": separator} if separator is not None else {})}
 
 
 def pi_package_installed(home: Path) -> bool:
@@ -1465,7 +1518,7 @@ def apply_plan(ctx: Context, planner: Planner, plan_hash: str, agents: list[str]
             path.unlink()
         else:
             ensure_parent(path, created_dirs, 0o700 if private else None)
-            write_atomic(path, after, mode)
+            write_atomic(path, after, mode, before)
         written.append((path, before, after, mode))
         if read_file(path) != after:
             raise ConnectError("verify-failed", f"{path} does not match the written content")
@@ -1506,8 +1559,8 @@ def apply_plan(ctx: Context, planner: Planner, plan_hash: str, agents: list[str]
                     path.unlink()
                 else:
                     ensure_parent(path, created_dirs)
-                    write_atomic(path, before, mode)
-            except (OSError, Refusal):
+                    write_atomic(path, before, mode, after)
+            except (OSError, Refusal, ConnectError):
                 conflicts.append(str(path))
         for directory in reversed(created_dirs):
             try:
@@ -1607,6 +1660,41 @@ def evaluate(record: dict[str, Any], probes: dict[str, str | None] | None = None
     if not os.access(record["node"], os.X_OK):
         reasons.append({"code": "node-missing", "detail": record["node"]})
     reasons += _entry_state(record)
+    if adapter is not None and adapter.mcp and adapter.mcp.extra and record.get("mcp"):
+        item = record["mcp"]
+        try:
+            raw = read_file(Path(item["path"]))
+            doc = parse_config(item["format"], None if raw is None else raw.decode("utf-8"))
+            if adapter.name == "opencode":
+                check_opencode_shadow(doc, Path(item["path"]))
+                check_opencode_permissions(doc, adapter.mcp.extra, Path(item["path"]))
+            owned_extras = {(tuple(x["keyPath"]), x["name"]) for x in item.get("extras", [])}
+            for extra in adapter.mcp.extra:
+                if (tuple(extra.key_path), extra.name) in owned_extras:
+                    continue  # _entry_state reports drift for owned extras
+                value, scalar = _extra_state(doc, tuple(extra.key_path), extra.name)
+                if value != extra.value and value not in extra.accept and scalar not in extra.accept:
+                    reasons.append({"code": "mcp-policy-outdated", "detail": f"{item['path']}: {extra.name} needs approval; rerun connect {adapter.name}"})
+        except Refusal as exc:
+            if exc.code in ("entry-differs", "extra-differs"):
+                reasons.append({"code": "mcp-policy-outdated", "detail": str(exc)})
+        except UnicodeError:
+            pass  # _entry_state already reports unreadable config
+    if adapter is not None and adapter.name == "codex" and record.get("mcp"):
+        item = record["mcp"]
+        try:
+            raw = read_file(Path(item["path"]))
+            doc = parse_config(item["format"], None if raw is None else raw.decode("utf-8"))
+            entry = lookup(doc, tuple(item["keyPath"]), item["name"])
+            if entry is not None and entry_hash(entry) == item["entrySha256"]:
+                desired = adapter.mcp.entry(["node"], {})
+                tools = entry.get("tools")
+                if (entry.get("tool_timeout_sec") != desired["tool_timeout_sec"] or not isinstance(tools, dict) or
+                        any(not isinstance(tools.get(name), dict) or tools[name].get("approval_mode") != "prompt"
+                            for name in desired["tools"])):
+                    reasons.append({"code": "mcp-policy-outdated", "detail": "Codex wiki approval/timeout settings changed; rerun connect codex"})
+        except (Refusal, UnicodeError):
+            pass  # _entry_state already reports unreadable config
     item = record.get("rules")
     if item:
         try:
@@ -1705,8 +1793,14 @@ def _agent_status(adapter: Adapter | None, record: dict[str, Any] | None, home: 
                 target = adapter.mcp
                 path = resolve_path(literal_location(target.path, home))
                 raw = read_file(path)
-                merge_config(target.format, None if raw is None else raw.decode("utf-8"), tuple(target.key_path), target.name,
-                             target.entry(mcp_command(PACKAGE_ROOT), {"PYTHON": sys.executable}), None, raw is None, path)
+                if adapter.name == "opencode":
+                    check_opencode_shadow(parse_config(target.format, None if raw is None else raw.decode("utf-8"), path), path)
+                text = merge_config(target.format, None if raw is None else raw.decode("utf-8"), tuple(target.key_path), target.name,
+                                    target.entry(mcp_command(PACKAGE_ROOT), {"PYTHON": sys.executable}), None, raw is None, path)
+                if target.extra:
+                    merged, _ = merge_extras(target.format, text, target.extra, {}, path)
+                    if adapter.name == "opencode":
+                        check_opencode_permissions(parse_config(target.format, merged, path), target.extra, path)
             except (Refusal, UnicodeError) as exc:
                 state = "manual-only"
                 reasons = [{"code": getattr(exc, "code", "config-unparseable"), "detail": str(exc)}]
@@ -1756,7 +1850,7 @@ def adapter_extras(adapters: list[Adapter], ctx: Context) -> tuple[list[dict[str
     body = rules_body(ctx.vault, ctx.config_file)
     snippets = [{"agent": adapter.name, "title": snippet.title, "destination": snippet.destination,
                  "content": snippet.content.replace("{{rules}}", body)} for adapter in adapters for snippet in adapter.snippets]
-    notes = [f"{adapter.name}: {note}" for adapter in adapters for note in adapter.notes]
+    notes = [] if ctx.remove else [f"{adapter.name}: {note}" for adapter in adapters for note in adapter.notes]
     return snippets + ctx.snippets, notes + ctx.notes
 
 

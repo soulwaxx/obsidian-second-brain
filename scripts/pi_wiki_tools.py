@@ -87,8 +87,8 @@ def validate(operation: str, params: dict[str, Any]) -> None:
             raise ValueError("hybrid must be boolean")
         if type(params.get("limit", 10)) is not int or not 1 <= params.get("limit", 10) <= 100:
             raise ValueError("limit must be between 1 and 100")
-        if type(params.get("timeout", 8.0)) not in {int, float} or not 0.1 <= params.get("timeout", 8.0) <= 30:
-            raise ValueError("timeout must be between 0.1 and 30 seconds")
+        if type(params.get("timeout", 8.0)) not in {int, float} or not 0.1 <= params.get("timeout", 8.0) <= 20:
+            raise ValueError("timeout must be between 0.1 and 20 seconds")
         for key, maximum in (("ollamaUrl", 300), ("ollamaModel", 200)):
             if key in params and (not isinstance(params[key], str) or not 1 <= len(params[key]) <= maximum):
                 raise ValueError(f"{key} has invalid length")
@@ -146,7 +146,7 @@ def selected_vault(params: dict[str, Any], config: dict[str, Any] | None) -> Pat
     return cli.resolve_vault(explicit, config)
 
 
-def run(operation: str, params: dict[str, Any]) -> dict[str, Any]:
+def run(operation: str, params: dict[str, Any], client: str = "pi") -> dict[str, Any]:
     explicit_read_vault = operation in {"read", "outline"} and params.get("vault") is not None
     if explicit_read_vault:
         config_file, config, config_error = None, None, None
@@ -157,7 +157,7 @@ def run(operation: str, params: dict[str, Any]) -> dict[str, Any]:
         if params.get("vault") is not None and (not isinstance(params["vault"], str) or not os.path.isabs(params["vault"])):
             raise ValueError("vault must be an absolute path")
         vault = selected_vault(params, config)
-        payload = cli.doctor(config_file, config, config_error, vault)
+        payload = cli.doctor(config_file, config, config_error, vault, client=client)
         return {"operation": operation, "ok": config_error is None, "payload": payload,
                 **({"code": "invalid-config", "message": "Selected integration config is invalid; see payload.config.error"} if config_error else {})}
     if config_file is not None and params.get("vault") is None and not os.environ.get("OBSIDIAN_VAULT_PATH", "").strip() and config_error:
@@ -170,9 +170,10 @@ def run(operation: str, params: dict[str, Any]) -> dict[str, Any]:
         if len(query) > cli.RETRIEVAL_MODULE.MAX_QUERY_CHARS:
             return fail(operation, "invalid-query", f"query exceeds {cli.RETRIEVAL_MODULE.MAX_QUERY_CHARS} characters")
         # features.semantic supplies the defaults (hybrid when enabled, model, URL, timeout, profile); a per-call value wins.
+        effective_timeout = min(params.get("timeout", cli.semantic_settings(None if config_error else config)["queryTimeout"]), 20)
         payload = cli.search(vault, query, params.get("limit", 10), params.get("hybrid"),
-                             params.get("ollamaUrl"), params.get("ollamaModel"), params.get("timeout"),
-                             None if config_error else config)
+                             params.get("ollamaUrl"), params.get("ollamaModel"), effective_timeout,
+                             None if config_error else config, deadline_alarm=True)
         return {"operation": operation, "ok": True, "payload": payload}
     reads = cli.READS_MODULE
     page = params["page"]
@@ -256,7 +257,7 @@ def main() -> int:
             if not isinstance(params, dict):
                 raise ValueError("tool parameters must be an object")
             validate(operation, params)
-            result = run_batch(operation, params) if operation in BATCH_OPERATIONS else run(operation, params)
+            result = run_batch(operation, params) if operation in BATCH_OPERATIONS else run(operation, params, client=os.environ.get("OSB_TOOL_CLIENT") if os.environ.get("OSB_TOOL_CLIENT") in {"mcp-read", "mcp-all"} else "pi")
     except ModuleNotFoundError as exc:
         missing = "markdown-it-py is missing; install the shipped requirements.txt" if exc.name in {"markdown_it", "mdurl"} else "A required Python dependency is missing"
         result = fail(operation, "dependency-missing", missing)

@@ -42,6 +42,63 @@ class EvaluationTests(unittest.TestCase):
                 "hash": hashlib.sha256(source.encode()).hexdigest(), "evidence": spans}]}]}
         return source, gold
 
+    def test_evaluator_bm25_and_hybrid_lexical_evidence_use_physical_lines(self):
+        for separator in ("\u2028", "\f"):
+            with self.subTest(separator=repr(separator)), tempfile.TemporaryDirectory() as tmp:
+                vault = Path(tmp)
+                (vault / "wiki").mkdir()
+                source = "Heading" + separator + " context\n\nCurrent timeout is 30 seconds.\n"
+                (vault / "wiki/value.md").write_text(source)
+                other = "Unrelated semantic content."
+                (vault / "wiki/zother.md").write_text(other)
+                gold = {"version": 1, "revision": "physical-lines", "intents": [{"id": "value",
+                    "split": "held-out", "category": "fact", "intent": "current",
+                    "queries": {"en": "current timeout", "it": "current timeout"},
+                    "targets": [{"path": "wiki/value.md", "hash": E.digest(source.encode()), "evidence": [
+                        {"start": 0, "end": source.index("Current"), "text": source[:source.index("Current")], "label": "neither", "supportsAnswer": False},
+                        {"start": source.index("Current"), "end": len(source), "text": source[source.index("Current"):], "label": "current", "supportsAnswer": True}]}]}]}
+                E.CLI.INDEX_MODULE.build(vault)
+                chunk = {"start": 0, "end": len(other), "source": other, "vector": [1.0]}
+                semantic = [("wiki/zother.md", 1.0, 0, chunk)]
+                cache = E.cache_provenance(vault)
+                cache["chunks.json"] = {"settings": {}}
+                with patch.object(E, "cache_provenance", return_value=cache), \
+                     patch.object(E, "model_metadata", return_value={}), \
+                     patch.object(E.CHUNKS, "model_digest", return_value="fixture"), \
+                     patch.object(E.CHUNKS, "embeddings", return_value=[[1.0]]), \
+                     patch.object(E.R, "_valid_semantic_pages", return_value=(None, {"wiki/zother.md": [chunk]})), \
+                     patch.object(E.R, "score_semantic_pages", return_value=semantic):
+                    report = E.evaluate(vault, gold, live=True, model="fixture")
+                for row in report["queries"]:
+                    bm25, hybrid = row["methods"]["bm25"], row["methods"]["rrf"]
+                    index = next(i for i, result in enumerate(hybrid["results"]) if result["path"] == "wiki/value.md")
+                    self.assertEqual(hybrid["results"][index]["match"], "bm25")
+                    self.assertEqual(bm25["results"][0]["excerpt"], hybrid["results"][index]["excerpt"])
+                    self.assertEqual(bm25["evidence"]["ku@1"], 1)
+                    self.assertEqual(hybrid["evidence"]["exposedLabels"][index], "current")
+                    self.assertEqual(hybrid["evidence"]["answerHit"], 1)
+                    result = dict(bm25["results"][0])
+                    line_start, line_end = result["lineStart"], result["lineEnd"]
+                    result.update(lineStart=1, lineEnd=1)
+                    self.assertEqual(E.evidence_metrics([result], gold["intents"][0], vault)["ku@1"], 1)
+                    result.update(lineStart=line_start, lineEnd=line_end, readRef={**result["readRef"], "expectedHash": "invalid"})
+                    self.assertEqual(E.evidence_metrics([result], gold["intents"][0], vault)["ku@1"], 1)
+                    result.pop("readRef")
+                    self.assertEqual(E.evidence_metrics([result], gold["intents"][0], vault)["ku@1"], 1)
+
+    def test_shortened_source_refuses_stale_line_span(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp)
+            source, gold = self.fixture(vault)
+            case = gold["intents"][0]
+            target = case["targets"][0]
+            result = {"path": target["path"], "lineStart": 3, "lineEnd": 3, "excerpt": "---",
+                      "readRef": {"page": target["path"], "expectedHash": E.digest(source.encode()),
+                                  "view": "current", "start": 15, "end": 19}}
+            (vault / target["path"]).write_text("Replacement line.\n")
+            with self.assertRaisesRegex(ValueError, "invalid or stale evidence line span"):
+                E.evidence_metrics([result], case, vault)
+
     def test_temporal_full_span_is_not_exposed_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
             vault = Path(tmp)

@@ -26,7 +26,7 @@ prompt profile) follows it for the same reason (``read_identity``).
 
 Prompt profiles (``semantic_profiles.py``): a model-specific query and document prefix. The document
 prefix is added to each embedded unit (never stored in the chunk text). Both prefixes are part of the
-cache namespace through ``input_scheme``: raw text keeps ``INPUT_SCHEME`` (existing caches stay valid),
+cache namespace through ``input_scheme``: raw text uses ``INPUT_SCHEME``,
 any prefix appends a digest of it, so a profile change re-embeds instead of mixing vector spaces.
 
 Model migration: when the served cache (``chunks.json``) was built for another model or scheme, ``build``
@@ -51,7 +51,7 @@ from loopback_url import validate_loopback_url
 
 _INDEX = load_source("bm25_index_for_chunks", str(Path(__file__).with_name("bm25-index.py")))
 CACHE_VERSION = 1
-INPUT_SCHEME = "current-strike-mask-raw-unit-pooled-v1"
+INPUT_SCHEME = "current-strike-mask-raw-unit-pooled-v2"
 _UNSET = object()
 # v2: a chunk boundary never directly follows a heading unit (see _cut_allowed).
 ALGORITHM = "semantic-adjacent-cosine-v2"

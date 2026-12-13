@@ -82,7 +82,7 @@ obsidian-cli vault="$NATIVE_VAULT" search:context query="gateway api" limit=10  
 ```
 
 Returns matching file paths. This is a substring search, **not** a ranked
-retrieval — it does not replace `search`, which is the ranked
+retrieval — it does not replace `wiki_search` (or CLI `search`), the ranked
 path used by Wiki-First Answering. Reach for `search` when you know the exact
 string; use wiki search when you know the topic.
 

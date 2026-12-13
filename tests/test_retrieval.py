@@ -35,6 +35,99 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def test_search_read_refs_use_commonmark_physical_lines(self):
+        import retrieval_reads
+        page = self.vault / "wiki/coffee.md"
+        source = "intro\u2028still intro\fmore\rsecond\rneedle espresso\rfinal"
+        page.write_bytes(source.encode())
+        self.build()
+        item = self.retrieve("espresso")["results"][0]
+        ref = item["readRef"]
+        result = retrieval_reads.read_page(self.vault, ref["page"], ref["expectedHash"],
+                                           start=ref["start"], end=ref["end"], view=ref["view"])
+        self.assertEqual((item["lineStart"], item["lineEnd"]), (3, 4))
+        self.assertEqual((item["lineStart"], item["lineEnd"]), (result["lineStart"], result["lineEnd"]))
+        self.assertTrue(result["text"].startswith("needle espresso"))
+
+    def test_hybrid_search_span_uses_physical_lines(self):
+        from module_loading import load_source
+        import retrieval_reads
+        page = self.vault / "wiki/coffee.md"
+        source = "first\rsecond\rneedle espresso\rfinal"
+        page.write_bytes(source.encode())
+        self.build()
+        cli = load_source("physical_line_cli", str(ROOT / "scripts/obsidian-second-brain.py"))
+        start, end = source.index("needle"), source.index("\rfinal")
+        chunk = {"source": source, "start": start, "end": end}
+        with patch.object(cli.RETRIEVAL_MODULE, "semantic_candidates", return_value=[("wiki/coffee.md", 0.9, 0, chunk)]):
+            response = cli.search(self.vault.resolve(), "espresso", 10, hybrid=True)
+        self.assertTrue(response["results"], response)
+        item = response["results"][0]
+        ref = item["readRef"]
+        result = retrieval_reads.read_page(self.vault, ref["page"], ref["expectedHash"],
+                                           start=ref["start"], end=ref["end"], view=ref["view"])
+        self.assertEqual((item["lineStart"], item["lineEnd"]), (3, 3))
+        self.assertEqual((item["lineStart"], item["lineEnd"]), (result["lineStart"], result["lineEnd"]))
+
+    def test_hybrid_lexical_fallback_spans_use_physical_lines(self):
+        from module_loading import load_source
+        import retrieval_reads
+        cli = load_source("physical_fallback_cli", str(ROOT / "scripts/obsidian-second-brain.py"))
+        for separator in ("\u2028", "\f"):
+            source = "intro" + separator + "still intro\rsecond\rneedle espresso\rfinal"
+            (self.vault / "wiki/coffee.md").write_bytes(source.encode())
+            self.build()
+            with patch.object(cli.RETRIEVAL_MODULE, "semantic_candidates", return_value=[]):
+                item = cli.search(self.vault.resolve(), "espresso", 10, hybrid=True)["results"][0]
+            ref = item["readRef"]
+            result = retrieval_reads.read_page(self.vault, ref["page"], ref["expectedHash"],
+                                               start=ref["start"], end=ref["end"], view=ref["view"])
+            self.assertEqual((item["lineStart"], item["lineEnd"]), (3, 4))
+            self.assertEqual((item["lineStart"], item["lineEnd"]), (result["lineStart"], result["lineEnd"]))
+            self.assertTrue(result["text"].startswith("needle espresso"))
+
+    def test_doctor_coverage_requires_current_cache_identity(self):
+        import hashlib
+        from module_loading import load_source
+        retrieval = load_source("coverage_namespace_retrieval", str(ROOT / "scripts/retrieval.py"))
+        chunks = retrieval._chunk_module()
+        page = self.vault / "wiki/coffee.md"
+        (self.vault / "wiki/planets.md").unlink()
+        self.build()
+        cli = load_source("coverage_namespace_cli", str(ROOT / "scripts/obsidian-second-brain.py"))
+        cache = self.vault / chunks.DEFAULT_CACHE
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        profile = {"query": "query: ", "document": "passage: "}
+        data = {"version": chunks.CACHE_VERSION, "pages": {}, "inputVectors": {"version": 1, "vectors": {}},
+                "buildStats": {}, "coverage": {"wiki/coffee.md": hashlib.sha256(page.read_bytes()).hexdigest()},
+                "identity": {"model": "old-model", "scheme": chunks.input_scheme(profile), "promptProfile": profile}}
+        def write():
+            cache.write_text(json.dumps(data, sort_keys=True, separators=(",", ":")))
+        write()
+        self.assertEqual(retrieval.semantic_cache_coverage(self.vault.resolve()),
+                         {"indexed": 1, "total": 1, "stale": 0, "missing": 0})
+        capability = cli.doctor(self.vault / "absent.json", None, None, self.vault.resolve(), okf_upgrade=False)["capabilities"]["semanticRerank"]
+        self.assertEqual(capability["state"], "supported")
+        data["identity"]["scheme"] = "current-strike-mask-raw-unit-pooled-v1"
+        write()
+        self.assertEqual(retrieval.semantic_cache_coverage(self.vault.resolve()),
+                         {"indexed": 0, "total": 1, "stale": 1, "missing": 0})
+        capability = cli.doctor(self.vault / "absent.json", None, None, self.vault.resolve(), okf_upgrade=False)["capabilities"]["semanticRerank"]
+        self.assertEqual((capability["state"], capability["reason"]), ("stale", "semantic-cache-stale"))
+        self.assertIn("stale or incompatible", capability["detail"])
+        status = {}
+        retrieval._valid_semantic_pages(self.vault.resolve(), "configured-model", "http://127.0.0.1:11434",
+                                        1, status=status, follow_cache=True)
+        self.assertEqual(status["reason"], "cache-incompatible")
+
+    def test_stray_backtick_does_not_hide_later_projection(self):
+        import retrieval_projection
+        source = "unmatched ` marker\n\n`literal ~~keep~~` and ~~remove~~ here\n"
+        projected = retrieval_projection.current(source)
+        self.assertIn("~~keep~~", projected)
+        self.assertNotIn("~~remove~~", projected)
+        self.assertEqual(len(source), len(projected))
+
     def test_index_output_cannot_overwrite_user_pages(self):
         note = self.vault / "wiki/quickstart.md"
         note.write_text("sentinel user note\n", encoding="utf-8")

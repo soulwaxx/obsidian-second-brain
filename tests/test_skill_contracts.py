@@ -61,7 +61,7 @@ assert 'leave freshness `unknown`' in common
 save = (ROOT / 'skills/wiki-save/SKILL.md').read_text().lower()
 assert 'conversation is not an independent external source' in save
 
-transport = (ROOT / 'skills/wiki/references/focused-workflows.md').read_text()
+transport = (ROOT / 'skills/wiki/references/cli-launcher.md').read_text()
 for boundary in ('SKILL_DIR', 'SKILL_FILE', 'scripts/obsidian-second-brain.mjs', 'different installed', 'not a variable in the Bash environment'):
     assert boundary in transport, boundary
 claude_fallback = transport.split('In Claude Code', 1)[1].split('```', 1)[1].split('```', 1)[0]
@@ -79,7 +79,7 @@ for path in [*ROOT.glob('skills/**/*.md'), *ROOT.glob('agents/**/*.md')]:
     body = ' '.join(path.read_text().split())
     assert 'command -v obsidian-second-brain' not in body, path
     assert not re.search(r'\b(?:is|not) on `PATH`', body), path
-for document in ('skills/wiki/SKILL.md', 'skills/wiki/references/focused-workflows.md',
+for document in ('skills/wiki/SKILL.md', 'skills/wiki/references/cli-launcher.md',
                  'skills/wiki-query/SKILL.md', 'skills/wiki-health/SKILL.md'):
     text = ' '.join((ROOT / document).read_text().lower().split())
     assert 'package-relative launcher' in text, document
@@ -388,7 +388,7 @@ finally:
 
 # Run both semantic command blocks through a harmless python3 recorder, proving
 # shell continuation passes the intended options in exactly two invocations.
-for document in ('skills/wiki/SKILL.md', 'docs/setup.md'):
+for document in ('skills/wiki/references/retrieval-internals.md', 'docs/setup.md'):
     text = (ROOT / document).read_text()
     blocks = re.findall(r'^```sh\n(.*?)\n```$', text, re.S | re.M)
     example = next(block for block in blocks if '--semantic-chunks' in block and '--hybrid' in block)
@@ -529,6 +529,26 @@ assert 'prefer filesystem tools' in entry_flat and 'hook-guarded clients' in ent
 assert '## client capabilities' in entry
 # Claude's and Pi's tool preference is unchanged: native/MCP read tools first, then the launcher.
 assert 'package-relative launcher' in entry_flat
+
+# Normal query loads the focused selector and the shared safety contract. CLI
+# fallback additionally loads the launcher, but never the full focused workflows
+# or tool surface. Count the actual UTF-8 bytes, not character counts.
+query_files = [ROOT / 'skills/wiki-query/SKILL.md', ROOT / 'skills/wiki/SKILL.md']
+launcher = ROOT / 'skills/wiki/references/cli-launcher.md'
+query_selector = query_files[0].read_text()
+assert 'on demand, not required for a normal query' in query_selector
+assert 'cli-launcher.md' in query_selector
+assert 'focused-workflows.md' in query_selector and 'tool-surface.md' in query_selector
+assert 'retrieval-internals.md' in entry and 'middleware-workflow.md' in entry
+assert 'capture-journals.md' in workflow_save
+retrieval_details = (ROOT / 'skills/wiki/references/retrieval-internals.md').read_text()
+assert '--semantic-chunks' in retrieval_details and 'durable retrieval-only retry' in retrieval_details
+assert 'known unfinished captures' in (ROOT / 'skills/wiki/references/capture-journals.md').read_text()
+for path in (*query_files, launcher):
+    assert path.is_file(), path
+for route in (query_files, [*query_files, launcher]):
+    size = sum(path.stat().st_size for path in route)
+    assert size <= 25000, (route, size)
 
 # The copied set (each SKILL.md plus skills/wiki/references/*.md, laid out as sibling skill
 # folders) must be self-contained: no relative link may leave it or dangle in it.

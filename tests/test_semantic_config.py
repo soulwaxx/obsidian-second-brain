@@ -310,8 +310,8 @@ class ProfileTests(Base):
         custom = profiles.resolve_profile({"query": "q: ", "document": "d: "}, "model-a")
         self.assertEqual((custom["name"], custom["query"], custom["document"]), ("custom", "q: ", "d: "))
 
-    def test_raw_text_keeps_the_existing_cache_namespace_and_a_profile_gets_its_own(self):
-        self.assertEqual(CHUNKS.input_scheme(None), "current-strike-mask-raw-unit-pooled-v1")
+    def test_raw_text_uses_projection_cache_namespace_and_a_profile_gets_its_own(self):
+        self.assertEqual(CHUNKS.input_scheme(None), "current-strike-mask-raw-unit-pooled-v2")
         self.assertEqual(CHUNKS.input_scheme({"query": "", "document": ""}), CHUNKS.INPUT_SCHEME)
         nomic = CHUNKS.input_scheme({"query": "search_query: ", "document": "search_document: "})
         self.assertTrue(nomic.startswith(CHUNKS.INPUT_SCHEME + "+prompt-"))

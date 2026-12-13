@@ -250,8 +250,8 @@ class FrameworkTests(ConnectCase):
         real = connect_module.write_atomic
         calls = []
 
-        def racing(path, data, mode):
-            real(path, data, mode)
+        def racing(path, data, mode, expected_before):
+            real(path, data, mode, expected_before)
             calls.append(path)
             if len(calls) == 1:  # a user/app edits a not-yet-written file between preview and write
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -450,11 +450,11 @@ class FrameworkTests(ConnectCase):
             with self.subTest(fail_at=fail_at):
                 count = []
 
-                def flaky(path, data, mode):
+                def flaky(path, data, mode, expected_before):
                     count.append(path)
                     if len(count) == fail_at or (fail_at == 40 and path == self.manifest):
                         raise OSError("injected failure")
-                    real(path, data, mode)
+                    real(path, data, mode, expected_before)
 
                 with mock.patch.object(connect_module, "write_atomic", flaky):
                     code, out, _ = self.run_cli("fixture-json", "fixture-toml", "--apply", "--confirm", planned["planHash"], "--json")
@@ -473,11 +473,11 @@ class FrameworkTests(ConnectCase):
         real = connect_module.write_atomic
         rules = self.json_dir / "RULES.md"
 
-        def failing(path, data, mode):
+        def failing(path, data, mode, expected_before):
             if path == self.manifest:
                 rules.write_text("edited by the user meanwhile\n", encoding="utf-8")
                 raise OSError("injected failure")
-            real(path, data, mode)
+            real(path, data, mode, expected_before)
 
         with mock.patch.object(connect_module, "write_atomic", failing):
             code, out, _ = self.run_cli("fixture-json", "--apply", "--confirm", planned["planHash"], "--json")

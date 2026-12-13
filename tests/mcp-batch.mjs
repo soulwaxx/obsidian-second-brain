@@ -104,6 +104,49 @@ subprocess.run = run
     assert.equal(tool.inputSchema.additionalProperties, false);
     assert.ok(tool.outputSchema.properties.operation.enum.includes("batch-apply"), "output schema covers the batch operations");
   }
+  const allDoctor = structured(await client.callTool("wiki_doctor", {})).payload;
+  assert.equal(allDoctor.capabilities.evidenceReport.reason, "cli-only");
+  assert.equal(allDoctor.capabilities.sourceChecks.reason, "cli-only");
+  assert.ok(!Object.hasOwn(allDoctor.readiness, "nextActions"));
+  assert.equal(allDoctor.capabilities.reviewedWrites.state, "ready");
+  assert.equal(allDoctor.capabilities.reviewedWrites.reason, null);
+  const otherVault = path.join(tmp, "other vault");
+  fs.mkdirSync(path.join(otherVault, "wiki/topic"), { recursive: true });
+  const otherExisting = page("Other coffee", "Different vault evidence.\n");
+  fs.writeFileSync(path.join(otherVault, existingRel), otherExisting);
+  const overrideDoctor = structured(await client.callTool("wiki_doctor", { vault: otherVault })).payload;
+  assert.equal(overrideDoctor.vault, otherVault);
+  assert.equal(overrideDoctor.capabilities.spanReads.state, "ready");
+  assert.equal(overrideDoctor.capabilities.reviewedWrites.reason, "write-vault-mismatch");
+  assert.equal(overrideDoctor.capabilities.reviewedWrites.state, "unavailable");
+  const targetProbe = { operations: [{ path: existingRel, expectedHash: sha(existing), content: existing }] };
+  assert.equal((await client.callTool("wiki_batch_inspect", targetProbe)).result.isError, false, "batch still targets the configured vault");
+  const sameDoctor = structured(await client.callTool("wiki_doctor", { vault })).payload;
+  assert.equal(sameDoctor.capabilities.reviewedWrites.state, "ready");
+  // The environment wins over config for the write target, just as for batch calls.
+  const envClient = open({ env: { OBSIDIAN_VAULT_PATH: otherVault } });
+  await envClient.initialize();
+  assert.equal(structured(await envClient.callTool("wiki_doctor", { vault: otherVault })).payload.capabilities.reviewedWrites.state, "ready");
+  assert.equal(structured(await envClient.callTool("wiki_doctor", { vault })).payload.capabilities.reviewedWrites.reason, "write-vault-mismatch");
+  assert.equal((await envClient.callTool("wiki_batch_inspect", targetProbe)).result.isError, true, "batch rejects the configured vault hash in the environment-selected vault");
+  const otherProbe = { operations: [{ path: existingRel, expectedHash: sha(otherExisting), content: otherExisting }] };
+  assert.equal((await envClient.callTool("wiki_batch_inspect", otherProbe)).result.isError, false, "batch accepts the environment-selected vault hash");
+  assert.equal((await client.callTool("wiki_batch_inspect", otherProbe)).result.isError, true, "configured-vault client does not inspect the other vault");
+  await envClient.close();
+  const emptyConfig = path.join(tmp, "empty-config.json");
+  fs.writeFileSync(emptyConfig, JSON.stringify({ vaultPath: null }));
+  for (const selected of ["", path.join(tmp, "missing-vault")]) {
+    const noTarget = open({ env: { OBSIDIAN_AGENT_CONFIG: emptyConfig, OBSIDIAN_VAULT_PATH: selected } });
+    await noTarget.initialize();
+    const report = structured(await noTarget.callTool("wiki_doctor", { vault: otherVault })).payload;
+    assert.equal(report.vault, otherVault);
+    assert.equal(report.capabilities.spanReads.state, "ready");
+    assert.equal(report.capabilities.reviewedWrites.state, "unavailable");
+    assert.equal(report.capabilities.reviewedWrites.reason, "write-vault-unavailable");
+    assert.equal((await noTarget.callTool("wiki_batch_inspect", targetProbe)).result.isError, true);
+    await noTarget.close();
+  }
+  assert.ok(Object.values(allDoctor.capabilities).every((capability) => !Object.hasOwn(capability, "commands")));
   assert.ok(!Object.hasOwn(byName.wiki_batch_apply.inputSchema.properties, "vault"), "writes target only the configured vault");
   assert.match(init.result.instructions, /only way to change the wiki/);
   assert.doesNotMatch(init.result.instructions, /writes are guarded/, "the MCP locator never claims the hook's write guard");
@@ -117,6 +160,7 @@ subprocess.run = run
     const { instructions } = (await readOnly.initialize()).result;
     assert.deepEqual((await readOnly.request("tools/list")).result.tools.map((tool) => tool.name), ["wiki_search", "wiki_outline", "wiki_read", "wiki_doctor"]);
     assert.doesNotMatch(instructions, /wiki_batch/);
+    assert.equal(structured(await readOnly.callTool("wiki_doctor", { vault: otherVault })).payload.capabilities.reviewedWrites.reason, "cli-only");
     for (const name of BATCH_TOOLS) assert.equal((await readOnly.callTool(name, {})).error.code, -32602, `${name} is refused under --tools read`);
     await readOnly.close();
   }

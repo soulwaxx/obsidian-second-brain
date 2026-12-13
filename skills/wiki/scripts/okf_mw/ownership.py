@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verified generated-index ownership journal for OKF lifecycle sync.
 
-The journal lives in Git's private metadata when available, or disposable
+The journal lives in Git's private metadata when available, or local
 .vault-meta in non-Git vaults. It records exact pre/post byte fingerprints for
 middleware writes. A marker is not ownership evidence: dirty indexes must
 match a recorded post fingerprint.
@@ -15,7 +15,10 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import sys
 import uuid
+
+from okf_paths import path_identity
 
 JOURNAL_NAME = 'okf-index-ownership.json'
 LOCK_NAME = 'okf-index-ownership.lock'
@@ -89,7 +92,7 @@ def _git_context(root):
         residual = _check_residual_metadata(root, top)
         return _vault_metadata_context(root) if residual else (root, git_dir)
     # Non-Git vaults are supported too. Keep the narrowly scoped ownership
-    # journal in disposable vault metadata.
+    # journal in local vault metadata.
     return _vault_metadata_context(root)
 
 
@@ -148,21 +151,39 @@ def _assert_lock(context):
         raise OSError('ownership lock path changed during operation')
 
 
+class _JournalState(dict):
+    """Loaded journal together with the exact snapshot it represents."""
+
+    def __init__(self, state, snapshot):
+        super().__init__(state)
+        self.snapshot = snapshot
+
+
+def _assert_no_orphaned_backup(dir_fd):
+    backups = sorted(name for name in os.listdir(dir_fd)
+                     if name.startswith(f'.{JOURNAL_NAME}.') and name.endswith('.old'))
+    if backups:
+        raise OSError(f'ownership journal missing; recover prior journal at {backups[0]}')
+
+
 def _load_locked(context):
     if context is None:
-        return {'schema': SCHEMA, 'entries': {}}
+        return _JournalState({'schema': SCHEMA, 'entries': {}}, snapshot=None)
     _assert_lock(context)
     root, git_dir, dir_fd, _, _ = context
     try:
-        fd = os.open(JOURNAL_NAME, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0),
+        fd = os.open(JOURNAL_NAME, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0),
                      dir_fd=dir_fd)
     except FileNotFoundError:
-        return {'schema': SCHEMA, 'entries': {}}
+        _assert_no_orphaned_backup(dir_fd)
+        return _JournalState({'schema': SCHEMA, 'entries': {}}, snapshot=None)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
             raise OSError('ownership journal is not a regular file')
-        with os.fdopen(fd, 'r', encoding='utf-8', closefd=False) as stream:
-            state = json.load(stream)
+        with os.fdopen(fd, 'rb', closefd=False) as stream:
+            raw = stream.read()
+        state = json.loads(raw)
     finally:
         os.close(fd)
     if (not isinstance(state, dict) or state.get('schema') != SCHEMA or
@@ -177,10 +198,10 @@ def _load_locked(context):
                 not isinstance(entry.get('after'), (str, type(None))) or
                 not isinstance(entry.get('before'), (str, type(None)))):
             raise OSError('ownership journal contains an invalid entry')
-    return state
+    return _JournalState(state, snapshot=((info.st_dev, info.st_ino), raw))
 
 
-def _store_locked(context, state):
+def _store_locked(context, state, before_publish=None):
     if context is None:
         return
     _assert_lock(context)
@@ -204,10 +225,16 @@ def _store_locked(context, state):
     moved_old = False
     try:
         _assert_lock(context)
+        if before_publish is not None:
+            before_publish()
         try:
             expected = os.stat(JOURNAL_NAME, dir_fd=dir_fd, follow_symlinks=False)
         except FileNotFoundError:
             expected = None
+        snapshot = state.snapshot
+        if ((expected is None) != (snapshot is None) or
+                (expected is not None and (expected.st_dev, expected.st_ino) != snapshot[0])):
+            raise OSError('ownership journal changed since load')
         if expected is not None:
             if not stat.S_ISREG(expected.st_mode):
                 raise OSError('ownership journal path is not a regular file')
@@ -215,33 +242,47 @@ def _store_locked(context, state):
                       src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
             moved_old = True
             moved = os.stat(quarantine, dir_fd=dir_fd, follow_symlinks=False)
-            if (moved.st_dev, moved.st_ino) != (expected.st_dev, expected.st_ino):
+            try:
+                moved_fd = os.open(quarantine, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) |
+                                   getattr(os, 'O_NONBLOCK', 0), dir_fd=dir_fd)
                 try:
-                    os.link(quarantine, JOURNAL_NAME, src_dir_fd=dir_fd,
-                            dst_dir_fd=dir_fd, follow_symlinks=False)
-                    os.unlink(quarantine, dir_fd=dir_fd)
-                    moved_old = False
-                except OSError:
-                    raise OSError(f'ownership journal changed; recover prior journal at {quarantine}')
+                    moved_open = os.fstat(moved_fd)
+                    moved_bytes = b''
+                    if stat.S_ISREG(moved_open.st_mode):
+                        with os.fdopen(moved_fd, 'rb', closefd=False) as stream:
+                            moved_bytes = stream.read()
+                finally:
+                    os.close(moved_fd)
+            except OSError as exc:
+                raise OSError('ownership journal changed during update') from exc
+            if ((moved.st_dev, moved.st_ino) != snapshot[0] or
+                    (moved_open.st_dev, moved_open.st_ino) != snapshot[0] or
+                    moved_bytes != snapshot[1]):
                 raise OSError('ownership journal changed during update')
+        if before_publish is not None:
+            before_publish()
+        _assert_lock(context)
+        if snapshot is None:
+            _assert_no_orphaned_backup(dir_fd)
         try:
             os.link(name, JOURNAL_NAME, src_dir_fd=dir_fd,
                     dst_dir_fd=dir_fd, follow_symlinks=False)
         except OSError as exc:
-            if moved_old:
-                try:
-                    os.link(quarantine, JOURNAL_NAME, src_dir_fd=dir_fd,
-                            dst_dir_fd=dir_fd, follow_symlinks=False)
-                    os.unlink(quarantine, dir_fd=dir_fd)
-                    moved_old = False
-                except OSError:
-                    raise OSError(f'ownership journal arrival conflicts; recover prior journal at {quarantine}') from exc
             raise OSError('ownership journal arrival prevented update') from exc
         os.unlink(name, dir_fd=dir_fd)
         if moved_old:
             os.unlink(quarantine, dir_fd=dir_fd)
             moved_old = False
         os.fsync(dir_fd)
+    except BaseException as exc:
+        if moved_old:
+            try:
+                os.link(quarantine, JOURNAL_NAME, src_dir_fd=dir_fd,
+                        dst_dir_fd=dir_fd, follow_symlinks=False)
+                os.unlink(quarantine, dir_fd=dir_fd)
+            except OSError:
+                raise OSError(f'ownership journal conflict; recover prior journal at {quarantine}') from exc
+        raise
     finally:
         try:
             os.unlink(name, dir_fd=dir_fd)
@@ -278,7 +319,7 @@ def _journal_path(root, rel):
     return Path(root, *rel.split('/'))
 
 
-def _read_public_file(root, rel, with_identity=False):
+def _read_public_file(root, rel, with_identity=False, expected_parent=None, unaliased=False):
     """Read a managed public file relative to pinned no-follow directory fds."""
     target = _journal_path(os.path.realpath(root), rel)
     parts = target.relative_to(os.path.realpath(root)).parts
@@ -315,6 +356,9 @@ def _read_public_file(root, rel, with_identity=False):
             child_fd = os.open(part, flags, dir_fd=directory_fd)
             os.close(directory_fd)
             directory_fd = child_fd
+        parent = os.fstat(directory_fd)
+        if expected_parent is not None and (parent.st_dev, parent.st_ino) != tuple(expected_parent):
+            raise OSError(f'{rel} directory changed before ownership adoption')
         try:
             before = os.stat(parts[-1], dir_fd=directory_fd, follow_symlinks=False)
         except FileNotFoundError:
@@ -325,11 +369,13 @@ def _read_public_file(root, rel, with_identity=False):
             return (None, None) if with_identity else None
         if not stat.S_ISREG(before.st_mode):
             raise OSError(f'{rel} is not a regular file')
-        fd = os.open(parts[-1], os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0),
+        fd = os.open(parts[-1], os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0),
                      dir_fd=directory_fd)
         try:
             opened = os.fstat(fd)
-            if not stat.S_ISREG(opened.st_mode) or (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino):
+            if (not stat.S_ISREG(opened.st_mode) or
+                    (unaliased and opened.st_nlink != 1) or
+                    (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino)):
                 raise OSError(f'{rel} changed while being inspected')
             chunks = []
             while True:
@@ -338,6 +384,8 @@ def _read_public_file(root, rel, with_identity=False):
                     break
                 chunks.append(chunk)
             data = b''.join(chunks)
+            if unaliased and os.fstat(fd).st_nlink != 1:
+                raise OSError(f'{rel} acquired a hardlink while being inspected')
         finally:
             os.close(fd)
         after = os.stat(parts[-1], dir_fd=directory_fd, follow_symlinks=False)
@@ -371,6 +419,72 @@ def validate_before_sync(root, rel, current_bytes):
         if entry and entry.get('after') == current_hash:
             return entry.get('before'), False
         raise OSError(f'{rel} has unowned dirty bytes; preserve and review before sync')
+
+
+def adopt_unchanged(root, rel, expected_identity, expected_bytes, expected_directory_identity=None,
+                    *, verify_approval=None, reject_existing=False):
+    """Record an exact generated index without changing its bytes or prior state."""
+    root = os.path.abspath(root)
+    # macOS exposes /var as a system alias for /private/var.
+    if sys.platform == 'darwin' and root.startswith('/var/'):
+        root = '/private' + root
+    if root != os.path.realpath(root):
+        raise OSError('vault root is not a canonical path')
+    _journal_path(root, rel)
+    if (not rel.endswith('/index.md') or
+            b'<!-- Generated by OKF middleware; do not edit. -->\n' not in expected_bytes):
+        raise OSError('only marked generated indexes can be adopted')
+
+    def verify():
+        flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+        fd = os.open(root, flags)
+        try:
+            parts = rel.split('/')
+            for i, part in enumerate(parts):
+                matches = [name for name in os.listdir(fd)
+                           if path_identity(name) == path_identity(part)]
+                if matches != [part]:
+                    raise OSError(f'{rel} has an ambiguous or non-canonical path')
+                if i < len(parts) - 1:
+                    child = os.open(part, flags, dir_fd=fd)
+                    os.close(fd)
+                    fd = child
+                else:
+                    parent = os.fstat(fd)
+                    if (expected_directory_identity is not None and
+                            (parent.st_dev, parent.st_ino) != tuple(expected_directory_identity)):
+                        raise OSError(f'{rel} directory changed before ownership adoption')
+                    info = os.stat(part, dir_fd=fd, follow_symlinks=False)
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                        raise OSError(f'{rel} is not an unaliased regular file')
+        finally:
+            os.close(fd)
+        current, identity = _read_public_file(root, rel, with_identity=True,
+                                              expected_parent=expected_directory_identity, unaliased=True)
+        info = os.stat(os.path.join(root, rel), follow_symlinks=False)
+        if (current != expected_bytes or identity != tuple(expected_identity) or
+                (info.st_dev, info.st_ino) != identity or info.st_nlink != 1):
+            raise OSError(f'{rel} changed before ownership adoption')
+
+    verify()
+    with locked(root) as context:
+        if context is None:
+            raise OSError('ownership journal is unavailable')
+        verify()
+        state = _load_locked(context)
+        if rel in state['entries']:
+            if reject_existing:
+                raise OSError(f'{rel} already has an ownership entry')
+            return
+        verify()
+        current_hash = fingerprint(expected_bytes)
+        state['entries'][rel] = {'path': rel, 'before': current_hash, 'after': current_hash}
+        def verify_before_publish():
+            verify()
+            if verify_approval is not None:
+                verify_approval()
+            verify()
+        _store_locked(context, state, before_publish=verify_before_publish)
 
 
 def record_created(root, rel, expected_identity, expected_bytes):

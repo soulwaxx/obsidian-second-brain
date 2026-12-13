@@ -165,6 +165,7 @@ class ApplyTests(CodexCase):
             "command": str(self.node),  # pinned absolute node
             "args": [str(ROOT / "scripts/obsidian-second-brain.mjs"), "mcp", "--tools", "all"],  # absolute package root
             "env": {"PYTHON": sys.executable, "OBSIDIAN_AGENT_CONFIG": str(self.config)},
+            "tool_timeout_sec": 120, "tools": {tool: {"approval_mode": "prompt"} for tool in ("wiki_batch_apply", "wiki_batch_recover")},
         }}})
         text = self.config_toml.read_text(encoding="utf-8")
         self.assertTrue(text.startswith(TOML_START + "\n[mcp_servers.obsidian-wiki]\n"))
@@ -331,8 +332,8 @@ class RefusalTests(CodexCase):
         calls = []
         edited = REAL_CONFIG + "# edited during apply\n"
 
-        def racing(path, data, mode):
-            real(path, data, mode)
+        def racing(path, data, mode, expected_before):
+            real(path, data, mode, expected_before)
             calls.append(path)
             if len(calls) == 1:
                 self.config_toml.write_text(edited, encoding="utf-8")
@@ -369,6 +370,12 @@ class RefusalTests(CodexCase):
         self.assertTrue(list((self.config.parent / "connect-backups").rglob("*SKILL.md")))
 
 
+def inline_toml(value):
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{key} = {inline_toml(val)}" for key, val in value.items()) + " }"
+    return json.dumps(value)
+
+
 class ForeignEditTests(CodexCase):
     """Codex rewrites config.toml with toml_edit: our markers can move or vanish, our table stays findable.
 
@@ -385,8 +392,8 @@ class ForeignEditTests(CodexCase):
     def server_tables(self, name="obsidian-wiki"):
         mine = self.entry()
         env = "".join(f"{key} = {json.dumps(value)}\n" for key, value in mine["env"].items())
-        return (f"[mcp_servers.{name}]\ncommand = {json.dumps(mine['command'])}\nargs = {json.dumps(mine['args'])}\n",
-                f"[mcp_servers.{name}.env]\n{env}")
+        return (f"[mcp_servers.{name}]\ncommand = {json.dumps(mine['command'])}\nargs = {json.dumps(mine['args'])}\ntool_timeout_sec = 120\n",
+                f"[mcp_servers.{name}.env]\n{env}\n" + "\n".join(f'[mcp_servers.{name}.tools.{tool}]\napproval_mode = "prompt"\n' for tool in mine["tools"]))
 
     def assert_removed(self, expected_text, expected_settings):
         self.assertEqual(self.codex_status()["state"], "connected")
@@ -467,8 +474,7 @@ class ForeignEditTests(CodexCase):
         text = self.connected()
         end = "# obsidian-second-brain:end\n"
         # Codex "Always allow" persists a per-tool approval as a subtable of our server (mcp_tool_call.rs).
-        saved = '\n[mcp_servers.obsidian-wiki.tools.wiki_batch_apply]\napproval_mode = "approve"\n'
-        self.config_toml.write_text(text[:-len(end)] + saved + end, encoding="utf-8")
+        self.config_toml.write_text(text.replace('[mcp_servers.obsidian-wiki.tools.wiki_batch_apply]\napproval_mode = "prompt"', '[mcp_servers.obsidian-wiki.tools.wiki_batch_apply]\napproval_mode = "approve"'), encoding="utf-8")
         before = snapshot(self.home)
         self.assertEqual(self.refused("codex", "--remove")["refusals"][0]["code"], "entry-modified")
         other = self.root / "other-node"
@@ -500,8 +506,9 @@ class ForeignEditTests(CodexCase):
         mine = self.entry()
         dotted = ("[mcp_servers]\nobsidian-wiki.command = " + json.dumps(mine["command"]) + "\nobsidian-wiki.args = " + json.dumps(mine["args"])
                   + "\nobsidian-wiki.env.PYTHON = " + json.dumps(mine["env"]["PYTHON"])
-                  + "\nobsidian-wiki.env.OBSIDIAN_AGENT_CONFIG = " + json.dumps(mine["env"]["OBSIDIAN_AGENT_CONFIG"]) + "\n")
-        inline = "[mcp_servers]\nobsidian-wiki = " + json.dumps({"command": mine["command"], "args": mine["args"], "env": mine["env"]}).replace(": ", " = ") + "\n"
+                  + "\nobsidian-wiki.env.OBSIDIAN_AGENT_CONFIG = " + json.dumps(mine["env"]["OBSIDIAN_AGENT_CONFIG"]) + "\n"
+                  + "obsidian-wiki.tool_timeout_sec = 120\n" + "".join(f'obsidian-wiki.tools.{tool}.approval_mode = "prompt"\n' for tool in mine["tools"]))
+        inline = "[mcp_servers]\nobsidian-wiki = " + inline_toml(mine) + "\n"
         for label, content in (("dotted", dotted), ("inline", inline)):
             with self.subTest(label):
                 self.config_toml.write_text(REAL_CONFIG.split("[mcp_servers.context7]")[0] + content, encoding="utf-8")

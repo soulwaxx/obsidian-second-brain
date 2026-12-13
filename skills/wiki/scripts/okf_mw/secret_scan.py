@@ -83,16 +83,19 @@ _TOKEN_PATTERNS = (
     _token("GitLab token", r"\bglpat-[0-9A-Za-z_-]{20,}"),
     _token("npm token", r"\bnpm_[A-Za-z0-9]{36}\b"),
     _token("Stripe live key", r"\b[sr]k_live_[0-9A-Za-z]{24,}"),
+    _token("Hugging Face token", r"(?<![A-Za-z0-9_])hf_[A-Za-z0-9]{20,}"),
+    _token("Slack app token", r"(?<![A-Za-z0-9-])xapp-[A-Za-z0-9-]{10,}", need_digit=True),
+    _token("Slack webhook", r"https://hooks\.slack(?:-gov)?\.com/services/[A-Za-z0-9]{9,}/[A-Za-z0-9]{9,}/[A-Za-z0-9]{24,}"),
+    _token("SendGrid API key", r"(?<![A-Za-z0-9_-])SG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{30,}"),
+    _token("Bearer token", r"(?i:\bbearer)\s+[A-Za-z0-9_~+/.=-]{20,}"),
     _token("JSON Web Token",
            r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
 )
-_ASSIGNMENT = re.compile(
-    r"""(?ix)
-    (?:api[_-]?key|secret(?:[_-]?key)?|passw(?:or)?d|token)
-    ["']?\s*[:=]\s*(?!=)["']?
-    (?P<value>[A-Za-z0-9_\-+/.@:%!#^*~=]{8,})
-    """
-)
+# Read each key once, then classify it; a prefix and suffix around the keyword
+# would otherwise backtrack over every possible split of a long structured key.
+_ASSIGNMENT = re.compile(r"""(?<![A-Za-z0-9_-])(?P<key>[A-Za-z0-9]++(?:[_-][A-Za-z0-9]++)*+)["']?\s*+[:=]""")
+_CREDENTIAL_NAME = re.compile(r"(?:^|[_-])(?:api[_-]?key|secret(?:[_-]?key)?|passw(?:or)?d|token)(?=$|[_-])", re.IGNORECASE)
+_ASSIGNMENT_VALUE = re.compile(r"""\s*+(?!=)["']?(?P<value>[A-Za-z0-9_\-+/.@:%!#^*~=]{8,})""")
 _URL_CREDENTIALS = re.compile(
     r"\b[a-z][a-z0-9+.-]{1,15}://[^\s/:@<>\"'\[\]]+:(?P<value>[^\s/@<>\"'\[\]]{6,})@[^\s/<>\"']+",
     re.IGNORECASE,
@@ -102,6 +105,7 @@ _PLACEHOLDER_WORDS = (
     "dummy", "sample", "xxxx", "****", "...", "<", "{{", "${",
 )
 _DOTTED_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
+_UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.IGNORECASE)
 
 
 def _placeholder(value: str) -> bool:
@@ -142,12 +146,20 @@ def scan_text(text: str) -> list[Finding]:
             continue
         findings.append((match.start(), "credentials in URL", _digest(password)))
         spans.append(match.span())
+    next_assignment = 0
     for match in _ASSIGNMENT.finditer(text):
-        value = match.group("value")
-        if any(start <= match.start("value") < end for start, end in spans):
+        if match.start() < next_assignment or not _CREDENTIAL_NAME.search(match.group("key")):
+            continue
+        assigned = _ASSIGNMENT_VALUE.match(text, match.end())
+        if assigned is None:
+            continue
+        next_assignment = assigned.end()
+        value = assigned.group("value")
+        if any(start <= assigned.start("value") < end for start, end in spans):
             continue
         if (_placeholder(value) or not any(c.isdigit() for c in value) or not any(c.isalpha() for c in value)
-                or _DOTTED_IDENTIFIER.fullmatch(value) or text[match.end():match.end() + 1] == "("):
+                or _UUID.fullmatch(value) or _DOTTED_IDENTIFIER.fullmatch(value)
+                or text[assigned.end():assigned.end() + 1] == "("):
             continue
         findings.append((match.start(), "credential assignment", _digest(value)))
     findings.sort()
@@ -171,6 +183,8 @@ def new_findings(text: str, baseline: str | None) -> list[Finding]:
 
 def has_opt_out(text: str) -> bool:
     """True when the leading YAML frontmatter contains `secretScan: allow`."""
+    if text.startswith("\ufeff"):
+        text = text[1:]
     if not text.startswith("---"):
         return False
     lines = text.splitlines()

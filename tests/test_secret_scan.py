@@ -37,6 +37,11 @@ SECRETS = {
     "GitLab token": "gl" + "pat-" + RANDOM[:24],
     "npm token": "npm" + "_" + RANDOM[:36],
     "Stripe live key": "sk" + "_live_" + RANDOM[:26],
+    "Hugging Face token": "hf" + "_" + RANDOM[:30],
+    "Slack app token": "xapp" + "-1-" + RANDOM[:24],
+    "Slack webhook": "https://hooks.slack.com/services/" + RANDOM[:10] + "/" + RANDOM[10:20] + "/" + RANDOM[:24],
+    "SendGrid API key": "SG" + "." + RANDOM[:22] + "." + RANDOM[:35],
+    "Bearer token": "Bearer " + RANDOM[:30],
     "JSON Web Token": "ey" + "JhbGciOiJIUzI1NiJ9." + "ey" + "JzdWIiOiIxMjM0NTY3ODkwIn0." + "SflKxwRJSMeKKF2QT4fwpMeJf36P",
     "credentials in URL": "post" + "gres://admin:" + "Sup3rS3cretPw" + "@db.internal.test/app",
     "credential assignment": "export SERVICE_" + "API_KEY=" + "abc123def456ghi789",
@@ -65,6 +70,7 @@ class PatternTests(unittest.TestCase):
                 findings = SCAN.scan_text("first line\nsecond " + secret + "\nthird")
                 self.assertIn(kind, {finding.kind for finding in findings})
                 self.assertEqual(findings[0].line, 2)
+                self.assertEqual(SCAN.new_findings("moved\n" + secret, secret), [])
                 message = SCAN.refusal_for_content("wiki/a.md", "x\n" + secret, page=True)
                 self.assertIn("line 2", message)
                 self.assertIn(kind, message)
@@ -76,10 +82,38 @@ class PatternTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(SCAN.scan_text(text), [])
 
+    def test_new_formats_and_structured_names_have_boundaries(self):
+        negatives = [
+            "hf_" + "abc123", "prefixhf_" + RANDOM, "xapp-abcdefghi",
+            "https://hooks.slack.com/other/" + RANDOM, "https://hooks.slack.com/services/a/b/c",
+            "SG." + RANDOM[:10] + "." + RANDOM[:35], "Bearer short123",
+            "service_tokens_count=" + "12345678", "notasecretvalue=" + RANDOM,
+        ]
+        for value in negatives:
+            with self.subTest(value=value):
+                self.assertEqual(SCAN.scan_text(value), [])
+        for name in ("SERVICE_SECRET_VALUE", "service_token_value", "API_KEY", "db-password"):
+            with self.subTest(name=name):
+                value = name + "=" + RANDOM[:24]
+                self.assertIn("credential assignment", {f.kind for f in SCAN.scan_text(value)})
+                self.assertEqual(SCAN.new_findings("moved\n" + value, value), [])
+                message = SCAN.refusal_for_content("wiki/a.md", value, page=True)
+                self.assertNotIn(RANDOM[:24], message)
+
+    def test_only_canonical_uuid_assignments_are_exempt_not_plain_hex(self):
+        uuid = "a1b2c3d4-e5f6-47a8-b9c0-d1e2f3a4b5c6"
+        for value in (uuid, uuid.upper()):
+            self.assertEqual(SCAN.scan_text("token=" + value), [])
+        for value in (uuid.replace("-", ""), uuid + "a", uuid[:-1], "f" + uuid):
+            with self.subTest(value=value):
+                self.assertIn("credential assignment", {f.kind for f in SCAN.scan_text("token=" + value)})
+
     def test_opt_out_is_frontmatter_only(self):
         secret = SECRETS["GitHub token"]
         allowed = "---\ntype: note\nsecretScan: allow\n---\n" + secret
         self.assertIsNone(SCAN.refusal_for_content("wiki/a.md", allowed, page=True))
+        self.assertIsNone(SCAN.refusal_for_content("wiki/a.md", "\ufeff" + allowed, page=True))
+        self.assertIsNotNone(SCAN.refusal_for_content("wiki/a.md", "\ufeff\ufeff" + allowed, page=True))
         self.assertIsNone(SCAN.refusal_for_content("wiki/a.md", allowed.replace("allow", '"allow"'), page=True))
         body_only = "---\ntype: note\n---\nsecretScan: allow\n" + secret
         self.assertIsNotNone(SCAN.refusal_for_content("wiki/a.md", body_only, page=True))
@@ -92,7 +126,7 @@ class PatternTests(unittest.TestCase):
         # Each prefix repeated inside its own body alphabet used to rescan the run once per repetition.
         units = ["xox" + "b-", "ey" + "J-", "ey" + "Jaaaaaaaaaaa.", "sk" + "-", "sk" + "-ant-", "gh" + "p_",
                  "github" + "_pat_", "AK" + "IA", "AI" + "za", "gl" + "pat-", "npm" + "_", "sk" + "_live_",
-                 "api_key=", "token: ", "a://b:", "a://x:", "-----BEGIN " + "PRIVATE KEY-----"]
+                 "api_key=", "token: ", "service_secret_value=", "service_secret_", "hf_", "xapp-", "SG.", "Bearer ", "a://b:", "a://x:", "-----BEGIN " + "PRIVATE KEY-----"]
         slowest = 0.0
         for unit in units:
             for suffix in ("", "a", "-", " "):
@@ -202,6 +236,10 @@ class ToolInputTests(unittest.TestCase):
         page = self.vault / "wiki/topic/formats.md"
         opted = "---\ntype: note\nsecretScan: allow\n---\n" + self.secret
         self.allowed(page, {"content": opted})
+        self.allowed(page, {"content": "\ufeff" + opted})
+        page.write_text("\ufeff---\ntype: note\nsecretScan: allow\n---\nbody\n", encoding="utf-8")
+        self.allowed(page, {"old_string": "body", "new_string": self.secret})
+        page.unlink()
         # An edit cannot add the opt-out and a secret together; the page must already carry it.
         self.refused(page, {"new_string": opted})
         page.write_text("---\ntype: note\nsecretScan: allow\n---\nbody\n", encoding="utf-8")
@@ -378,7 +416,7 @@ class BatchTests(unittest.TestCase):
                           self.config, "wiki-ledger")
 
     def test_page_opt_out_is_honored_by_batch_apply(self):
-        page = "---\ntype: note\nsecretScan: allow\n---\n" + self.secret + "\n"
+        page = "\ufeff---\ntype: note\nsecretScan: allow\n---\n" + self.secret + "\n"
         bundle = self.bundle(self.op("wiki/formats.md", page))
         plan = BATCH.inspect(self.vault, bundle, self.config)
         BATCH.apply(self.vault, bundle, self.config, plan["planHash"])

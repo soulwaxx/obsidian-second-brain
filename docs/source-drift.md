@@ -48,7 +48,8 @@ Exit status is 0 for a completed selected-root check, including changed or
 missing sources, and 1 for invalid input/configuration, an incomplete result,
 or unsafe/unstable inspection. Outside-root assets and external/unmapped
 references are reported as unchecked, not checked. Safe inspection refuses
-symlink traversal, non-regular files, hardlink aliases, and path collisions;
+symlink traversal (including any ancestor of the selected source root, such as a symlinked `/tmp`), non-regular files, hardlink aliases, and path collisions;
+fatal inspection errors include a bounded cause code when known;
 source files, pages, ledger bytes, and mappings are revalidated before return.
 This is not an atomic filesystem-wide snapshot: mutation during observation can
 be detected as instability, but a stable report is not a transaction.

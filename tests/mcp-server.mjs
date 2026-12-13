@@ -102,8 +102,8 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
     clients.add(client);
     return client;
   };
-  const bridge = (operation, input, env = {}) => {
-    const result = spawnSync(process.execPath, [launcher, "--pi-tool", operation, JSON.stringify(input)], { cwd, encoding: "utf8", env: { ...process.env, ...baseEnv, ...env } });
+  const bridge = (operation, input, env = {}, client = "pi") => {
+    const result = spawnSync(process.execPath, [launcher, client === "mcp" ? "--mcp-tool-read" : "--pi-tool", operation, JSON.stringify(input)], { cwd, encoding: "utf8", env: { ...process.env, ...baseEnv, ...env } });
     assert.equal(result.status, 0, result.stderr);
     return JSON.parse(result.stdout);
   };
@@ -218,13 +218,34 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
   assert.equal((await client.callTool("wiki_doctor", {})).result.structuredContent.payload.vault, fs.realpathSync(vault), "vault comes from the selected config");
   for (const [name, operation, input] of calls) {
     const response = await client.callTool(name, input);
-    const expected = bridge(operation, input);
+    const expected = bridge(operation, input, {}, "mcp");
     assert.equal(expected.ok, true, `${name} bridge result: ${JSON.stringify(expected)}`);
     assert.equal(response.result.isError, false, name);
     assert.deepEqual(response.result.structuredContent, expected, `${name} parity with --pi-tool`);
     assert.deepEqual(JSON.parse(response.result.content[0].text), expected, `${name} text content mirrors structuredContent`);
     assert.equal(response.result.content.length, 1);
   }
+
+  const piDoctor = bridge("doctor", {}).payload;
+  assert.deepEqual(bridge("doctor", {}, { OSB_TOOL_CLIENT: "mcp-all" }).payload, piDoctor, "launcher assigns Pi client kind regardless of inherited environment");
+  const spoofedEnvClient = open({ env: { OSB_TOOL_CLIENT: "pi" } });
+  await spoofedEnvClient.initialize();
+  const mcpDoctor = (await spoofedEnvClient.callTool("wiki_doctor", {})).result.structuredContent.payload;
+  for (const section of ["readiness", "autoRecall", "okfUpgrade", "connect"]) {
+    assert.ok(Object.hasOwn(piDoctor[section], "nextActions"));
+    assert.ok(!Object.hasOwn(mcpDoctor[section], "nextActions"));
+    delete piDoctor[section].nextActions;
+  }
+  for (const capability of Object.values(piDoctor.capabilities)) delete capability.commands;
+  for (const capability of Object.values(mcpDoctor.capabilities)) assert.ok(!Object.hasOwn(capability, "commands"));
+  for (const name of ["evidenceReport", "sourceChecks", "reviewedWrites"]) {
+    assert.equal(mcpDoctor.capabilities[name].state, "unavailable");
+    assert.equal(mcpDoctor.capabilities[name].reason, "cli-only");
+    piDoctor.capabilities[name] = mcpDoctor.capabilities[name];
+  }
+  assert.deepEqual(mcpDoctor, piDoctor, "other doctor diagnostics remain shared");
+  const spoof = await client.callTool("wiki_doctor", { client: "cli" });
+  assert.equal(spoof.result.isError, true);
 
   // Tool failures are tool errors with the bridge's diagnostics; protocol problems are JSON-RPC errors.
   for (const [name, operation, input] of [
