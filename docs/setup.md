@@ -1131,3 +1131,30 @@ see the [plugin guide](../skills/wiki/references/plugins.md) and
 Bootstrap preview and apply do not adopt existing indexes or pending reviewed mutations.
 Use standalone sync for exact generated indexes, or the reviewed `index-adopt`
 command for other eligible indexes; bootstrap retains its existing collision checks.
+
+### Recover generated-index ownership on a second device
+
+The index ownership journal is local to each device (Git metadata in a vault
+repository, otherwise `.vault-meta`); it is not a cache to discard casually.
+For example, Obsidian Sync can copy the wiki to a second device without this
+journal. Sync automatically adopts a marked index only when its bytes are
+identical to the index it would generate. If the bytes differ, it refuses to
+replace them. Preserve and inspect the file first: it may contain human edits.
+
+For a marked index that you have decided to entrust to the generator, preview:
+
+```sh
+obsidian-second-brain index-adopt wiki/index.md --vault "$V"
+obsidian-second-brain index-adopt wiki/index.md --vault "$V" --apply --confirm <planHash>
+```
+
+Use the exact reported path for a nested index. The preview prints the entire
+current content, its hash and plan hash; `--json` also returns these. The plan
+binds the selected config, vault, path, file identity and bytes. Apply checks
+them again under the ownership lock and publish only an ownership record:
+it never writes the index. A changed target/config or an existing ownership
+entry is refused, including a replay. Preview again after resolving conflicts;
+never delete ownership records or approve content you intend to preserve. A
+later sync can replace the adopted index with generated content. Unmarked,
+non-index, symlinked, hard-linked and ambiguous paths cannot be adopted. This
+command is CLI-only, not an MCP or Pi tool.

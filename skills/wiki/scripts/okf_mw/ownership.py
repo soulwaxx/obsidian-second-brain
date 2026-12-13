@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verified generated-index ownership journal for OKF lifecycle sync.
 
-The journal lives in Git's private metadata when available, or disposable
+The journal lives in Git's private metadata when available, or local
 .vault-meta in non-Git vaults. It records exact pre/post byte fingerprints for
 middleware writes. A marker is not ownership evidence: dirty indexes must
 match a recorded post fingerprint.
@@ -92,7 +92,7 @@ def _git_context(root):
         residual = _check_residual_metadata(root, top)
         return _vault_metadata_context(root) if residual else (root, git_dir)
     # Non-Git vaults are supported too. Keep the narrowly scoped ownership
-    # journal in disposable vault metadata.
+    # journal in local vault metadata.
     return _vault_metadata_context(root)
 
 
@@ -420,7 +420,8 @@ def validate_before_sync(root, rel, current_bytes):
         raise OSError(f'{rel} has unowned dirty bytes; preserve and review before sync')
 
 
-def adopt_unchanged(root, rel, expected_identity, expected_bytes, expected_directory_identity=None):
+def adopt_unchanged(root, rel, expected_identity, expected_bytes, expected_directory_identity=None,
+                    *, verify_approval=None, reject_existing=False):
     """Record an exact generated index without changing its bytes or prior state."""
     root = os.path.abspath(root)
     # macOS exposes /var as a system alias for /private/var.
@@ -471,11 +472,18 @@ def adopt_unchanged(root, rel, expected_identity, expected_bytes, expected_direc
         verify()
         state = _load_locked(context)
         if rel in state['entries']:
+            if reject_existing:
+                raise OSError(f'{rel} already has an ownership entry')
             return
         verify()
         current_hash = fingerprint(expected_bytes)
         state['entries'][rel] = {'path': rel, 'before': current_hash, 'after': current_hash}
-        _store_locked(context, state, before_publish=verify)
+        def verify_before_publish():
+            verify()
+            if verify_approval is not None:
+                verify_approval()
+            verify()
+        _store_locked(context, state, before_publish=verify_before_publish)
 
 
 def record_created(root, rel, expected_identity, expected_bytes):

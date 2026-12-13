@@ -582,7 +582,7 @@ def _sync_directory_pinned(wiki_dir, dirpath, dry_run, directory_fd, adopt=True)
             before_hash, baseline_clean = validate_before_sync(
                 os.path.dirname(wiki_dir), rel + '/index.md', existing)
         except OSError as exc:
-            return ('ERROR', rel + '/index.md', str(exc))
+            return ('ERROR', rel + '/index.md', str(exc) + '; review obsidian-second-brain index-adopt')
         if dry_run:
             if not public_path_is_pinned():
                 return ('ERROR', rel + '/index.md', 'directory path changed during sync')
@@ -623,7 +623,7 @@ def _sync_directory_pinned(wiki_dir, dirpath, dry_run, directory_fd, adopt=True)
         before_hash, baseline_clean = validate_before_sync(
             os.path.dirname(wiki_dir), rel + '/index.md', existing)
     except OSError as exc:
-        return ('ERROR', rel + '/index.md', str(exc))
+        return ('ERROR', rel + '/index.md', str(exc) + '; review obsidian-second-brain index-adopt')
 
     if dry_run:
         file_count = len(_md_files(full_path))
