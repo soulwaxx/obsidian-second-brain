@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+harness=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+repo=$(cd "${OSB_SMOKE_SOURCE:-$harness}" && pwd -P)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export HOME="$work/home"
@@ -36,12 +37,12 @@ assert manifest["pi"]["skills"] == [f"./skills/{skill}" for skill in ("wiki", "w
 print(f"Pi local package and resources verified: {package}")
 PY
 
-node "$repo/tests/npm-plugin.mjs" "$work" "$@"
+OSB_SMOKE_SOURCE="$repo" node "$harness/tests/npm-plugin.mjs" "$work" "$@"
 IFS= read -r installed < "$work/claude-installed-path"
 
 # The Claude-installed plugin declares its read-only MCP server from its own root;
 # real Claude (when present) connects it and lists the four tools.
-node "$repo/tests/claude-mcp-contract.mjs" "$installed"
+node "$harness/tests/claude-mcp-contract.mjs" "$installed"
 
 # Startup from another cwd supplies a locator without touching the temporary vault.
 config="$work/agent-config.json"

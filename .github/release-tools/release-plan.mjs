@@ -1,7 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { pathToFileURL } from "node:url";
-import { verifyConditions } from "./release-artifact.mjs";
 import { releaseVersion } from "./release-recovery.mjs";
 
 const fullSha = /^[a-f0-9]{40}$/;
@@ -42,17 +39,4 @@ export async function planRelease(source, { git, plugins, context }) {
   const notes = await plugins.generateNotes({ ...releaseContext, nextRelease });
   assert.ok(typeof notes === "string" && notes.trim(), "release notes must not be empty");
   return { source, release: { version, tag: nextRelease.gitTag, notes } };
-}
-
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const { resolveConfig } = await import("./node_modules/@semantic-release/core/index.js");
-  const [source] = process.argv.slice(2);
-  const git = (...args) => execFileSync("git", args, { encoding: "utf8" });
-  const context = { cwd: process.cwd(), env: process.env, logger: {
-    log() {}, success() {}, warn() {}, error() {}, scope() { return this; },
-  } };
-  const { options, plugins } = await resolveConfig(context, {}, { buildPlugins: true });
-  assert.equal(git("rev-parse", "HEAD").trim(), source, "planner needs the verified source checkout");
-  verifyConditions();
-  console.log(JSON.stringify(await planRelease(source, { git, plugins, context: { ...context, options } })));
 }

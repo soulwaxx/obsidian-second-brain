@@ -15,6 +15,8 @@ permissions:
 
 env:
   PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  # renovate: datasource=npm depName=npm
+  NPM_VERSION: '12.2.3'
 
 concurrency:
   group: release-${{ github.repository }}
@@ -56,32 +58,28 @@ jobs:
           node .github/release-tools/release-source.mjs verify "$SOURCE_SHA"
           echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
 
-  release:
+  prepare:
     needs: [verify]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     permissions:
-      contents: write
+      contents: read
       pull-requests: read
-      id-token: write
+    outputs:
+      version: ${{ steps.candidate.outputs.version }}
+      tag: ${{ steps.candidate.outputs.tag }}
+      archive_sha256: ${{ steps.candidate.outputs.archive_sha256 }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'workflow_dispatch'
         with:
           ref: ${{ github.sha }}
+          path: orchestration
           persist-credentials: false
-      - name: Preserve trusted recovery orchestration
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          ORCHESTRATION_SHA: ${{ github.sha }}
-        run: |
-          test "$(git rev-parse HEAD)" = "$ORCHESTRATION_SHA"
-          mkdir "$RUNNER_TEMP/release-orchestration"
-          git archive "$ORCHESTRATION_SHA" .github/release-tools .releaserc.json package.json .claude-plugin \
-            | tar -x -C "$RUNNER_TEMP/release-orchestration"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.verify.outputs.source_sha }}
+          path: candidate
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -94,22 +92,14 @@ jobs:
           python-version: '3.15'
           check-latest: true
           cache: pip
-          cache-dependency-path: .github/requirements-ci.txt
+          cache-dependency-path: orchestration/.github/requirements-ci.txt
       - name: Install artifact-check prerequisites
+        working-directory: orchestration
         run: |
           sudo apt-get update
           sudo apt-get install -y jq
           python -m pip install --requirement .github/requirements-ci.txt
-      - name: Refuse a superseded main update
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_SHA: ${{ github.sha }}
-        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$SOURCE_SHA"
-      - name: Install publishing CLI
-        env:
-          # renovate: datasource=npm depName=npm
-          NPM_VERSION: '12.2.3'
+      - name: Install pinned npm CLI
         run: npm install --global "npm@$NPM_VERSION" --ignore-scripts --no-fund
       - name: Install agent CLIs for prepared-artifact checks
         env:
@@ -122,29 +112,136 @@ jobs:
             --allow-scripts=@anthropic-ai/claude-code,@google/genai,protobufjs \
             "@earendil-works/pi-coding-agent@$PI_VERSION" "@anthropic-ai/claude-code@$CLAUDE_VERSION"
       - name: Install and verify locked release tools
-        if: github.event_name == 'push'
+        working-directory: orchestration
         run: |
           npm ci --prefix .github/release-tools --ignore-scripts --no-fund
           node .github/release-tools/check.mjs
           npm audit --prefix .github/release-tools --audit-level=critical
-      - name: Install and verify trusted recovery tools
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          cd "$RUNNER_TEMP/release-orchestration"
-          npm ci --prefix .github/release-tools --ignore-scripts --no-fund
-          node .github/release-tools/check.mjs
-          npm audit --prefix .github/release-tools --audit-level=critical
-      - name: Publish version, tag, GitHub Release, and npm package
-        if: github.event_name == 'push'
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          GH_TOKEN: ${{ github.token }}
-          NPM_CONFIG_PROVENANCE: 'true'
-        run: .github/release-tools/node_modules/.bin/semantic-release
-      - name: Recover missing publication outputs
-        if: github.event_name == 'workflow_dispatch'
+      - name: Plan and test the exact release artifact
+        id: candidate
+        working-directory: candidate
         env:
           GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.verify.outputs.source_sha }}
           RECOVERY_TAG: ${{ inputs.tag }}
+        run: |
+          ARTIFACT_DIR="$RUNNER_TEMP/release-candidate" \
+            node ../orchestration/.github/release-tools/release-prepare.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        if: steps.candidate.outputs.artifact == 'true'
+        with:
+          name: release-candidate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-candidate/
+          if-no-files-found: error
+          retention-days: 30
+
+  reserve_tag:
+    needs: [verify, prepare]
+    if: github.event_name == 'push' && needs.prepare.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create the stable tag without moving an existing ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.verify.outputs.source_sha }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$SOURCE_SHA"
+          if ! gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f "ref=refs/tags/$RELEASE_TAG" -f "sha=$SOURCE_SHA" >/dev/null; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$SOURCE_SHA"
+          fi
+
+  publish:
+    needs: [verify, prepare, reserve_tag]
+    if: >-
+      !cancelled() && needs.verify.result == 'success' && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.version != '' &&
+      (needs.reserve_tag.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.reserve_tag.result == 'skipped'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          check-latest: true
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.prepare.outputs.archive_sha256 != ''
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact_id }}
+          path: ${{ runner.temp }}/release-candidate/
+      - name: Verify the tag and refuse a superseded push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.verify.outputs.source_sha }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          refs=$(git ls-remote --exit-code origin "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}")
+          test "$(printf '%s\n' "$refs" | tail -n 1 | cut -f 1)" = "$SOURCE_SHA"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$SOURCE_SHA"
+          fi
+      - name: Set up the checksum-pinned npm CLI without installation scripts
+        env:
+          NPM_CLI_SHA256: fa0711dd513fa1386bbad3962a292cb813461cb57dedf07d6eb7efe76dffe897
+        run: |
+          npm_dir="$RUNNER_TEMP/trusted-npm"
+          mkdir "$npm_dir"
+          curl --fail --silent --show-error --proto '=https' --max-time 60 \
+            "https://registry.npmjs.org/npm/-/npm-$NPM_VERSION.tgz" -o "$npm_dir/npm.tgz"
+          printf '%s  %s\n' "$NPM_CLI_SHA256" "$npm_dir/npm.tgz" | sha256sum --check --status
+          tar -xzf "$npm_dir/npm.tgz" -C "$npm_dir"
+          ln -s "$npm_dir/package/bin/npm-cli.js" "$npm_dir/npm"
+          echo "$npm_dir" >> "$GITHUB_PATH"
+      - name: Publish the verified archive and verify registry bytes
+        env:
+          SOURCE_SHA: ${{ needs.verify.outputs.source_sha }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ARCHIVE_SHA256: ${{ needs.prepare.outputs.archive_sha256 }}
+          ARTIFACT_DIR: ${{ runner.temp }}/release-candidate
+          RECOVERY: ${{ github.event_name == 'workflow_dispatch' }}
           NPM_CONFIG_PROVENANCE: 'true'
-        run: node "$RUNNER_TEMP/release-orchestration/.github/release-tools/release-recovery.mjs" recover "$RECOVERY_TAG"
+          NPM_CONFIG_REGISTRY: 'https://registry.npmjs.org/'
+          NPM_CONFIG_PREFER_ONLINE: 'true'
+          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/release-npmrc
+        run: node .github/release-tools/release-publish.mjs
+
+  github_release:
+    needs: [verify, prepare, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.prepare.outputs.artifact_id != ''
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact_id }}
+          path: ${{ runner.temp }}/release-candidate/
+      - name: Create the GitHub Release without changing existing outputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.verify.outputs.source_sha }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_NOTES: ${{ runner.temp }}/release-candidate/notes.md
+        run: node .github/release-tools/release-github.mjs

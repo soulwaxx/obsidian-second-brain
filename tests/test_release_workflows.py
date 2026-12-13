@@ -142,13 +142,12 @@ assert release['on']['workflow_dispatch']['inputs']['tag'] == {
 }
 assert verify['permissions'] == {'contents': 'read', 'actions': 'read', 'pull-requests': 'read'}
 assert 'release-source.mjs verify' in verify['steps'][-1]['run']
-job = release['jobs']['release']
-assert job['needs'] == ['verify']
-assert job['timeout-minutes'] == '30'
-npm_versions = []
+assert set(release['jobs']) == {'verify', 'prepare', 'reserve_tag', 'publish', 'github_release'}
+prepare, reserve, publisher, finish = (release['jobs'][name] for name in ('prepare', 'reserve_tag', 'publish', 'github_release'))
+assert prepare['needs'] == ['verify']
 for workflow in (checks, release):
     assert workflow['env']['PIP_DISABLE_PIP_VERSION_CHECK'] == '1'
-for client_job in (checks['jobs']['test'], job):
+for client_job in (checks['jobs']['test'], prepare):
     cli = next(step for step in client_job['steps'] if 'CLAUDE_VERSION' in step.get('env', {}))
     assert tuple(map(int, cli['env']['CLAUDE_VERSION'].split('.'))) >= (2, 1, 308)
     assert tuple(map(int, cli['env']['PI_VERSION'].split('.'))) >= (1, 4, 0)
@@ -156,46 +155,71 @@ for client_job in (checks['jobs']['test'], job):
     allowed = re.search(r'--allow-scripts=([^\s]+)', cli['run']).group(1).split(',')
     assert set(allowed) == {'@anthropic-ai/claude-code', '@google/genai', 'protobufjs'}
     assert '--dangerously-allow-all-scripts' not in cli['run']
-    npm = next(step for step in client_job['steps'] if 'NPM_VERSION' in step.get('env', {}))
-    npm_versions.append(npm['env']['NPM_VERSION'])
+    npm = next(step for step in client_job['steps'] if 'npm install --global "npm@$NPM_VERSION"' in step.get('run', ''))
     assert '--ignore-scripts' in npm['run']
     assert client_job['steps'].index(npm) < client_job['steps'].index(cli)
-assert npm_versions[0] == npm_versions[1]
-assert tuple(map(int, npm_versions[0].split('.'))) >= (11, 21, 1)
+assert next(step['env']['NPM_VERSION'] for step in checks['jobs']['test']['steps']
+            if 'NPM_VERSION' in step.get('env', {})) == release['env']['NPM_VERSION']
+assert tuple(map(int, release['env']['NPM_VERSION'].split('.'))) >= (12, 2, 0)
 ci_steps = checks['jobs']['test']['steps']
 cli_index = next(index for index, step in enumerate(ci_steps) if 'CLAUDE_VERSION' in step.get('env', {}))
 for command in ('npm run test:pi-runtime -- --require-runtime', 'node tests/claude-effort-contract.mjs'):
     assert any(command in step.get('run', '') for step in ci_steps[cli_index + 1:])
-assert job['permissions'] == {'contents': 'write', 'pull-requests': 'read', 'id-token': 'write'}
-assert 'environment' not in job
-trusted_checkout, preserve, artifact_checkout = job['steps'][:3]
-assert trusted_checkout['if'] == "github.event_name == 'workflow_dispatch'"
-assert trusted_checkout['with']['ref'] == '${{ github.sha }}'
-assert preserve['name'] == 'Preserve trusted recovery orchestration'
-assert preserve['if'] == "github.event_name == 'workflow_dispatch'"
-assert preserve['env'] == {'ORCHESTRATION_SHA': '${{ github.sha }}'}
-assert 'git archive "$ORCHESTRATION_SHA"' in preserve['run']
-assert artifact_checkout['with']['ref'] == '${{ needs.verify.outputs.source_sha }}'
-assert artifact_checkout['with']['fetch-depth'] == '0'
-python = next(step for step in job['steps'] if step.get('uses', '').startswith('actions/setup-python@'))
+
+assert prepare['permissions'] == {'contents': 'read', 'pull-requests': 'read'}
+orchestration, candidate = prepare['steps'][:2]
+assert orchestration['with']['ref'] == '${{ github.sha }}'
+assert orchestration['with']['path'] == 'orchestration'
+assert candidate['with']['ref'] == '${{ needs.verify.outputs.source_sha }}'
+assert candidate['with']['path'] == 'candidate'
+assert candidate['with']['fetch-depth'] == '0'
+python = next(step for step in prepare['steps'] if step.get('uses', '').startswith('actions/setup-python@'))
 assert python['with']['python-version'] == python_versions[-1], 'Release uses the newest tested Python'
-prerequisites = next(step for step in job['steps'] if step.get('name') == 'Install artifact-check prerequisites')
+prerequisites = next(step for step in prepare['steps'] if step.get('name') == 'Install artifact-check prerequisites')
 assert 'apt-get install -y jq' in prerequisites['run']
 assert 'pip install --requirement .github/requirements-ci.txt' in prerequisites['run']
-semantic = next(step for step in job['steps'] if step.get('run') == '.github/release-tools/node_modules/.bin/semantic-release')
-assert semantic['if'] == "github.event_name == 'push'"
-assert semantic['env'] == {
-    'GITHUB_TOKEN': '${{ github.token }}', 'GH_TOKEN': '${{ github.token }}', 'NPM_CONFIG_PROVENANCE': 'true',
-}
-recovery = job['steps'][-1]
-assert recovery['if'] == "github.event_name == 'workflow_dispatch'"
-assert recovery['env']['RECOVERY_TAG'] == '${{ inputs.tag }}'
-assert recovery['run'] == 'node "$RUNNER_TEMP/release-orchestration/.github/release-tools/release-recovery.mjs" recover "$RECOVERY_TAG"'
-trusted_tools = next(step for step in job['steps'] if step.get('name') == 'Install and verify trusted recovery tools')
-assert trusted_tools['if'] == "github.event_name == 'workflow_dispatch'"
-assert 'cd "$RUNNER_TEMP/release-orchestration"' in trusted_tools['run']
+assert prepare['outputs']['archive_sha256'] == '${{ steps.candidate.outputs.archive_sha256 }}'
+assert prepare['outputs']['artifact_id'] == '${{ steps.upload.outputs.artifact-id }}'
+assert prepare['steps'][-1]['uses'].startswith('actions/upload-artifact@')
+assert prepare['steps'][-1]['if'] == "steps.candidate.outputs.artifact == 'true'"
+assert all('environment' not in item for item in (prepare, reserve, publisher, finish))
+
+assert reserve['permissions'] == finish['permissions'] == {'contents': 'write'}
+assert reserve['needs'] == ['verify', 'prepare']
+assert reserve['if'] == "github.event_name == 'push' && needs.prepare.outputs.version != ''"
+assert 'git/ref/heads/main' in reserve['steps'][0]['run']
+assert 'git/refs' in reserve['steps'][0]['run']
+assert finish['needs'] == ['verify', 'prepare', 'publish']
+assert finish['if'] == "${{ !cancelled() && needs.publish.result == 'success' }}"
+assert finish['steps'][-1]['run'] == 'node .github/release-tools/release-github.mjs'
+
+assert publisher['permissions'] == {'contents': 'read', 'id-token': 'write'}
+assert publisher['needs'] == ['verify', 'prepare', 'reserve_tag']
+assert "needs.prepare.outputs.version != ''" in publisher['if']
+assert "needs.reserve_tag.result == 'success'" in publisher['if']
+assert "github.event_name == 'workflow_dispatch' && needs.reserve_tag.result == 'skipped'" in publisher['if']
+assert publisher['timeout-minutes'] == '30'
+assert publisher['steps'][0]['with']['ref'] == '${{ github.sha }}'
+assert finish['steps'][0]['with']['ref'] == '${{ github.sha }}'
+for job in (publisher, finish):
+    downloads = [step for step in job['steps'] if step.get('uses', '').startswith('actions/download-artifact@')]
+    assert len(downloads) == 1
+    assert downloads[0]['with']['artifact-ids'] == '${{ needs.prepare.outputs.artifact_id }}'
+    assert all(step.get('uses', '').split('@', 1)[0] in ('', 'actions/checkout', 'actions/download-artifact', 'actions/setup-node')
+               for step in job['steps'])
+publisher_commands = '\n'.join(step.get('run', '') for step in publisher['steps'])
+for forbidden in ('npm install', 'npm ci', 'pip ', 'apt-get', 'semantic-release', 'install-smoke', 'claude ', 'pi install'):
+    assert forbidden not in publisher_commands
+assert 'git/ref/heads/main' in publisher_commands
+assert 'sha256sum --check' in publisher_commands
+assert re.fullmatch(r'[a-f0-9]{64}', next(step['env']['NPM_CLI_SHA256'] for step in publisher['steps']
+                                         if 'NPM_CLI_SHA256' in step.get('env', {})))
+assert publisher['steps'][-1]['run'] == 'node .github/release-tools/release-publish.mjs'
+assert publisher['steps'][-1]['env']['ARCHIVE_SHA256'] == '${{ needs.prepare.outputs.archive_sha256 }}'
+assert publisher['steps'][-1]['env']['RECOVERY'] == "${{ github.event_name == 'workflow_dispatch' }}"
 assert 'NPM_TOKEN' not in json.dumps(release)
-for steps in (checks['jobs']['test']['steps'], job['steps']):
+
+for steps in (checks['jobs']['test']['steps'], prepare['steps']):
     tool_commands = '\n'.join(step.get('run', '') for step in steps)
     assert 'npm ci --prefix .github/release-tools --ignore-scripts' in tool_commands
     assert 'node .github/release-tools/check.mjs' in tool_commands
@@ -207,11 +231,10 @@ assert config['plugins'][0][1]['releaseRules'] == [
     {'type': '@(ci|test|build|chore|style)', 'release': False},
     {'type': '!(ci|test|build|chore|style)', 'release': 'patch'},
 ]
-assert config['plugins'][2] == './.github/release-tools/release-description.mjs'
-assert config['plugins'][3:5] == ['@semantic-release/npm', './.github/release-tools/release-artifact.mjs']
-assert config['plugins'][5] == ['@semantic-release/github', {
-    'successCommentCondition': False, 'failCommentCondition': False, 'releasedLabels': False,
-}]
+assert [plugin[0] if isinstance(plugin, list) else plugin for plugin in config['plugins']] == [
+    '@semantic-release/commit-analyzer', '@semantic-release/release-notes-generator',
+    './.github/release-tools/release-description.mjs',
+]
 tools = json.loads((root / '.github/release-tools/package.json').read_text())
 lock = json.loads((root / '.github/release-tools/package-lock.json').read_text())
 REGENERATE_LOCK = ('.github/release-tools/package-lock.json is out of sync with package.json '

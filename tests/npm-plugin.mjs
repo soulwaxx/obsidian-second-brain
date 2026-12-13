@@ -10,7 +10,7 @@ import { parseNpmArchive } from "./npm-pack.mjs";
 
 // Exercise real Claude installs and updates against a disposable loopback npm registry.
 // No public registry, credentials, model prompt, or personal agent settings are used.
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const root = path.resolve(process.env.OSB_SMOKE_SOURCE || path.join(path.dirname(fileURLToPath(import.meta.url)), ".."));
 const work = path.resolve(process.argv[2]);
 const exec = promisify(execFile);
 const env = { ...process.env, HOME: path.join(work, "home"), XDG_CONFIG_HOME: path.join(work, "xdg"),
