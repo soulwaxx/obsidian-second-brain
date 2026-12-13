@@ -16,8 +16,9 @@ const sha256 = (file) => createHash("sha256").update(fs.readFileSync(file)).dige
 
 // Run in a clean, verified checkout, with a version selected by release orchestration.
 // Outputs must be passed separately as trusted job outputs, not read from the download.
-export function prepareArtifact({ cwd, outputDir, version, source, smoke = () => {
-  run(process.execPath, ["--input-type=module", "-e", `import { prepare } from ${JSON.stringify(hookUrl)}; prepare();`], cwd, { stdio: "inherit" });
+export function prepareArtifact({ cwd, outputDir, version, source, smoke = (archive) => {
+  run(process.execPath, ["--input-type=module", "-e", `import { prepare } from ${JSON.stringify(hookUrl)}; prepare(process.argv[1]);`,
+    "--", archive], cwd, { stdio: "inherit" });
 } }) {
   assert.match(version, stableVersion);
   assert.match(source, sourceSha);
@@ -27,7 +28,11 @@ export function prepareArtifact({ cwd, outputDir, version, source, smoke = () =>
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "prepared-release-"));
   try {
     run("npm", ["version", version, "--no-git-tag-version", "--allow-same-version"], cwd, { stdio: "inherit" });
-    smoke();
+    // npm publishes this archive verbatim and cannot infer gitHead from its
+    // unpacked manifest. Bind it before the smoke-test and do not repack.
+    const packageFile = path.join(cwd, "package.json");
+    const manifestData = JSON.parse(fs.readFileSync(packageFile, "utf8"));
+    fs.writeFileSync(packageFile, `${JSON.stringify({ ...manifestData, gitHead: source }, null, 2)}\n`);
     const result = JSON.parse(run("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", tmp], cwd));
     const entries = Array.isArray(result) ? result : Object.values(result);
     assert.equal(entries.length, 1);
@@ -37,6 +42,7 @@ export function prepareArtifact({ cwd, outputDir, version, source, smoke = () =>
     fs.copyFileSync(path.join(tmp, filename), path.join(outputDir, archiveName), fs.constants.COPYFILE_EXCL);
     const manifest = { format: 1, source, version, sha256: sha256(path.join(outputDir, archiveName)) };
     fs.writeFileSync(path.join(outputDir, manifestName), `${JSON.stringify(manifest)}\n`, { flag: "wx" });
+    smoke(verifyArtifact({ outputDir, ...manifest }));
     verifyArtifact({ outputDir, ...manifest });
     return manifest;
   } finally {
@@ -56,6 +62,7 @@ export function verifyArtifact({ outputDir, source, version, sha256: expectedDig
   const packageJson = JSON.parse(run("tar", ["-xOf", archive, "package/package.json"], outputDir));
   const plugin = JSON.parse(run("tar", ["-xOf", archive, "package/.claude-plugin/plugin.json"], outputDir));
   assert.equal(packageJson.version, version);
+  assert.equal(packageJson.gitHead, source, "package gitHead mismatch");
   assert.equal(plugin.version, version);
   return archive;
 }

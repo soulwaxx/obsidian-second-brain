@@ -36,7 +36,7 @@ assert manifest["pi"]["skills"] == [f"./skills/{skill}" for skill in ("wiki", "w
 print(f"Pi local package and resources verified: {package}")
 PY
 
-node "$repo/tests/npm-plugin.mjs" "$work"
+node "$repo/tests/npm-plugin.mjs" "$work" "$@"
 IFS= read -r installed < "$work/claude-installed-path"
 
 # The Claude-installed plugin declares its read-only MCP server from its own root;
@@ -45,13 +45,18 @@ node "$repo/tests/claude-mcp-contract.mjs" "$installed"
 
 # Startup from another cwd supplies a locator without touching the temporary vault.
 config="$work/agent-config.json"
-printf '{"vaultPath":"%s"}\n' "$work/vault" >"$config"
+python3 - "$work/vault" >"$config" <<'PY'
+import json, sys
+
+print(json.dumps({"vaultPath": sys.argv[1]}))
+PY
 for hook in "$repo/hooks/obsidian-session.sh" "$installed/hooks/obsidian-session.sh"; do
   test -f "$hook"
   before=$(find "$work/vault" -mindepth 1 -print | sort)
   locator=$(cd "$work/outside" && OBSIDIAN_AGENT_CONFIG="$config" bash "$hook" start)
   [[ "$locator" == *"Configured Obsidian wiki:"* ]]
-  denied=$(cd "$work/outside" && printf '{"tool_name":"Write","tool_input":{"file_path":"%s/wiki/index.md"}}\n' "$work/vault" | bash "$hook" prewrite)
+  denied=$(cd "$work/outside" && jq -cn --arg path "$work/vault/wiki/index.md" \
+    '{tool_name:"Write",tool_input:{file_path:$path}}' | bash "$hook" prewrite)
   printf '%s\n' "$denied" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null
   after=$(find "$work/vault" -mindepth 1 -print | sort)
   [[ "$before" == "$after" ]]

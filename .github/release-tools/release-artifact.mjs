@@ -17,10 +17,10 @@ export function verifyConditions() {
 
 // semantic-release runs this after @semantic-release/npm has prepared the real version,
 // and before it creates a tag or publishes. Source tests have already passed on both OSes.
-export function prepare() {
+export function prepare(archive) {
   execFileSync("npm", ["run", "release:check"], { stdio: "inherit" });
   execFileSync("claude", ["plugin", "validate", "."], { stdio: "inherit" });
-  execFileSync("bash", ["tests/install-smoke.sh"], { stdio: "inherit" });
+  execFileSync("bash", ["tests/install-smoke.sh", ...(typeof archive === "string" ? [archive] : [])], { stdio: "inherit" });
 }
 
 export async function success(_config, { nextRelease }) {

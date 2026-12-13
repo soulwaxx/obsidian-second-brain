@@ -330,22 +330,27 @@ a working maintenance loop.
 `.github/release-tools/prepared-artifact.mjs` provides `prepareArtifact` and
 `verifyArtifact` for a future split release workflow. Preparation requires a
 clean verified checkout, an independently selected stable version and source
-SHA; it versions the checkout, runs the existing smoke hook, packs once, and
-records the archive SHA-256. Verification compares the manifest against
-independently supplied job outputs, hashes the downloaded archive, and checks
-both embedded versions. These helpers do not themselves establish trusted job
+SHA; it versions the checkout, embeds the verified `gitHead`, packs once,
+records the archive SHA-256, and gives that archive to the Claude install smoke.
+Verification compares the manifest against independent job outputs and checks
+the archive digest, both embedded versions, and the embedded source SHA. These helpers do not themselves establish trusted job
 outputs or prove that a source SHA describes the archive: that binding depends
 on the trusted preparation job and artifact transfer.
 
 The current release workflow is unchanged and **does not yet use this
-boundary**. Follow-up wiring must select the exact semantic-release version
-without relying on dry-run preparation, transfer the manifest and archive with
+boundary**. The read-only `release-plan.mjs` helper selects the version and
+notes using the locked plugins without running semantic-release dry-run. An
+empty plan is not a release. Follow-up wiring must transfer the manifest and archive with
 source/version/digest as separate job outputs, recheck stale main in the
 publishing job, and publish the verified archive rather than repacking. It must
 also preserve semantic-release notes/tag/GitHub metadata, recovery of tagged
-sources, npm provenance and the existing recovery dist-tag behavior. Until that
-work is complete, the release job still has OIDC while installing and testing
-agent CLIs.
+sources and npm provenance. Publishing a tarball does not infer `gitHead`
+from a checkout; recovery on a manual dispatch can also have different
+package-source and signed workflow SHAs. npm 12.2.3 can manage dist-tags via
+OIDC only when the package's trusted publisher grants **Allow npm dist-tag**
+as well as direct publish. Confirm those grants before wiring recovery cleanup;
+do not remove a pre-existing, unrelated `recovered` tag. Until the split is
+wired, the release job still has OIDC while installing and testing agent CLIs.
 
 The OIDC permission is job-wide, not scoped to the final publish step. Both
 push and dispatch currently install npm and the agent CLIs, including their

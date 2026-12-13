@@ -19,7 +19,12 @@ test("prepared archive is bound to independently supplied digest, source, and ve
     git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "fixture");
     const source = git("rev-parse", "HEAD");
     let smoked = false;
-    const values = prepareArtifact({ cwd, outputDir, source, version: "1.2.3", smoke: () => { smoked = true; } });
+    const values = prepareArtifact({ cwd, outputDir, source, version: "1.2.3", smoke: (archive) => {
+      assert.equal(archive, path.join(outputDir, "package.tgz"));
+      const actual = JSON.parse(execFileSync("tar", ["-xOf", archive, "package/package.json"], { encoding: "utf8" }));
+      assert.equal(actual.gitHead, source);
+      smoked = true;
+    } });
     assert.ok(smoked);
     assert.equal(verifyArtifact({ outputDir, ...values }), path.join(outputDir, "package.tgz"));
     for (const change of [{ source: "a".repeat(40) }, { version: "1.2.4" }, { sha256: "b".repeat(64) }]) {
