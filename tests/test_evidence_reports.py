@@ -43,6 +43,21 @@ class EvidenceReportTests(unittest.TestCase):
             self.assertEqual(page["references"][0]["state"], expected)
             self.assertEqual("invalid-legacy-provenance" in page["issues"], version == "0.3")
 
+    def test_invalid_present_root_is_reported_instead_of_legacy_classification(self):
+        wiki = self.vault / "wiki"
+        (wiki / "page.md").write_text("---\ntype: Note\nsources: [old-source]\n---\n")
+        root = wiki / "index.md"
+        self.assertEqual(MODULE.build_report(self.vault)["pages"][0]["references"][0]["state"],
+                         "legacy-source-unchecked")
+        for content in ('---\nokf_version: "9.9"\n---\n', '---\nokf_version: [\n---\n'):
+            root.write_text(content)
+            with self.assertRaisesRegex(MODULE.ReportError, "invalid root index frontmatter"):
+                MODULE.build_report(self.vault)
+        root.unlink()
+        root.symlink_to(wiki / "page.md")
+        with self.assertRaisesRegex(MODULE.ReportError, "cannot read root index frontmatter"):
+            MODULE.build_report(self.vault)
+
     def write_record(self, record):
         path = self.vault / LEDGER.record_path(record)
         path.parent.mkdir(parents=True, exist_ok=True)

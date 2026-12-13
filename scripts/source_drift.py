@@ -599,7 +599,9 @@ def _check(vault: Path, root_id: str, source_root: Path) -> dict[str, Any]:
         code = _reason(exc)
         issues.append({"state": _state(code), "reason": "wiki-page-discovery-" + code})
     page_paths = all_pages | {baseline["page"] for baseline in baselines}
-    bundle_version = VALIDATOR._bundle_version(vault / "wiki", vault / "wiki")
+    bundle_version, root_error = VALIDATOR._bundle_version_info(vault / "wiki", vault / "wiki")
+    if root_error:
+        raise DriftInputError(root_error)
     pages: dict[str, dict[str, Any]] = {}
     page_snapshots: dict[str, tuple[bytes, tuple[int, ...]] | None] = {}
     page_meta: dict[str, dict[str, Any]] = {}

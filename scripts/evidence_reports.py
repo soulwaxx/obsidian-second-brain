@@ -330,7 +330,9 @@ def build_report(vault: Path, as_of: str | date | None = None) -> dict[str, Any]
     wiki = vault / "wiki"
     if not wiki.is_dir() or wiki.is_symlink():
         raise ReportError("wiki directory is missing or symlinked")
-    bundle_version = _VALIDATOR._bundle_version(wiki / "index.md", wiki)
+    bundle_version, root_error = _VALIDATOR._bundle_version_info(wiki / "index.md", wiki)
+    if root_error:
+        raise ReportError(root_error)
     records, ledger = _load_ledger(vault)
     candidates = sorted(path for path in wiki.rglob("*") if path.is_file() and path.name.casefold().endswith(".md")
                         and _INDEX.eligible(path, vault))

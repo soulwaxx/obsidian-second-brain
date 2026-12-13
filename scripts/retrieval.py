@@ -131,9 +131,11 @@ def semantic_cache_coverage(vault):
     The installed model identity is not checked (that needs the service); search reports it."""
     chunk_module = _chunk_module()
     vault = Path(vault)
-    cached = chunk_module.read_coverage(_safe_cache_path(vault))
+    cache_path = _safe_cache_path(vault)
+    cached = chunk_module.read_coverage(cache_path)
     if cached is None:
         return None
+    identity = chunk_module.read_identity(cache_path)
     # Only eligible pages are opened (the checks of _page_list: under wiki/, no symlink, regular file);
     # a cache key that is not one (absolute, "..", FIFO, symlink, vanished) is never opened.
     eligible = []
@@ -141,7 +143,7 @@ def semantic_cache_coverage(vault):
     for path in chunk_module._page_list(vault):
         relative = path.relative_to(vault).as_posix()
         eligible.append(relative)
-        if relative not in cached:
+        if relative not in cached or identity is None:
             continue
         try:
             source = _index_module.projection.read_source(path)
@@ -372,9 +374,9 @@ def hybrid_results(query, data, vault, lexical, endpoint, model, timeout, limit,
             date = DATE.search(query)
             excerpt, line_start, line_end = _index_module.projection.excerpt(
                 text, _index_module.tokens(query), historical=bool(date), iso_date=date.group() if date else None)
-            lines = text.splitlines(keepends=True)
-            start = sum(map(len, lines[:line_start - 1]))
-            end = sum(map(len, lines[:line_end]))
+            lines = retrieval_reads._lines(text)
+            start = lines[line_start - 1][0]
+            end = lines[line_end - 1][1]
             output.append({"page": page, "score": fused, "semanticScore": None,
                            "start": start, "end": end, "lineStart": line_start, "lineEnd": line_end,
                            "excerpt": excerpt, "match": "bm25"})

@@ -593,7 +593,7 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
             coverage = None
         if coverage and coverage["indexed"] < coverage["total"]:
             semantic = _capability("stale", "semantic-cache-stale",
-                                   f"cache covers {coverage['indexed']}/{coverage['total']} pages ({coverage['stale']} changed since the build, "
+                                   f"cache covers {coverage['indexed']}/{coverage['total']} pages ({coverage['stale']} stale or incompatible, "
                                    f"{coverage['missing']} not indexed); the rest is BM25-only in --hybrid; rebuild with build --semantic-chunks",
                                    "semanticRerank", coverage=coverage)
         else:

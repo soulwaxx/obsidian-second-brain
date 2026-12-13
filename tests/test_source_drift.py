@@ -911,6 +911,22 @@ runpy.run_path({str(CLI)!r}, run_name="__main__")
         result = self.run_check()
         self.assertFalse([issue for issue in result["issues"] if issue.get("reason") == "invalid-page-frontmatter"])
 
+    def test_invalid_present_root_aborts_before_legacy_provenance(self):
+        self.setup_asset()
+        page = self.vault / "wiki/legacy.md"
+        page.write_text("---\ntype: Note\nsources: [old-source]\n---\n")
+        root = self.vault / "wiki/index.md"
+        self.assertEqual(next(p for p in self.run_check()["pages"] if p["path"] == "wiki/legacy.md")
+                         ["sourceReferences"][0]["state"], "external-or-legacy-unchecked")
+        for content in ('---\nokf_version: "9.9"\n---\n', '---\nokf_version: [\n---\n'):
+            root.write_text(content)
+            with self.assertRaisesRegex(DRIFT.DriftInputError, "invalid root index frontmatter"):
+                self.run_check()
+        root.unlink()
+        root.symlink_to(page)
+        with self.assertRaisesRegex(DRIFT.DriftInputError, "cannot read root index frontmatter"):
+            self.run_check()
+
     def test_singleton_resource_does_not_hide_malformed_sources(self):
         self.setup_asset()
         for filename, sources in (("boolean", "true"), ("integer", "123"), ("mapping", "{}")):
