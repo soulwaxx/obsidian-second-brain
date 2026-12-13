@@ -911,6 +911,22 @@ runpy.run_path({str(CLI)!r}, run_name="__main__")
         result = self.run_check()
         self.assertFalse([issue for issue in result["issues"] if issue.get("reason") == "invalid-page-frontmatter"])
 
+    def test_missing_wiki_returns_structured_discovery_failure(self):
+        (self.vault / "wiki").rmdir()
+        result = self.run_check()
+        self.assertFalse(result["complete"])
+        self.assertIn("wiki-page-discovery-missing", [issue["reason"] for issue in result["issues"]])
+        self.assertNotIn(str(self.vault), json.dumps(result))
+
+    def test_root_errors_do_not_expose_raw_details(self):
+        self.setup_asset()
+        for diagnostic, expected in (("cannot read root index frontmatter: /secret/path", "root-index-unreadable"),
+                                     ("invalid root index frontmatter: SECRET VALUE", "invalid-root-index-frontmatter")):
+            with self.subTest(diagnostic=diagnostic), mock.patch.object(DRIFT.VALIDATOR, "_bundle_version_info", return_value=(None, diagnostic)):
+                with self.assertRaises(DRIFT.DriftInputError) as caught:
+                    self.run_check()
+                self.assertEqual(str(caught.exception), expected)
+
     def test_invalid_present_root_aborts_before_legacy_provenance(self):
         self.setup_asset()
         page = self.vault / "wiki/legacy.md"
@@ -920,11 +936,11 @@ runpy.run_path({str(CLI)!r}, run_name="__main__")
                          ["sourceReferences"][0]["state"], "external-or-legacy-unchecked")
         for content in ('---\nokf_version: "9.9"\n---\n', '---\nokf_version: [\n---\n'):
             root.write_text(content)
-            with self.assertRaisesRegex(DRIFT.DriftInputError, "invalid root index frontmatter"):
+            with self.assertRaisesRegex(DRIFT.DriftInputError, "invalid-root-index-frontmatter"):
                 self.run_check()
         root.unlink()
         root.symlink_to(page)
-        with self.assertRaisesRegex(DRIFT.DriftInputError, "cannot read root index frontmatter"):
+        with self.assertRaisesRegex(DRIFT.DriftInputError, "root-index-unreadable"):
             self.run_check()
 
     def test_singleton_resource_does_not_hide_malformed_sources(self):

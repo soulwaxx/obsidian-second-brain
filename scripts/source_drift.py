@@ -591,17 +591,24 @@ def _check(vault: Path, root_id: str, source_root: Path) -> dict[str, Any]:
     for values in observations.values():
         for observation in values:
             observations_for_source.setdefault(observation["sourceId"], []).append(observation)
+    discovery_failed = False
     try:
         all_pages, page_inventory, inventory_issues = _discover_pages(vault)
         issues.extend(inventory_issues)
     except (OSError, ValueError) as exc:
-        all_pages, page_inventory = set(), ((), ())
+        discovery_failed = True
+        all_pages, page_inventory, inventory_issues = set(), ((), ()), []
         code = _reason(exc)
         issues.append({"state": _state(code), "reason": "wiki-page-discovery-" + code})
     page_paths = all_pages | {baseline["page"] for baseline in baselines}
-    bundle_version, root_error = VALIDATOR._bundle_version_info(vault / "wiki", vault / "wiki")
-    if root_error:
-        raise DriftInputError(root_error)
+    bundle_version = None
+    if not discovery_failed:
+        bundle_version, bundle_error = VALIDATOR._bundle_version_info(vault / "wiki", vault / "wiki")
+        if bundle_error:
+            # Validator diagnostics can contain paths or YAML values. Never expose them.
+            cause = ("root-index-unreadable" if bundle_error.startswith("cannot read")
+                     else "invalid-root-index-frontmatter")
+            raise DriftInputError(cause)
     pages: dict[str, dict[str, Any]] = {}
     page_snapshots: dict[str, tuple[bytes, tuple[int, ...]] | None] = {}
     page_meta: dict[str, dict[str, Any]] = {}
@@ -609,6 +616,8 @@ def _check(vault: Path, root_id: str, source_root: Path) -> dict[str, Any]:
         page = {"path": page_path, "state": "current", "claims": [], "sourceReferences": [], "baselines": [], "reviewReasons": []}
         pages[page_path] = page
         try:
+            if discovery_failed:
+                raise READS.ReadError("wiki discovery unavailable")
             raw, page_hash, stamp = _read_page(vault, page_path)
             page_snapshots[page_path] = (raw, stamp)
             metadata, error = _metadata(raw, page_path, bundle_version)

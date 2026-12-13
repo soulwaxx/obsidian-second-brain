@@ -204,12 +204,19 @@ def evidence_metrics(results, case, vault):
             span_answers.append(False)
             continue
         source = (vault / result["path"]).read_bytes().decode("utf-8")
-        if "charStart" in result:
+        ref = result.get("readRef")
+        if (isinstance(ref, dict) and ref.get("page") == result["path"]
+                and ref.get("expectedHash") == digest(source.encode("utf-8"))
+                and ref.get("view") == ("raw" if R.DATE.search(case["queries"]["en"]) else "current")
+                and type(ref.get("start")) is int and type(ref.get("end")) is int
+                and 0 <= ref["start"] <= ref["end"] <= len(source)):
+            start, end = ref["start"], ref["end"]
+        elif "charStart" in result:
             start, end = result["charStart"], result["charEnd"]
         else:
-            lines = source.splitlines(keepends=True)
-            start = sum(map(len, lines[:result["lineStart"] - 1]))
-            end = sum(map(len, lines[:result["lineEnd"]]))
+            lines = CLI.READS_MODULE._lines(source)
+            start = lines[result["lineStart"] - 1][0]
+            end = lines[result["lineEnd"] - 1][1]
         spans = target["evidence"]
         view = CLI.INDEX_MODULE.projection.view(source, case["queries"]["en"])
         expected, visible_end = CLI.INDEX_MODULE.projection.render_span(view, start, end)
