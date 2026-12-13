@@ -159,6 +159,13 @@ class _JournalState(dict):
         self.snapshot = snapshot
 
 
+def _assert_no_orphaned_backup(dir_fd):
+    backups = sorted(name for name in os.listdir(dir_fd)
+                     if name.startswith(f'.{JOURNAL_NAME}.') and name.endswith('.old'))
+    if backups:
+        raise OSError(f'ownership journal missing; recover prior journal at {backups[0]}')
+
+
 def _load_locked(context):
     if context is None:
         return _JournalState({'schema': SCHEMA, 'entries': {}}, snapshot=None)
@@ -168,6 +175,7 @@ def _load_locked(context):
         fd = os.open(JOURNAL_NAME, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0),
                      dir_fd=dir_fd)
     except FileNotFoundError:
+        _assert_no_orphaned_backup(dir_fd)
         return _JournalState({'schema': SCHEMA, 'entries': {}}, snapshot=None)
     try:
         info = os.fstat(fd)
@@ -246,42 +254,35 @@ def _store_locked(context, state, before_publish=None):
                 finally:
                     os.close(moved_fd)
             except OSError as exc:
-                try:
-                    os.link(quarantine, JOURNAL_NAME, src_dir_fd=dir_fd,
-                            dst_dir_fd=dir_fd, follow_symlinks=False)
-                    os.unlink(quarantine, dir_fd=dir_fd)
-                except OSError:
-                    raise OSError(f'ownership journal changed; recover prior journal at {quarantine}') from exc
                 raise OSError('ownership journal changed during update') from exc
             if ((moved.st_dev, moved.st_ino) != snapshot[0] or
                     (moved_open.st_dev, moved_open.st_ino) != snapshot[0] or
                     moved_bytes != snapshot[1]):
-                try:
-                    os.link(quarantine, JOURNAL_NAME, src_dir_fd=dir_fd,
-                            dst_dir_fd=dir_fd, follow_symlinks=False)
-                    os.unlink(quarantine, dir_fd=dir_fd)
-                    moved_old = False
-                except OSError:
-                    raise OSError(f'ownership journal changed; recover prior journal at {quarantine}')
                 raise OSError('ownership journal changed during update')
+        if before_publish is not None:
+            before_publish()
+        _assert_lock(context)
+        if snapshot is None:
+            _assert_no_orphaned_backup(dir_fd)
         try:
             os.link(name, JOURNAL_NAME, src_dir_fd=dir_fd,
                     dst_dir_fd=dir_fd, follow_symlinks=False)
         except OSError as exc:
-            if moved_old:
-                try:
-                    os.link(quarantine, JOURNAL_NAME, src_dir_fd=dir_fd,
-                            dst_dir_fd=dir_fd, follow_symlinks=False)
-                    os.unlink(quarantine, dir_fd=dir_fd)
-                    moved_old = False
-                except OSError:
-                    raise OSError(f'ownership journal arrival conflicts; recover prior journal at {quarantine}') from exc
             raise OSError('ownership journal arrival prevented update') from exc
         os.unlink(name, dir_fd=dir_fd)
         if moved_old:
             os.unlink(quarantine, dir_fd=dir_fd)
             moved_old = False
         os.fsync(dir_fd)
+    except BaseException as exc:
+        if moved_old:
+            try:
+                os.link(quarantine, JOURNAL_NAME, src_dir_fd=dir_fd,
+                        dst_dir_fd=dir_fd, follow_symlinks=False)
+                os.unlink(quarantine, dir_fd=dir_fd)
+            except OSError:
+                raise OSError(f'ownership journal conflict; recover prior journal at {quarantine}') from exc
+        raise
     finally:
         try:
             os.unlink(name, dir_fd=dir_fd)
