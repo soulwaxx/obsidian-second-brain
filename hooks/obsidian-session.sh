@@ -2,6 +2,8 @@
 # Shared Claude/pi lifecycle for the configured Obsidian wiki vault.
 set -uo pipefail
 python=${PYTHON:-python3}
+# Claude events and the hook's Python subprocess protocols are UTF-8.
+export PYTHONIOENCODING=utf-8
 
 cmd="${1:-}"
 shift || true

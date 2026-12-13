@@ -319,6 +319,15 @@ class SourceBaselineHelperTests(unittest.TestCase):
         self.assertEqual(result["observation"]["gitContext"],
                          {"head": head, "repositoryLocator": "subdirectory/example.txt", "selectedBytes": "equal"})
 
+    def test_git_observation_ignores_callers_pathspec_modes(self):
+        self._committed_repo()
+        expected = self.observe(locator="selected.txt")["observation"]["gitContext"]
+        self.assertEqual(expected["selectedBytes"], "equal")
+        for setting in ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
+            with self.subTest(setting=setting), mock.patch.dict(os.environ, {setting: "1"}):
+                result = self.observe(locator="selected.txt")["observation"]["gitContext"]
+                self.assertEqual(result, expected)
+
     def test_git_query_accepts_high_pipe_descriptors(self):
         self._committed_repo()
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)

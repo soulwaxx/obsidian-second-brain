@@ -471,6 +471,20 @@ class AutoRecallTests(unittest.TestCase):
         result = self.recall(env=broken)
         self.assertEqual((result.returncode, result.stdout), (0, ""))
 
+    def test_hook_json_uses_utf8_despite_callers_stdio_encoding(self):
+        target = self.vault / "wiki/café/index.md"
+        target.parent.mkdir()
+        request = {"tool_name": "Write", "tool_input": {"file_path": str(target), "content": "café"}}
+        payload = json.dumps(request, ensure_ascii=False).encode("utf-8")
+        for encoding in ("ascii", "utf-16"):
+            with self.subTest(encoding=encoding):
+                result = subprocess.run([shutil.which("bash"), str(HOOK), "prewrite"], input=payload,
+                                        env={**self.env, "PYTHONIOENCODING": encoding}, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                output = json.loads(result.stdout.decode("utf-8"))["hookSpecificOutput"]
+                self.assertEqual(output["permissionDecision"], "deny")
+                self.assertIn("index.md", output["permissionDecisionReason"])
+
     # -- budget truncation ---------------------------------------------------
     def test_budget_truncates_excerpts_and_keeps_read_refs(self):
         (self.vault / "wiki/gateway-0.md").write_text(
