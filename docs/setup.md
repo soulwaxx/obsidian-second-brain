@@ -804,7 +804,7 @@ Reviewed `--configure` preserves the value but does not change it.
   out-of-range or non-numeric port, which `doctor` reports as `ollamaUrl: URL has an
   invalid port`).
 - `queryTimeout` (seconds, 0.1–30): query embedding and model-identity checks, for
-  `search` and as the build's `--timeout`. `batchSize` (1–128) and `batchTimeout`
+  `search` (shared across identity lookup and query embedding) and as the build's `--timeout`. Native and MCP search cap this budget at 20 seconds. `batchSize` (1–128) and `batchTimeout`
   (1–600 s): build batching (`--batch-size`, `--batch-timeout`).
 - `promptProfile`: `auto`, `none`, a built-in name or an explicit
   `{ "query": "…", "document": "…" }` (see below).
@@ -1127,3 +1127,5 @@ Package verification commands are in the [README](../README.md#verify-the-packag
 Other optional Obsidian plugins and appearance choices remain owner-controlled;
 see the [plugin guide](../skills/wiki/references/plugins.md) and
 [visual guide](../skills/wiki/references/css-snippets.md).
+
+Ordinary CLI and native/MCP hybrid search use a main-thread Unix alarm for the semantic budget, including cache parsing and both requests. If an alarm is already active or the platform/thread cannot install one, they keep BM25 instead of replacing it. Python may defer signal handling during uninterruptible C work (including JSON parsing), and lexical work and response formatting are outside this budget; the launcher hard deadline can still end the operation without a BM25 response. Auto-recall retains its separate deadline and cache-size gate.

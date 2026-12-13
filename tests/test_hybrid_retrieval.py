@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 from unittest.mock import patch
@@ -343,6 +344,160 @@ class HybridRetrievalTests(unittest.TestCase):
             if process is not None and process.poll() is None:
                 process.kill()
                 process.wait()
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
+    def test_trickling_tags_and_embedding_obey_shared_bridge_deadline(self):
+        class Trickling(BaseHTTPRequestHandler):
+            mode = "tags"
+            posts = 0
+            def send_trickle(self, body):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    for byte in body:
+                        self.wfile.write(bytes([byte]))
+                        self.wfile.flush()
+                        time.sleep(0.03)
+                except OSError:
+                    pass
+            def do_GET(self):
+                body = json.dumps({"models": [{"name": "fixture", "digest": "digest"}]}).encode()
+                if type(self).mode == "tags":
+                    self.send_trickle(body)
+                else:
+                    time.sleep(0.25)
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(body)
+            def do_POST(self):
+                type(self).posts += 1
+                self.send_trickle(b'{"embeddings": [[0.0, 1.0]]}')
+            def log_message(self, *_):
+                pass
+        server = HTTPServer(("127.0.0.1", 0), Trickling)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        env = {**os.environ, "HOME": str(self.vault), "OBSIDIAN_AGENT_CONFIG": str(self.vault / "missing.json"),
+               "OBSIDIAN_VAULT_PATH": "", "OSB_PI_TOOL_DEADLINE_MS": "1800"}
+        try:
+            for mode in ("tags", "embed"):
+                with self.subTest(mode=mode):
+                    Trickling.mode, Trickling.posts = mode, 0
+                    params = {"vault": str(self.vault), "query": "paraphrase solution", "hybrid": True,
+                              "ollamaModel": "fixture", "ollamaUrl": f"http://127.0.0.1:{server.server_port}", "timeout": 0.6}
+                    start = time.monotonic()
+                    result = subprocess.run(["node", str(ROOT / "scripts/obsidian-second-brain.mjs"), "--pi-tool", "search", json.dumps(params)],
+                                            env=env, text=True, capture_output=True, timeout=3, check=True)
+                    response = json.loads(result.stdout)
+                    self.assertTrue(response["ok"], response)
+                    self.assertEqual(response["payload"]["fallback"], "bm25")
+                    self.assertEqual(response["payload"]["fallbackReason"], "timeout")
+                    self.assertIn("wiki/lexical.md", [item["path"] for item in response["payload"]["results"]])
+                    self.assertEqual(Trickling.posts, 0 if mode == "tags" else 1)
+                    self.assertLess(time.monotonic() - start, 1.7)
+            Trickling.mode, Trickling.posts = "tags", 0
+            start = time.monotonic()
+            result = subprocess.run([sys.executable, str(CLI), "search", "paraphrase solution", "--vault", str(self.vault),
+                                     "--json", "--hybrid", "--ollama-model", "fixture", "--ollama-url",
+                                     f"http://127.0.0.1:{server.server_port}", "--timeout", "0.6"],
+                                    env=env, text=True, capture_output=True, timeout=3, check=True)
+            response = json.loads(result.stdout)
+            self.assertEqual(response["fallback"], "bm25")
+            self.assertEqual(response["fallbackReason"], "timeout")
+            self.assertIn("wiki/lexical.md", [item["path"] for item in response["results"]])
+            self.assertEqual(Trickling.posts, 0)
+            self.assertLess(time.monotonic() - start, 1.7)
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
+    def test_existing_alarm_is_not_replaced_by_cli_deadline(self):
+        import signal
+        cli = load_source("deadline_alarm_test", str(CLI))
+        previous = signal.getsignal(signal.SIGALRM)
+        signal.signal(signal.SIGALRM, lambda *_: None)
+        signal.setitimer(signal.ITIMER_REAL, 5)
+        try:
+            result = cli.search(self.vault.resolve(), "paraphrase solution", 10, True, self.url, "fixture", 0.2, deadline_alarm=True)
+            self.assertEqual(result["fallback"], "bm25")
+            self.assertIn("existing alarm", result["semanticError"])
+            self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[0], 4)
+            self.assertEqual(QueryEmbedding.tags_calls, [])
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+
+    def test_identity_and_hung_embedding_share_one_budget_before_launcher_kill(self):
+        class SlowIdentityHungEmbedding(BaseHTTPRequestHandler):
+            posts = 0
+            release = threading.Event()
+            def do_GET(self):
+                time.sleep(0.55)
+                body = json.dumps({"models": [{"name": "fixture", "digest": "digest"}]}).encode()
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+            def do_POST(self):
+                type(self).posts += 1
+                type(self).release.wait(5)
+            def log_message(self, *_):
+                pass
+        server = HTTPServer(("127.0.0.1", 0), SlowIdentityHungEmbedding)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        config = self.vault / "isolated-config.json"
+        config.write_text(json.dumps({"vaultPath": str(self.vault)}), encoding="utf-8")
+        env = {**os.environ, "HOME": str(self.vault), "OBSIDIAN_AGENT_CONFIG": str(config),
+               "OBSIDIAN_VAULT_PATH": "", "OSB_PI_TOOL_DEADLINE_MS": "1800"}
+        params = {"query": "paraphrase solution", "hybrid": True, "ollamaModel": "fixture",
+                  "ollamaUrl": f"http://127.0.0.1:{server.server_port}", "timeout": 1.0}
+        try:
+            started = time.monotonic()
+            result = subprocess.run(["node", str(ROOT / "scripts/obsidian-second-brain.mjs"), "--pi-tool", "search", json.dumps(params)],
+                                    env=env, text=True, capture_output=True, timeout=4, check=True)
+            elapsed = time.monotonic() - started
+            response = json.loads(result.stdout)
+            self.assertTrue(response["ok"], response)
+            self.assertEqual(response["payload"]["fallback"], "bm25")
+            self.assertEqual(response["payload"]["fallbackReason"], "timeout")
+            self.assertIn("wiki/lexical.md", [item["path"] for item in response["payload"]["results"]])
+            self.assertEqual(SlowIdentityHungEmbedding.posts, 1)
+            self.assertLess(elapsed, 1.7)
+        finally:
+            SlowIdentityHungEmbedding.release.set()
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
+    def test_configured_thirty_second_timeout_falls_back_before_native_launcher_deadline(self):
+        DelayedTagsHandler.started = threading.Event()
+        DelayedTagsHandler.release = threading.Event()
+        server = HTTPServer(("127.0.0.1", 0), DelayedTagsHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        config = self.vault / "isolated-config.json"
+        config.write_text(json.dumps({"vaultPath": str(self.vault), "features": {"semantic": {
+            "enabled": True, "model": "fixture", "ollamaUrl": f"http://127.0.0.1:{server.server_port}",
+            "queryTimeout": 30}}}), encoding="utf-8")
+        env = {**os.environ, "HOME": str(self.vault), "OBSIDIAN_AGENT_CONFIG": str(config),
+               "OBSIDIAN_VAULT_PATH": "", "OSB_PI_TOOL_DEADLINE_MS": "30000"}
+        try:
+            started = time.monotonic()
+            result = subprocess.run(["node", str(ROOT / "scripts/obsidian-second-brain.mjs"), "--pi-tool", "search",
+                                     json.dumps({"query": "paraphrase solution"})], env=env,
+                                    text=True, capture_output=True, timeout=28, check=True)
+            response = json.loads(result.stdout)
+            self.assertTrue(response["ok"], response)
+            self.assertEqual(response["payload"]["fallback"], "bm25")
+            self.assertEqual(response["payload"]["fallbackReason"], "timeout")
+            self.assertIn("wiki/lexical.md", [item["path"] for item in response["payload"]["results"]])
+            self.assertLess(time.monotonic() - started, 28)
+        finally:
+            DelayedTagsHandler.release.set()
             server.shutdown()
             thread.join()
             server.server_close()

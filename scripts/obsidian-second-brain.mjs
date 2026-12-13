@@ -186,7 +186,7 @@ const READ_TOOLS = [
       query: { type: "string", minLength: 1, maxLength: 4000 }, vault: vaultInput,
       limit: { type: "integer", minimum: 1, maximum: 100 }, hybrid: { type: "boolean" },
       ollamaUrl: { type: "string", minLength: 1, maxLength: 300 }, ollamaModel: { type: "string", minLength: 1, maxLength: 200 },
-      timeout: { type: "number", minimum: 0.1, maximum: 30 } } } },
+      timeout: { type: "number", minimum: 0.1, maximum: 20 } } } },
   { name: "wiki_outline", title: "Wiki outline", operation: "outline",
     annotations: READ_ONLY,
     description: "Return hash-bound outline labels and source coordinates for one visible wiki Markdown page; use expectedHash for pagination.",

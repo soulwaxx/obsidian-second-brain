@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import re
+import time
 from pathlib import Path
 import urllib.error
 import urllib.request
@@ -267,12 +268,16 @@ def semantic_candidates(query, vault, endpoint, model, timeout, coverage=None, p
     A ``coverage`` dict is filled from the cache before any query embedding is requested. The query is
     embedded with the query prefix of the prompt profile whose vectors the cache holds (see
     ``_valid_semantic_pages`` for ``prompt``, ``status`` and ``follow_cache``)."""
+    deadline = time.monotonic() + timeout
     status = {} if status is None else status
     chunk_module, pages = _valid_semantic_pages(vault, model, endpoint, timeout, coverage, prompt, status, follow_cache)
     if not pages:
         return []
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("hybrid search deadline exceeded")
     url = chunk_module.local_endpoint(endpoint)
-    query_vector = chunk_module.embeddings([status["prompt"]["query"] + query[:MAX_QUERY_CHARS]], url, status["model"], timeout)[0]
+    query_vector = chunk_module.embeddings([status["prompt"]["query"] + query[:MAX_QUERY_CHARS]], url, status["model"], remaining)[0]
     if not any(query_vector):
         raise ValueError("Ollama returned a zero query embedding")
     return score_semantic_pages(pages, query_vector, vault)

@@ -9,6 +9,9 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
+import threading
+from contextlib import contextmanager
 import stat
 import subprocess
 import sys
@@ -795,10 +798,32 @@ def _semantic_failure(exc: Exception) -> str:
     return "endpoint-unavailable" if isinstance(exc, OSError) else "semantic-error"
 
 
+class _HybridDeadline(BaseException):
+    """Not caught by embedding error handlers or auto-recall's ordinary exception handlers."""
+
+
+@contextmanager
+def _hybrid_deadline(seconds: float):
+    # Never displace a caller's timer (notably auto-recall's). Only CLI/bridge opt in.
+    if (not hasattr(signal, "setitimer") or threading.current_thread() is not threading.main_thread()
+            or signal.getitimer(signal.ITIMER_REAL)[0] > 0):
+        raise RuntimeError("hybrid deadline unavailable: unsupported thread/platform or existing alarm")
+    previous = signal.getsignal(signal.SIGALRM)
+    def expired(_signum, _frame):
+        raise _HybridDeadline()
+    signal.signal(signal.SIGALRM, expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = None,
            ollama_url: str | None = None, ollama_model: str | None = None,
            timeout: float | None = None, config: dict[str, Any] | None = None,
-           prompt_profile: str | None = None, *, fresh_only: bool = False) -> dict[str, Any]:
+           prompt_profile: str | None = None, *, fresh_only: bool = False, deadline_alarm: bool = False) -> dict[str, Any]:
     """BM25 search, hybrid with cached semantic chunks when requested or, by default, when `features.semantic`
     is enabled in ``config`` (and the cache's model identity verifies). An explicit ``hybrid`` wins either way.
 
@@ -851,9 +876,15 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
         if wants_hybrid and not date_match:
             try:
                 # Only the configured model may follow the cache while a migration is pending; an explicit one never does.
-                semantic = RETRIEVAL_MODULE.semantic_candidates(
-                    query, vault, options["url"], options["model"], options["timeout"], coverage, options["prompt"], status,
-                    follow_cache=options["enabled"] and options["modelFromConfig"] and prompt_profile is None)
+                def candidates_with_semantics():
+                    return RETRIEVAL_MODULE.semantic_candidates(
+                        query, vault, options["url"], options["model"], options["timeout"], coverage, options["prompt"], status,
+                        follow_cache=options["enabled"] and options["modelFromConfig"] and prompt_profile is None)
+                if deadline_alarm:
+                    with _hybrid_deadline(options["timeout"]):
+                        semantic = candidates_with_semantics()
+                else:
+                    semantic = candidates_with_semantics()
                 if not semantic:
                     semantic_error = "no current compatible semantic evidence (missing/stale cache or unverified installed model identity)"
                     fallback_reason = status.get("reason") or "cache-incompatible"
@@ -863,6 +894,9 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
                         semantic_error += "; run `build --semantic-chunks` with matching model, profile and endpoint options, or retry without overrides"
                     else:
                         semantic_error += "; use the same model, profile and endpoint for build and search, or retry without overrides"
+            except _HybridDeadline:
+                semantic_error = "hybrid search deadline exceeded"
+                fallback_reason = "timeout"
             except Exception as exc:
                 semantic_error = str(exc)
                 fallback_reason = _semantic_failure(exc)
@@ -1359,7 +1393,7 @@ def main() -> int:
         status = 0 if output["config"]["valid"] and output["dependencies"]["pythonSupported"] else 1
     elif args.command == "search":
         output = search(vault, args.query, args.limit, args.hybrid, args.ollama_url, args.ollama_model, args.timeout,
-                        None if error else config, args.prompt_profile)
+                        None if error else config, args.prompt_profile, deadline_alarm=True)
         status = 0
     else:
         if vault is None:
