@@ -1004,14 +1004,7 @@ def main() -> int:
         return load_source("obsidian_cli_connect", str(Path(__file__).with_name("connect.py"))).main(sys.argv[2:])
     if sys.argv[1:2] == ["index-adopt"]:
         module = load_source("obsidian_cli_index_adopt", str(Path(__file__).with_name("index_adopt.py")))
-        batch = load_source("obsidian_cli_index_adopt_batch", str(Path(__file__).with_name("wiki_batch.py")))
-        def adopt_config_identity(config):
-            try:
-                return batch.config_identity(config)
-            except batch.BatchError as exc:
-                raise OSError(str(exc)) from exc
-        return module.main(sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault,
-                           load_config=load_config, config_identity=adopt_config_identity)
+        return module.main(sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault)
     if sys.argv[1:2] == ["okf-upgrade"]:
         # `okf-upgrade` (CLI only: no MCP or Pi tool) has its own options and mutually exclusive modes.
         return load_source("obsidian_cli_okf_upgrade", str(Path(__file__).with_name("okf_upgrade.py"))).main(

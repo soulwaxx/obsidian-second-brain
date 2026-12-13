@@ -67,26 +67,34 @@ class IndexAdopt(unittest.TestCase):
         self.assertEqual(self.index.read_bytes(), changed)
 
     def test_prepublication_races_refuse(self):
-        for change in ('index', 'config'):
+        for change in ('index', 'config', 'directory'):
             with self.subTest(change=change):
+                old = self.vault / 'old-wiki'
+                if old.exists():
+                    old.rmdir()
                 self.index.write_bytes(self.content)
                 self.config.write_text(json.dumps({'vaultPath': str(self.vault)}))
-                def identity(path):
-                    return {'path': str(path), 'sha256': adopt.ownership.fingerprint(path.read_bytes())}
-                _, digest, _, _ = adopt.inspect(self.vault, 'wiki/index.md', self.config, identity)
+                _, bound, identity = adopt.config_snapshot(self.config)
+                _, digest, _, _ = adopt.inspect(self.vault, 'wiki/index.md', bound, identity)
                 original = adopt.ownership._store_locked
                 def staged(context, state, before_publish=None):
                     def mutate():
-                        if change == 'index': self.index.write_bytes(self.content + b'changed')
-                        else: self.config.write_text(self.config.read_text() + ' ')
+                        if change == 'index':
+                            self.index.write_bytes(self.content + b'changed')
+                        elif change == 'config':
+                            self.config.write_text(self.config.read_text() + ' ')
+                        else:
+                            old = self.vault / 'old-wiki'
+                            (self.vault / 'wiki').rename(old)
+                            (self.vault / 'wiki').mkdir()
+                            os.link(old / 'index.md', self.index)
+                            (old / 'index.md').unlink()
                         before_publish()
                     return original(context, state, before_publish=mutate)
                 with mock.patch.object(adopt.ownership, '_store_locked', side_effect=staged), contextlib.redirect_stdout(io.StringIO()):
                     result = adopt.main(['wiki/index.md', '--apply', '--confirm', digest, '--json'],
                         config_path=lambda _: self.config,
-                        resolve_vault=lambda _, settings: Path(settings['vaultPath']),
-                        load_config=lambda path: (json.loads(path.read_text()), None),
-                        config_identity=identity)
+                        resolve_vault=lambda _, settings: Path(settings['vaultPath']))
                 self.assertNotEqual(result, 0)
                 self.assertFalse((self.vault / '.vault-meta' / adopt.ownership.JOURNAL_NAME).exists())
 
@@ -135,6 +143,61 @@ class IndexAdopt(unittest.TestCase):
         self.assertEqual(self.cli('--apply', '--confirm', h)[0], 0)
         self.assertTrue((self.vault / '.git' / adopt.ownership.JOURNAL_NAME).exists())
         self.assertEqual(self.index.read_bytes(), self.content)
+
+    def test_directory_replacement_with_same_index_is_stale(self):
+        h = self.preview()
+        old = self.vault / 'old-wiki'
+        (self.vault / 'wiki').rename(old)
+        (self.vault / 'wiki').mkdir()
+        os.link(old / 'index.md', self.index)
+        (old / 'index.md').unlink()
+        self.assertNotEqual(self.cli('--apply', '--confirm', h)[0], 0)
+        self.assertFalse((self.vault / '.vault-meta').exists())
+
+    def test_config_snapshot_refuses_aliases_and_fifo(self):
+        self.config.unlink()
+        os.mkfifo(self.config)
+        p = subprocess.run(['node', str(ROOT / 'scripts/obsidian-second-brain.mjs'), 'index-adopt',
+                            'wiki/index.md', '--json', '--vault', str(self.vault)],
+                           env=self.env, capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(p.returncode, 0)
+        self.config.unlink()
+        real = self.root / 'real'; real.mkdir()
+        (real / 'config.json').write_text('{}')
+        (self.root / 'alias').symlink_to(real, target_is_directory=True)
+        self.assertNotEqual(self.cli('--vault', str(self.vault), '--config',
+                                     str(self.root / 'alias/config.json'))[0], 0)
+        self.assertEqual(self.cli('--vault', str(self.vault), '--config',
+                                  str(self.root / 'missing.json'))[0], 0)
+        (real / 'config.json').write_text('{')
+        self.assertNotEqual(self.cli('--vault', str(self.vault), '--config',
+                                     str(real / 'config.json'))[0], 0)
+
+    def test_path_components_and_nfd(self):
+        for name in ('bad\\name', 'bad\x1bname'):
+            directory = self.vault / 'wiki' / name
+            directory.mkdir()
+            (directory / 'index.md').write_bytes(self.content)
+            with self.assertRaises(OSError):
+                adopt.inspect(self.vault, f'wiki/{name}/index.md', {}, None)
+        name = 'e\u0301'
+        directory = self.vault / 'wiki' / name
+        directory.mkdir()
+        (directory / 'index.md').write_bytes(self.content)
+        adopt.inspect(self.vault, f'wiki/{name}/index.md', {}, None)
+
+    def test_preview_escapes_terminal_controls_but_json_preserves_content(self):
+        content = adopt.MARKER + b'hello\x1b[2J\r\tworld\n'
+        self.index.write_bytes(content)
+        code, result = self.cli()
+        self.assertEqual(code, 0)
+        self.assertEqual(result['content'], content.decode())
+        p = subprocess.run(['node', str(ROOT / 'scripts/obsidian-second-brain.mjs'), 'index-adopt',
+                            'wiki/index.md'], env=self.env, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0)
+        self.assertNotIn('\x1b', p.stdout)
+        self.assertIn('\\u001b', p.stdout)
+        self.assertIn('\\u000d', p.stdout)
 
     def test_second_device_sync_names_recovery(self):
         sys.path.insert(0, str(ROOT / 'skills/wiki/scripts/okf_mw'))

@@ -86,6 +86,11 @@ def load_config(path: str | Path) -> tuple[dict[str, Any] | None, str | None]:
         return None, None
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         return None, f"cannot load {config_path}: {exc}"
+    return validate_config(value, config_path)
+
+
+def validate_config(value: Any, config_path: str | Path) -> tuple[dict[str, Any] | None, str | None]:
+    """Validate already-parsed configuration without reading it again."""
     if not isinstance(value, dict):
         return None, f"invalid {config_path}: config must be a JSON object"
     vault = value.get("vaultPath")
