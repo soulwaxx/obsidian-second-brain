@@ -1056,7 +1056,6 @@ with tempfile.TemporaryDirectory() as temp:
         'description: >-\n  folded\n  text\nlicense: CC-BY-4.0\nx-acme-owner: \'team "a"\'\n---\n',
         '---\r\nokf_version: "0.3"\r\ntitle: Windows\r\n---\r\n',
         '\ufeff---\nkey-without-version: 1\n---\n',
-        '---\nokf_version: "0.3"\n...\n',
         # A bundle that still declares 0.2 is never bumped implicitly (only `okf-upgrade --steps version` does).
         '---\nokf_version: "0.2"\n---\n',
         '---\nokf_version: \'0.2\'  # not yet upgraded\ntitle: Old\n---\n',

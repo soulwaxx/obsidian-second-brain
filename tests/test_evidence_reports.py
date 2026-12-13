@@ -383,7 +383,7 @@ class EvidenceReportTests(unittest.TestCase):
             ("bom", "\ufeff---\n", "---\n"),
             ("spaces", "---  \n", "---\n"),
             ("tabs", "---\t\r\n", "---\r\n"),
-            ("crlf-ellipsis", "---\r\n", "...  \r\n"),
+            ("crlf-closing-spaces", "---\r\n", "---  \r\n"),
         )
         for name, opening, closing in variants:
             with self.subTest(name=name):
@@ -403,6 +403,20 @@ class EvidenceReportTests(unittest.TestCase):
                                 if page["path"].endswith(f"{name}.md"))
                 self.assertEqual(cli_item, item)
                 self.assertEqual(self.snapshot(self.vault), before)
+
+    def test_ellipsis_closing_delimiter_is_reported_as_invalid(self):
+        page = self.vault / "wiki" / "ellipsis.md"
+        page.write_bytes(b"---\r\ntype: Note\r\nstale_after: 2026-05-31\r\n...  \r\nText\r\n")
+        before = self.snapshot(self.vault)
+        report = MODULE.build_report(self.vault, "2026-06-01")
+        item = next(row for row in report["pages"] if row["path"] == "wiki/ellipsis.md")
+        self.assertEqual(item["structuralValidity"]["status"], "invalid")
+        self.assertTrue(item["structuralValidity"]["issues"])
+        self.assertEqual(item["freshness"]["status"], "unknown")
+        result = self.cli_report()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(next(row for row in json.loads(result.stdout)["pages"] if row["path"] == "wiki/ellipsis.md"), item)
+        self.assertEqual(self.snapshot(self.vault), before)
 
     def test_legacy_sources_remain_unchecked_without_false_invalid_findings(self):
         fixtures = (
