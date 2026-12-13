@@ -29,7 +29,12 @@ CONFIG = load_source("wiki_batch_config", str(Path(__file__).with_name("config_c
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 MIDDLEWARE = PACKAGE_ROOT / "skills/wiki/scripts/okf_mw"
 SECRETS = load_source("wiki_batch_secret_scan", str(MIDDLEWARE / "secret_scan.py"))
-OWNERSHIP = load_source("wiki_batch_ownership", str(MIDDLEWARE / "ownership.py"))
+# ownership.py is also loaded by standalone sync, with its sibling imports on the script path.
+sys.path.insert(0, str(MIDDLEWARE))
+try:
+    OWNERSHIP = load_source("wiki_batch_ownership", str(MIDDLEWARE / "ownership.py"))
+finally:
+    sys.path.remove(str(MIDDLEWARE))
 PATHS = load_source("wiki_batch_paths", str(MIDDLEWARE / "okf_paths.py"))
 BM25_SCRIPT = PACKAGE_ROOT / "scripts/bm25-index.py"
 # `okf-upgrade` is CLI-only (never an MCP or Pi tool): wiki-page rules plus the root `wiki/index.md`, whose
