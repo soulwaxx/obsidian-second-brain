@@ -40,6 +40,17 @@ class IndexAdopt(unittest.TestCase):
         self.assertEqual(code, 0, result)
         return result['planHash']
 
+    def test_index_adopt_after_global_option_never_builds(self):
+        p = subprocess.run(['node', str(ROOT / 'scripts/obsidian-second-brain.mjs'),
+                            '--vault', str(self.vault), 'index-adopt', '--json'],
+                           env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        error = json.loads(p.stdout)
+        self.assertEqual(error['code'], 'invalid-arguments')
+        self.assertIn('index-adopt must be the first argument', error['error'])
+        self.assertFalse((self.vault / '.vault-meta').exists())
+        self.assertEqual(self.index.read_bytes(), self.content)
+
     def test_apply_and_replay(self):
         before = self.index.stat()
         h = self.preview()

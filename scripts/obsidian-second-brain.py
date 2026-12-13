@@ -1123,6 +1123,8 @@ def main() -> int:
         parser.error("--batch-size and --batch-timeout require build --semantic-chunks")
     if args.command == "connect":
         parser.error("connect must be the first argument: obsidian-second-brain connect [agent...] [--apply --confirm <planHash>]")
+    if args.command == "index-adopt":
+        parser.error("index-adopt must be the first argument: obsidian-second-brain index-adopt <path> [--apply --confirm <planHash>]")
 
     def fail(message: str, code: str = "command-error") -> int:
         if args.json:
@@ -1434,7 +1436,7 @@ def main() -> int:
         output = search(vault, args.query, args.limit, args.hybrid, args.ollama_url, args.ollama_model, args.timeout,
                         None if error else config, args.prompt_profile, deadline_alarm=True)
         status = 0
-    else:
+    elif args.command == "build":
         if vault is None:
             output = {"vault": None, "indexed": 0, "semantic": None, "error": "no vault selected"}
             status = 1
@@ -1459,6 +1461,8 @@ def main() -> int:
                     except Exception as exc:
                         output["semantic"] = {"error": str(exc), "deferred": [], "deferredReasons": {}}
                         output["semanticFallback"] = "page-level BM25 remains available"
+    else:
+        parser.error(f"unsupported command: {args.command}")
     if args.json:
         print(json.dumps(output, ensure_ascii=False, sort_keys=True))
     else:
