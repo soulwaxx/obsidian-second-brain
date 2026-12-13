@@ -324,3 +324,35 @@ Keep credentials out of the repository. Major updates and all merges remain
 reviewed. Inspect the workflow log after token configuration to confirm
 repository discovery and authorization; a stored secret alone is not proof of
 a working maintenance loop.
+
+### Prepared artifact boundary (not wired yet)
+
+`.github/release-tools/prepared-artifact.mjs` provides `prepareArtifact` and
+`verifyArtifact` for a future split release workflow. Preparation requires a
+clean verified checkout, an independently selected stable version and source
+SHA; it versions the checkout, runs the existing smoke hook, packs once, and
+records the archive SHA-256. Verification compares the manifest against
+independently supplied job outputs, hashes the downloaded archive, and checks
+both embedded versions. These helpers do not themselves establish trusted job
+outputs or prove that a source SHA describes the archive: that binding depends
+on the trusted preparation job and artifact transfer.
+
+The current release workflow is unchanged and **does not yet use this
+boundary**. Follow-up wiring must select the exact semantic-release version
+without relying on dry-run preparation, transfer the manifest and archive with
+source/version/digest as separate job outputs, recheck stale main in the
+publishing job, and publish the verified archive rather than repacking. It must
+also preserve semantic-release notes/tag/GitHub metadata, recovery of tagged
+sources, npm provenance and the existing recovery dist-tag behavior. Until that
+work is complete, the release job still has OIDC while installing and testing
+agent CLIs.
+
+The OIDC permission is job-wide, not scoped to the final publish step. Both
+push and dispatch currently install npm and the agent CLIs, including their
+allowed lifecycle scripts, and run Python/system prerequisites in that job.
+Push also installs and executes semantic-release dependencies and runs package
+versioning and smoke checks there. Dispatch installs trusted recovery tools and
+runs the tagged package's versioning and smoke checks when npm is missing; its
+recovery orchestration also performs npm publication, dist-tag changes, and
+GitHub release creation there. These are existing privileged paths, not a
+completed privilege separation.
