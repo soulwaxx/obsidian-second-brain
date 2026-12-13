@@ -84,6 +84,35 @@ class PublicationRaces(unittest.TestCase):
                 ownership._store_locked(context, state, before_publish=approval)
         self.assertEqual(self.journal.read_bytes(), self.original)
 
+    def test_present_nonregular_root_is_not_a_legacy_bundle(self):
+        wiki = self.root / 'wiki'
+        wiki.mkdir()
+        page = wiki / 'page.md'
+        page.write_text('---\ntype: note\nsources: [{id: legacy}]\n---\n')
+        target = self.root / 'target.md'
+        target.write_text('---\nokf_version: "0.3"\n---\n')
+        self.assertTrue(validate.validate_file(str(page))['valid'])
+        for kind in ('directory', 'symlink', 'fifo'):
+            with self.subTest(kind=kind):
+                index = wiki / 'index.md'
+                if kind == 'directory':
+                    index.mkdir()
+                elif kind == 'symlink':
+                    index.symlink_to(target)
+                else:
+                    os.mkfifo(index)
+                try:
+                    for tested_path in (page, index):
+                        for options in ((), (str(wiki),)):
+                            result = validate.validate_file(str(tested_path), *options)
+                            self.assertFalse(result['valid'], result)
+                            self.assertIn('root index is not a regular file', str(result['errors']))
+                finally:
+                    if kind == 'directory':
+                        index.rmdir()
+                    else:
+                        index.unlink()
+
     def test_fifo_replacement_does_not_block_preflight(self):
         wiki = self.root / 'wiki'
         wiki.mkdir()
