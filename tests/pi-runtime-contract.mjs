@@ -491,7 +491,8 @@ try {
     assert.deepEqual(modelWikiTools(context), []);
     assert.match(codemodeCatalog(context), /obsidian-wiki/);
     for (const name of wikiNames) assert.ok(codemodeCatalog(context).includes(name), `${name} is listed in the codemode catalog`);
-    assert.match(JSON.stringify(context.messages), /including Pi discovery/);
+    assert.match(JSON.stringify(context.messages), /If Pi does not list them, discover them through `codemode` or `tool_search`/,
+      "the loaded query skill tells Pi how to discover wiki tools that are not listed directly");
     return { name: "codemode", arguments: { code: `const s = await tools.wiki_search(${JSON.stringify(query)}); const r = await tools.wiki_read(s.payload.results[0].readRef); text(r.payload.text);` } };
   }, (context) => {
     assert.match(lastToolText(context), /A local fixture\./);
