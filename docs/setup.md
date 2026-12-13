@@ -492,7 +492,9 @@ obsidian-second-brain okf-upgrade --vault "$V" --to 0.3 --recover --confirm <pla
   it stale; no plan file is stored. An unchanged repeat of a completed apply is
   a no-op. All edits are one batch (authority `okf-upgrade`, journal under
   `.vault-meta/lifecycle/batches`), finalized once: navigation, one `Update`
-  log bullet per changed page and the BM25 refresh. The batch engine has no page
+  log bullet per changed page and the BM25 refresh. An index-only upgrade instead
+  records index ownership without page finalization, navigation, log, or refresh.
+  The batch engine has no page
   or size cap on this path (the 20-page and 48 KiB limits are MCP-only). Drafts
   are validated and pages captured in process, so a synthetic 300-page vault
   plans in about 1 s and applies in about 7 s (it took 14 s and 80 s with a

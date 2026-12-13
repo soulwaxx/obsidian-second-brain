@@ -230,7 +230,7 @@ def run_batch(operation: str, params: dict[str, Any]) -> dict[str, Any]:
                 payload = fit_review(batch.review(vault, bundle, config_file))
             else:
                 payload = batch.apply(vault, bundle, config_file, plan_hash, "wiki-page", on_persisted=mark_persisted)
-    except (batch.BatchError, OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (batch.BatchError, batch.LIFECYCLE.LifecycleError, OSError, ValueError, subprocess.SubprocessError) as exc:
         if operation == "batch-apply" and persisted:
             return fail(operation, "batch-interrupted", f"Apply stopped after its journal was saved; call wiki_batch_recover with this planHash before retrying. Cause: {exc}", {"planHash": plan_hash})
         return fail(operation, "batch-refused", str(exc))

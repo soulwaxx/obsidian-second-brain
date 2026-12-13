@@ -146,7 +146,7 @@ const MCP_PROFILE_INSTRUCTIONS = {
     + "and reviewed write tools wiki_batch_inspect, wiki_batch_apply and wiki_batch_recover. "
     + "The batch tools are the only way to change the wiki: never edit, create, move or delete vault files directly with file or shell tools, and never write index.md or log.md (they are generated). "
     + "To change pages: (1) call wiki_batch_inspect with the complete new content of each page (expectedHash null for a new page, otherwise the current sourceHash from wiki_outline); "
-    + "(2) show the user its review summary (paths, operation, sizes, diff excerpts) and planHash; (3) wait for the user's explicit approval; "
+    + "(2) show the user its review summary (paths, operation, sizes, diff excerpts) and planHash; if diffTruncated is true, show the full proposed content and changes for that path, or split and inspect again; (3) wait for the user's explicit approval; "
     + "(4) only then call wiki_batch_apply with the identical operations and that planHash. Never call wiki_batch_apply without that approval, even when the client would auto-approve the call. "
     + "If an apply fails, times out or is cancelled, call wiki_batch_recover with the same planHash before retrying, and check wiki_doctor for unfinished batches. "
     + "Never put credentials or tokens in page content; the server refuses new likely secrets. ",

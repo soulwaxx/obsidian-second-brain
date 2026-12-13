@@ -1337,7 +1337,7 @@ def main() -> int:
             return 0
         except ModuleNotFoundError as exc:
             return fail(str(exc), "dependency-missing")
-        except (OSError, ValueError, batch_module.BatchError) as exc:
+        except (OSError, ValueError, batch_module.BatchError, batch_module.LIFECYCLE.LifecycleError) as exc:
             return fail(str(exc))
     if args.command == "search" and not args.query:
         parser.error("search requires query terms")

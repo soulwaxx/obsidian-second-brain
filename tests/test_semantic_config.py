@@ -668,8 +668,10 @@ class RefreshTests(Base):
         self.assertFalse(self.cache_path().exists(), "the build is still running when start returns")
         self.assertTrue(self.wait_for(lambda: self.cache_path().exists(), 40), "the detached worker finishes the build")
         self.assertEqual(self.cache()["coverage"].keys(), {"wiki/alpha.md", "wiki/beta.md", "wiki/gamma.md"})
-        log = (self.vault / ".vault-meta/retrieval/semantic-refresh.log").read_text()
-        self.assertIn('"status": "built"', log)
+        # The detached worker appends its completion log after publishing the cache.
+        log = self.vault / ".vault-meta/retrieval/semantic-refresh.log"
+        self.assertTrue(self.wait_for(lambda: log.exists() and '"status": "built"' in log.read_text()),
+                        "the detached worker logs the successful build")
         self.assertEqual(self.run_worker(), {"status": "current"}, "a current cache is not rebuilt")
 
     def test_only_one_refresh_runs_per_vault(self):

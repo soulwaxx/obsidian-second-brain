@@ -106,7 +106,9 @@ larger coordinated change, through the package CLI.
    (`expectedHash` is `null` for a new page, otherwise the current `sourceHash`
    from `wiki_outline`; at most 48 KiB serialized). Nothing is written.
 2. Show the user the inspect summary (paths, operations, sizes, validation,
-   diff excerpts) and the `planHash`.
+   diff excerpts) and the `planHash`. If any `diffTruncated` is true, show
+   the full proposed content and the full changes for that path, or split the
+   change and inspect again before approval.
 3. Wait for the user's explicit approval. Never apply without it, even when the
    client would auto-approve the call.
 4. Call `wiki_batch_apply` with the identical operations and that `planHash`.
