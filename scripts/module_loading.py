@@ -9,6 +9,7 @@ def load_source(name, path):
     if spec is None or spec.loader is None:
         raise ImportError(f"Cannot load {name} from {path}")
     module = sys.modules.get(name)
+    previous = module.__dict__.copy() if module is not None else None
     if module is None:
         module = importlib.util.module_from_spec(spec)
     else:
@@ -24,6 +25,13 @@ def load_source(name, path):
     try:
         spec.loader.exec_module(module)
     except BaseException:
-        sys.modules.pop(name, None)
+        if previous is None:
+            sys.modules.pop(name, None)
+        else:
+            # Successful re-execution keeps the module identity. If it raises,
+            # restore the previous bindings and registration, not partial globals.
+            module.__dict__.clear()
+            module.__dict__.update(previous)
+            sys.modules[name] = module
         raise
     return sys.modules[name]
