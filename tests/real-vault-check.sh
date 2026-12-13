@@ -8,8 +8,7 @@
 #
 # The vault path comes only from --vault or REAL_VAULT_PATH; no personal path is
 # stored in the repository. PYTHON selects the interpreter (default python3;
-# PyYAML and markdown-it-py are required, see requirements.txt). The hook checks
-# also need jq (the hook itself requires it) and are skipped without it.
+# PyYAML and markdown-it-py are required, see requirements.txt).
 #
 # Guarantees
 #  * The real vault is only read. A content snapshot (relative path, kind,
@@ -249,7 +248,6 @@ class Check:
         self.work = Path(args.work)
         self.python = args.python
         self.node = shutil.which("node")
-        self.jq = shutil.which("jq")
         self.checks: list[dict] = []
         self.started = time.monotonic()
         self.today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
@@ -427,10 +425,6 @@ class Check:
             self.outline_and_read(number, page, env)
         self.command("ro.lint", [*self.lint, self.vault, "--format", "json", "--as-of", self.today], env, self.lint_judge)
         self.skip("ro.source-check", "requires --root-id and --source-root (owner data)")
-        if not self.jq:
-            for number in range(1, min(3, max(1, len(queries))) + 1):
-                self.skip(f"ro.recall.{number}", "jq not installed (the hook requires it)")
-            return
         for number, query in enumerate((queries or ["wiki"])[:3], 1):
             self.command(f"ro.recall.{number}", [*self.hook, "recall"], env, self.recall_judge,
                          stdin=json.dumps({"prompt": query}))

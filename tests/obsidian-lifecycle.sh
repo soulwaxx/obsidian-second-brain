@@ -469,10 +469,15 @@ oob_edit() {
   jq -nc --arg s "$session" --arg id "$id" --arg p "$target" '{session_id:$s,tool_use_id:$id,tool_name:"Edit",tool_input:{file_path:$p}}' | oob_hook postwrite >/dev/null
 }
 oob_pending() { jq '.pending | length' "$oob/.vault-meta/lifecycle/state.json"; }
-no_python=$work/no-python-bin
-mkdir -p "$no_python"
-printf '#!/bin/sh\necho python invoked >>"%s/python-calls"\nexit 1\n' "$work" >"$no_python/python3"
-chmod +x "$no_python/python3"
+parser_only=$work/parser-only-bin
+mkdir -p "$parser_only"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/python-calls"\nexec "%s" "$@"\n' "$work" "$(command -v python3)" >"$parser_only/python3"
+chmod +x "$parser_only/python3"
+assert_parser_only() {
+  [ "$(wc -l <"$work/python-calls")" -eq 1 ]
+  grep -Fq "hook_json.py $1 " "$work/python-calls"
+  rm "$work/python-calls"
+}
 
 # A run without a Bash command has no snapshot: nothing is attributed, even if a page changed behind its back.
 [ "$(oob_stop)" = clean ]
@@ -489,10 +494,10 @@ printf -- '\nappended by sed\n' >>"$oob/wiki/topic/known.md"
 rm "$oob/wiki/topic/stable.md"
 [ -z "$(oob_bash 'echo again')" ]
 jq -e '(.pages | has("wiki/topic/shell page.md") | not) and (.pages | has("wiki/topic/stable.md"))' "$snapshot" >/dev/null
-# Once a snapshot exists a command that does not name wiki/ spawns no Python at all.
-result=$(jq -nc '{session_id:"oob-session",tool_name:"Bash",tool_input:{command:"ls -la"}}' | PATH=$no_python:$PATH OBSIDIAN_AGENT_CONFIG=$oob_config bash "$hook" bash-pre)
+# Once a snapshot exists a command that does not name wiki/ runs only the lightweight event parser.
+result=$(jq -nc '{session_id:"oob-session",tool_name:"Bash",tool_input:{command:"ls -la"}}' | PATH=$parser_only:$PATH OBSIDIAN_AGENT_CONFIG=$oob_config bash "$hook" bash-pre)
 [ -z "$result" ]
-[ ! -e "$work/python-calls" ]
+assert_parser_only bash-pre
 # Stop finalizes what the run's shell commands changed, not the earlier edit, and drops the snapshot.
 result=$(oob_stop)
 printf '%s' "$result" | jq -e '(.decision // "") != "block" and (.hookSpecificOutput // null) == null and (.systemMessage | contains("1 updated, 1 created, 1 removed") and contains("topic/shell page.md") and (contains("between") | not))' >/dev/null
@@ -656,12 +661,12 @@ oob_note Partial >"$partial/wiki/partial.md"
 [ "$(python3 "$hooks_dir/../scripts/wiki_lifecycle.py" snapshot --vault "$partial" --owner pi:partial)" = not-ignored ]
 [ ! -e "$partial/.vault-meta" ]
 
-# L4: with no vault configured (vaultPath null) the Bash pre-hook starts no Python, with or without a session.
+# L4: with no vault configured (vaultPath null) the Bash pre-hook skips the lifecycle, with or without a session.
 no_vault_config=$work/no-vault-properties.json
 printf '{"vaultPath":null}\n' >"$no_vault_config"
-result=$(jq -nc '{session_id:"nv-session",tool_name:"Bash",tool_input:{command:"ls -la"}}' | PATH=$no_python:$PATH OBSIDIAN_AGENT_CONFIG=$no_vault_config bash "$hook" bash-pre)
+result=$(jq -nc '{session_id:"nv-session",tool_name:"Bash",tool_input:{command:"ls -la"}}' | PATH=$parser_only:$PATH OBSIDIAN_AGENT_CONFIG=$no_vault_config bash "$hook" bash-pre)
 [ -z "$result" ]
-[ ! -e "$work/python-calls" ]
+assert_parser_only bash-pre
 
 # L2: Claude has no hook for a user interrupt, so an interrupted run keeps its snapshot. The session's next
 # prompt (UserPromptSubmit -> recall, enabled or not) discards it, and the edits made between the runs are
@@ -680,9 +685,9 @@ refute grep -Fq 'interrupted.md' "$oob/wiki/log.md"
 [ -z "$(oob_bash 'ls' int-session)" ]
 oob_note "Second Run" >"$oob/wiki/topic/second-run.md"
 oob_stop false Stop int-session | jq -e '.systemMessage | contains("1 created") and contains("second-run.md") and (contains("interrupted") | not)' >/dev/null
-no_python_prompt=$(jq -nc '{session_id:"quiet-session",prompt:"hello"}' | PATH=$no_python:$PATH OBSIDIAN_AGENT_CONFIG=$oob_config bash "$hook" recall)
+no_python_prompt=$(jq -nc '{session_id:"quiet-session",prompt:"hello"}' | PATH=$parser_only:$PATH OBSIDIAN_AGENT_CONFIG=$oob_config bash "$hook" recall)
 [ -z "$no_python_prompt" ]
-[ ! -e "$work/python-calls" ]
+assert_parser_only recall
 
 # Session start rebuilds a missing or stale BM25 index (retrievalRefresh, default on) and only that cache.
 heal=$work/heal-vault
@@ -759,11 +764,11 @@ printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\nexec "%s" "$@"\n' "$work/python3
 chmod +x "$logging_python/python3"
 (cd "$caller" && PATH=$logging_python:$PATH OBSIDIAN_AGENT_CONFIG=$notice_config WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" recall-notice >/dev/null 2>&1)
 grep ' doctor ' "$work/python3-calls.log" | grep -Fq -- '--skip-okf-upgrade'
-# Disabled recall keeps the prompt-time fast exit: no vault read, no output, no Python.
+# Disabled recall keeps the prompt-time fast exit: no vault read, no output, and only the lightweight parser.
 printf '{"vaultPath":"%s","features":{"autoRecall":{"enabled":false}}}\n' "$notice_vault" >"$notice_config"
-result=$(cd "$caller" && printf '{"prompt":"anything about notice"}' | PATH=$no_python:$PATH OBSIDIAN_AGENT_CONFIG=$notice_config bash "$hook" recall)
+result=$(cd "$caller" && printf '{"prompt":"anything about notice"}' | PATH=$parser_only:$PATH OBSIDIAN_AGENT_CONFIG=$notice_config bash "$hook" recall)
 [ -z "$result" ]
-[ ! -e "$work/python-calls" ]
+assert_parser_only recall
 
 # Non-blocking bash warning (Claude PreToolUse Bash): the WRITE TARGET decides, nothing blocks.
 jq -e '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command | endswith("obsidian-session.sh\" bash-pre")] == [true]' "$hooks_dir/hooks.json" >/dev/null
@@ -800,11 +805,11 @@ done
 [ -n "$(bash_warning 'echo hi > wiki/topic/rel.md' "$oob")" ]
 [ -z "$(bash_warning 'echo hi > wiki/topic/rel.md' "$caller")" ]
 [ -z "$(bash_warning 'grep -rn alpha wiki/' "$oob")" ]
-# Commands that never mention wiki, with no snapshot to take, leave before any Python or config work.
+# Commands that never mention wiki, with no snapshot to take, leave after lightweight event parsing.
 rm -f "$work/python-calls"
-result=$(jq -nc '{tool_name:"Bash",tool_input:{command:"ls -la"}}' | PATH=$no_python:$PATH OBSIDIAN_AGENT_CONFIG=$oob_config bash "$hook" bash-pre)
+result=$(jq -nc '{tool_name:"Bash",tool_input:{command:"ls -la"}}' | PATH=$parser_only:$PATH OBSIDIAN_AGENT_CONFIG=$oob_config bash "$hook" bash-pre)
 [ -z "$result" ]
-[ ! -e "$work/python-calls" ]
+assert_parser_only bash-pre
 # Bad input and a missing vault are silent, never an error.
 printf 'not json' | OBSIDIAN_AGENT_CONFIG=$oob_config bash "$hook" bash-pre
 jq -nc '{tool_input:{command:"echo > wiki/a.md"}}' | OBSIDIAN_VAULT_PATH=$work/no-such-vault OBSIDIAN_AGENT_CONFIG=$work/missing.json bash "$hook" bash-pre

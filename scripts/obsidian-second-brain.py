@@ -99,7 +99,7 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
                          "pythonSupported": sys.version_info >= (3, 14),
                          "pythonError": None if sys.version_info >= (3, 14) else "Python 3.14 or newer is required; select a supported Python environment for both clients.",
                          "pyyaml": importlib.util.find_spec("yaml") is not None,
-                         "git": bool(shutil.which("git")), "jq": bool(shutil.which("jq"))},
+                         "git": bool(shutil.which("git"))},
         "vault": str(vault) if vault else None,
     }
     if vault is None:
@@ -370,7 +370,6 @@ def _next_actions(reason: str, vault: Path | None, config_file: Path) -> list[di
                                    "1-prepare-tools-and-select-paths",
                                    [python, "-m", "pip", "install", "-r", str(PACKAGE_ROOT / "requirements.txt")],
                                    mutates=True, review=True, manual=True)],
-        "jq-missing": [_action("install-jq", "Install jq; the lifecycle hook needs it when a config exists.", "1-prepare-tools-and-select-paths", manual=True)],
         "config-missing-no-vault": [_action("choose-vault", "Choose an absolute vault path, then preview the reviewed scaffold for it.", "2-scaffold-a-new-wiki", manual=True)],
         "vault-null": [_action("choose-vault", "Choose an absolute vault path explicitly, then preview the reviewed configuration for it.", "selected-config-and-repair", manual=True)],
         "config-invalid": [_action("repair-config", "Review a minimal repair of the selected config; preserve unrelated fields.", "selected-config-and-repair", manual=True, review=True)],
@@ -443,10 +442,9 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
     wiki_ok = vault_ok and bool(checks.get("wikiExists"))
 
     package_problems = [code for code, failed in (("python-unsupported", not deps["pythonSupported"]),
-                                                  ("pyyaml-missing", not deps["pyyaml"]),
-                                                  ("jq-missing", config_exists and not deps["jq"])) if failed]
+                                                  ("pyyaml-missing", not deps["pyyaml"])) if failed]
     stages = [_stage("package", "blocked" if package_problems else "ok", package_problems[0] if package_problems else None,
-                     "Python 3.14+, PyYAML, and (with a config) jq are required" if package_problems else None,
+                     "Python 3.14+ and PyYAML are required" if package_problems else None,
                      root=str(PACKAGE_ROOT), version=package_version(), python=deps["python"], problems=package_problems,
                      optional={"markdownItPy": markdown_it, "git": deps["git"]})]
 
