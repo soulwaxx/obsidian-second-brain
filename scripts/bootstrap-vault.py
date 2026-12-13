@@ -255,13 +255,13 @@ def plan_for(vault: Path, config: Path, configure: bool = False) -> dict:
                 decision = seed_decision(trial)
                 okf_version = {"declares": decision["version"], "reason": decision["reason"]}
             result = subprocess.run(
-                [sys.executable, str(MIDDLEWARE / "sync.py"), str(trial), "--dry-run"],
+                [sys.executable, str(MIDDLEWARE / "sync.py"), str(trial), "--no-adopt", "--dry-run"],
                 text=True, capture_output=True, check=False,
             )
             if result.returncode:
                 raise ValueError("bundled index middleware failed: " + result.stderr.strip())
             generated = subprocess.run(
-                [sys.executable, str(MIDDLEWARE / "sync.py"), str(trial)],
+                [sys.executable, str(MIDDLEWARE / "sync.py"), str(trial), "--no-adopt"],
                 text=True, capture_output=True, check=False,
             )
             if generated.returncode:
@@ -548,7 +548,7 @@ def apply_plan(plan: dict) -> None:
                     or not _public_parent_matches(target.parent, parent_identity)):
                 raise ValueError(f"destination changed during apply: {target}")
         if not plan.get("configure"):
-            result = subprocess.run([sys.executable, str(MIDDLEWARE / "sync.py"), plan["vault"]],
+            result = subprocess.run([sys.executable, str(MIDDLEWARE / "sync.py"), plan["vault"], "--no-adopt"],
                                     text=True, capture_output=True, check=False)
             if result.returncode:
                 raise ValueError("index synchronization failed: " + result.stderr.strip())

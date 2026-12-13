@@ -1127,3 +1127,7 @@ Package verification commands are in the [README](../README.md#verify-the-packag
 Other optional Obsidian plugins and appearance choices remain owner-controlled;
 see the [plugin guide](../skills/wiki/references/plugins.md) and
 [visual guide](../skills/wiki/references/css-snippets.md).
+
+Bootstrap preview and apply do not adopt existing indexes or pending reviewed mutations.
+Use standalone sync for exact generated indexes, or the reviewed `index-adopt`
+command for other eligible indexes; bootstrap retains its existing collision checks.
