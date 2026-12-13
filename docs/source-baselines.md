@@ -117,7 +117,10 @@ report the captured HEAD and whether the selected bytes match that commit's
 blob, but it does not control the byte hash or publication. Git absence, shallow
 history, missing objects, rewritten/non-ancestor history, and unavailable blobs
 are reported as limitations; never substitute `HEAD~1` or another nearby
-commit for unavailable historical bytes. `source-history --observation-id`
+commit for unavailable historical bytes. Git queries use the selected root,
+ignore inherited repository-selection variables, and give each command five
+seconds. If Git context cannot be proven, the observation still records the
+bytes and reports an error without embedding local paths. `source-history --observation-id`
 checks recorded-commit availability/ancestry against the explicitly mapped
 current root:
 
