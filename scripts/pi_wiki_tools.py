@@ -87,8 +87,8 @@ def validate(operation: str, params: dict[str, Any]) -> None:
             raise ValueError("hybrid must be boolean")
         if type(params.get("limit", 10)) is not int or not 1 <= params.get("limit", 10) <= 100:
             raise ValueError("limit must be between 1 and 100")
-        if type(params.get("timeout", 8.0)) not in {int, float} or not 0.1 <= params.get("timeout", 8.0) <= 30:
-            raise ValueError("timeout must be between 0.1 and 30 seconds")
+        if type(params.get("timeout", 8.0)) not in {int, float} or not 0.1 <= params.get("timeout", 8.0) <= 20:
+            raise ValueError("timeout must be between 0.1 and 20 seconds")
         for key, maximum in (("ollamaUrl", 300), ("ollamaModel", 200)):
             if key in params and (not isinstance(params[key], str) or not 1 <= len(params[key]) <= maximum):
                 raise ValueError(f"{key} has invalid length")
@@ -170,9 +170,10 @@ def run(operation: str, params: dict[str, Any], client: str = "pi") -> dict[str,
         if len(query) > cli.RETRIEVAL_MODULE.MAX_QUERY_CHARS:
             return fail(operation, "invalid-query", f"query exceeds {cli.RETRIEVAL_MODULE.MAX_QUERY_CHARS} characters")
         # features.semantic supplies the defaults (hybrid when enabled, model, URL, timeout, profile); a per-call value wins.
+        effective_timeout = min(params.get("timeout", cli.semantic_settings(None if config_error else config)["queryTimeout"]), 20)
         payload = cli.search(vault, query, params.get("limit", 10), params.get("hybrid"),
-                             params.get("ollamaUrl"), params.get("ollamaModel"), params.get("timeout"),
-                             None if config_error else config)
+                             params.get("ollamaUrl"), params.get("ollamaModel"), effective_timeout,
+                             None if config_error else config, deadline_alarm=True)
         return {"operation": operation, "ok": True, "payload": payload}
     reads = cli.READS_MODULE
     page = params["page"]

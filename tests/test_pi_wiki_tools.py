@@ -65,6 +65,18 @@ class PiWikiToolTests(unittest.TestCase):
         self.assertEqual(bridge.run("search", {"query": "espresso", "vault": str(self.vault)})["payload"]["vault"], str(self.vault.resolve()))
         self.assertEqual(self.snapshot(), before, "native reads preserve bytes and mtimes of vault/config/cache")
 
+    def test_search_timeout_limit_and_configured_budget(self):
+        bridge.validate("search", {"query": "coffee", "timeout": 20})
+        with self.assertRaisesRegex(ValueError, "0.1 and 20"):
+            bridge.validate("search", {"query": "coffee", "timeout": 20.01})
+        self.config.write_text(json.dumps({"vaultPath": str(self.vault), "features": {
+            "semantic": {"enabled": True, "queryTimeout": 30}}}), encoding="utf-8")
+        with patch.object(bridge.cli, "search", return_value={}) as search:
+            bridge.run("search", {"query": "coffee"})
+            self.assertEqual(search.call_args.args[6], 20)
+            bridge.run("search", {"query": "coffee", "timeout": 1})
+            self.assertEqual(search.call_args.args[6], 1)
+
     def test_read_outline_hash_and_coordinate_parity_and_error_envelopes(self):
         digest = hashlib.sha256(self.page.read_bytes()).hexdigest()
         outline = bridge.run("outline", {"page": "wiki/topic/coffee ü.md"})

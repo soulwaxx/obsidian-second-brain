@@ -804,7 +804,7 @@ Reviewed `--configure` preserves the value but does not change it.
   out-of-range or non-numeric port, which `doctor` reports as `ollamaUrl: URL has an
   invalid port`).
 - `queryTimeout` (seconds, 0.1–30): query embedding and model-identity checks, for
-  `search` and as the build's `--timeout`. `batchSize` (1–128) and `batchTimeout`
+  `search` (shared across identity lookup and query embedding) and as the build's `--timeout`. Native and MCP search cap this budget at 20 seconds. `batchSize` (1–128) and `batchTimeout`
   (1–600 s): build batching (`--batch-size`, `--batch-timeout`).
 - `promptProfile`: `auto`, `none`, a built-in name or an explicit
   `{ "query": "…", "document": "…" }` (see below).
@@ -852,8 +852,15 @@ is about 4 points of hit@1), and only 7 current intents were held out.
 `cache-missing`, `cache-incompatible` (no cached page is usable for this model,
 profile or the installed digest), `model-unverified` (the model is not installed or
 its digest differs), `endpoint-unavailable`, `timeout` or `semantic-error`. The key is
-absent when hybrid was used. The query timeout stays bounded and BM25 results are
-always kept; `semanticCoverage` is reported whenever hybrid was attempted.
+absent when hybrid was used. Ordinary CLI, Pi and MCP hybrid search use a
+main-thread Unix alarm for the semantic budget, including cache parsing and both
+Ollama requests. If an alarm is already active or the platform or thread cannot
+install one, search keeps BM25 instead of replacing the alarm. Python may defer
+signal handling during uninterruptible work such as JSON parsing. Lexical work
+and response formatting are outside this budget, so the launcher's hard deadline
+can still end a pathological request without a BM25 response. Auto-recall retains
+its separate deadline and cache-size gate. Search reports `semanticCoverage`
+whenever hybrid was attempted.
 
 #### Prompt profiles
 
@@ -1151,7 +1158,7 @@ obsidian-second-brain index-adopt wiki/index.md --vault "$V" --apply --confirm <
 Use the exact reported path for a nested index. The preview prints the entire
 current content, its hash and plan hash; `--json` also returns these. The plan
 binds the selected config, vault, path, file identity and bytes. Apply checks
-them again under the ownership lock and publish only an ownership record:
+them again under the ownership lock and publishes only an ownership record:
 it never writes the index. A changed target/config or an existing ownership
 entry is refused, including a replay. Preview again after resolving conflicts;
 never delete ownership records or approve content you intend to preserve. A
