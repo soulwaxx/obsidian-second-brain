@@ -10,7 +10,7 @@ import { parseNpmArchive } from "./npm-pack.mjs";
 
 // Exercise real Claude installs and updates against a disposable loopback npm registry.
 // No public registry, credentials, model prompt, or personal agent settings are used.
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const root = path.resolve(process.env.OSB_SMOKE_SOURCE || path.join(path.dirname(fileURLToPath(import.meta.url)), ".."));
 const work = path.resolve(process.argv[2]);
 const exec = promisify(execFile);
 const env = { ...process.env, HOME: path.join(work, "home"), XDG_CONFIG_HOME: path.join(work, "xdg"),
@@ -28,11 +28,15 @@ assert.deepEqual(catalog.plugins[0].source, { source: "npm", package: manifest.n
 assert.ok(!Object.hasOwn(catalog.plugins[0], "version"));
 const id = `${catalog.plugins[0].name}@${catalog.name}`;
 fs.mkdirSync(work, { recursive: true });
-const archive = parseNpmArchive(await run("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", work]));
-const current = fs.readFileSync(path.join(work, archive.filename));
+const currentArchive = process.argv[3] ? path.resolve(process.argv[3]) : path.join(work,
+  parseNpmArchive(await run("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", work])).filename);
+const current = fs.readFileSync(currentArchive);
 const oldRoot = path.join(work, "old");
 fs.mkdirSync(oldRoot);
-await run("tar", ["-xzf", path.join(work, archive.filename), "-C", oldRoot]);
+await run("tar", ["-xzf", currentArchive, "-C", oldRoot]);
+const packed = json(path.join(oldRoot, "package", "package.json"));
+assert.equal(packed.name, manifest.name);
+assert.equal(packed.version, manifest.version);
 for (const file of ["package.json", ".claude-plugin/plugin.json"]) {
   const target = path.join(oldRoot, "package", file);
   const data = json(target);

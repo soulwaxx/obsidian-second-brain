@@ -20,25 +20,36 @@ check will not appear on branches that still use the old workflow files.
   silently skipping. It does not repeat the full matrix after a merge.
 - `PR metadata` validates Conventional Commit titles. Title/body edits run only
   this inexpensive workflow, without cancelling or restarting the code checks.
+  Titles must not contain CI or release skip markers anywhere in the title, in
+  any letter case. The title gate also refuses GitHub's CI skip aliases and the
+  release analyzer's reversed word order and variants with extra whitespace.
 - After both OS jobs pass, PR CI records its repository, run/attempt, PR head,
   base, tested commit, and Git tree in `verified-source-<attempt>`.
 - On a main push, `Release` requires a merged PR with successful latest PR CI.
   Its recorded tree must match the merged tree and its base must match the
   main commit's parent. Direct pushes, unverified bypasses, and non-squash
   commits cannot publish. Missing/expired evidence fails closed.
-- The privileged publishing job checks out that verified SHA, installs locked
-  tooling, and prepares the actual release version. Before creating the tag,
-  it checks version agreement, plugin validation, fresh npm installation,
-  plugin upgrades, legacy-source migration, and destination protection.
+- With read-only permissions, `prepare` plans the stable version, installs
+  locked tools, embeds the verified `gitHead`, and packs once. Claude plugin
+  validation and the isolated install/upgrade smoke run before any tag exists
+  and test the exact archive that will be published. A no-release plan starts
+  no write-enabled job.
+- `reserve_tag` has GitHub contents write but no npm OIDC. It refuses a
+  superseded main update and never moves a tag. `publish` alone has OIDC; it
+  uses the immutable artifact ID and checks the independent SHA-256, versions,
+  source and package identity before publishing the archive with scripts
+  disabled. It installs no release dependencies or Python packages and never
+  runs candidate source code. `github_release` creates the GitHub Release only
+  after the registry's canonical tarball passes verification.
 - npm trusted publishing uses OIDC with provenance. There is no `NPM_TOKEN`
   dependency, main-branch release commit, approval environment, or manual
   client-verification gate. Confirm npm's trusted publisher authorizes
   `soulwaxx/obsidian-second-brain` and `release.yml`, permits direct `npm publish`,
   and has **Allow npm dist-tag** enabled before rollout. Dist-tag permission is
   independent of publish permission and is required when recovery promotes
-  `latest`; see [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
-  An unused
-  old token should be revoked by its owner after confirming OIDC publication.
+  `latest` or removes its temporary tag; see
+  [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
+  The owner can revoke an unused old token after confirming OIDC publication.
 
 The GitHub marketplace fetches the plugin from npm `latest`; its entry has no
 version pin. Only the npm package and its embedded plugin manifest need version
@@ -55,6 +66,16 @@ release concurrency coalesces pending updates and does not cancel an active
 publish; a superseded main update is refused, and the newest verified update
 can release all accumulated commits. There is no guarantee of a separate npm
 version for every rapidly merged PR.
+
+## Release version policy
+
+Squash titles drive version selection. Breaking changes release a major version,
+including breaking changes of normally non-releasing types; `feat` releases a
+minor version. Non-breaking `ci`, `test`, `build`, `chore`, and `style` changes
+alone do not release. `fix`, `docs`, `refactor`, `perf`, `revert`, and other
+non-breaking types release a patch. When changes accumulate, the highest
+applicable release type wins; non-releasing commits do not prevent a release
+for other commits.
 
 ## Complete GitHub release descriptions
 
@@ -77,23 +98,23 @@ no historical details are fabricated.
 
 Descriptions are mutable GitHub metadata, not extra CI evidence or proof of
 factual truth. The existing exact-tree/base verifier remains the publishing
-authority. Description-only edits do not rerun the code matrix. Publishing needs
-read access to PR metadata in addition to its existing release/OIDC permissions.
+authority. Description-only edits do not rerun the code matrix. Preparation
+needs read access to PR metadata; the OIDC publishing job does not.
 
 ## Recover a partial publication
 
-semantic-release creates its tag before publishing, so a registry/API failure
-can leave a tag with missing npm or GitHub outputs. Normal publishing detects
-an incomplete latest tag and requires recovery rather than silently skipping it.
+The workflow reserves the verified tag before publishing, so a registry/API
+failure can leave a tag with missing npm or GitHub outputs. Normal preparation
+detects an incomplete latest tag and requires recovery rather than silently
+skipping it.
 
-npm can acknowledge a successful publish before its registry metadata becomes
-visible. Post-publication verification checks every ten seconds for up to fifteen
-minutes of propagation, while still refusing source mismatches and auth/network
-errors immediately. The release job allows thirty minutes to accommodate this
-wait and the surrounding publication steps. A visibility timeout does not prove
-publication is missing: check the exact npm version, its `gitHead`, and the
-GitHub Release first. If both outputs are complete, rerun the failed job; there
-is nothing to republish.
+npm can make version metadata visible before serving the tarball. Publication
+checks both with up to 90 ten-second waits, plus request time; the publishing
+job is capped at thirty minutes. Source mismatches, integrity failures, auth
+and unrelated network errors stop immediately. A
+visibility timeout is not proof of missing publication. Check exact version,
+`gitHead`, canonical tarball and GitHub Release before dispatching recovery.
+Never overwrite an existing version.
 
 Run the **Release** workflow on **main**, providing its existing stable tag:
 
@@ -101,35 +122,31 @@ Run the **Release** workflow on **main**, providing its existing stable tag:
 gh workflow run release.yml --ref main -f tag=vX.Y.Z
 ```
 
-Replace `vX.Y.Z` with the exact existing tag. Recovery verifies the tagged source
-against the same PR evidence, then checks out that source. The workflow preserves
-trusted orchestration from its current main commit separately before the tagged
-checkout, verifies those locked tools in the preserved directory, and runs the
-current recovery implementation with artifact operations rooted in the exact
-verified tag. Pre-relocation tags therefore do not need the newer tooling paths
-or silently fall back to an older notes-less recovery implementation. It:
+Replace `vX.Y.Z` with the exact existing tag. Recovery requires the same
+verified PR evidence. The read-only job checks out current orchestration and
+the verified historical source separately; only the current orchestrator and
+smoke harness drive recovery. If the GitHub Release is missing, it derives
+notes from the tagged source range, not from later main updates.
 
-1. Refuses an existing npm version whose `gitHead` does not match the tag.
-2. Rebuilds and smoke-tests only if npm publication is missing.
-3. Creates a GitHub Release only if missing, combining summary notes with the
-   same full PR descriptions. It preflights details before missing-output writes
-   and binds the range to the tagged source and its preceding stable ancestor
-   tag, not later main changes. A first release has no preceding comparison.
-4. Preserves existing outputs and never downgrades GitHub's Latest release or
-   npm `latest`. Before creating a missing GitHub Release, recovery reads the
-   current `/releases/latest` stable release and explicitly sets `make_latest`
-   to `false` unless the recovered version is newer (or no stable release
-   exists). Prereleases do not become Latest.
+- When npm is absent, prepare and test a fresh archive from the verified tag;
+  this proves those bytes, not identity to an unavailable historical archive.
+  npm provenance describes the dispatch workflow's SHA; the embedded and
+  registry `gitHead` describe the historical package source.
+- When npm already exists, refuse a mismatched `gitHead` and verify the
+  canonical archive against registry integrity without rebuilding or republishing.
+- Publish a missing version under the recovery-owned `recovered-vX.Y.Z` tag
+  first, advance `latest` only if appropriate, then remove that temporary tag
+  only while it points to this exact version. A retry completes interrupted tag
+  cleanup without republishing. The old shared `recovered` tag is not owned by
+  this workflow and requires separate cleanup approval.
+- Leave existing GitHub Releases untouched. Create a missing Release only after
+  npm verification, and never move GitHub Latest backwards.
 
-A missing npm package is initially published under `recovered`; npm `latest` is
-advanced only when appropriate. A repeat run with complete outputs is read-only.
-Authentication/network failures are not interpreted as missing outputs.
-
-This automated recovery requires retained PR evidence and the new release
-scripts in the tagged source. Legacy tags or evidence older than 30 days need
-an independently reviewed recovery plan; do not bypass the verifier, delete a
-published tag, or try to overwrite an npm version. Fix failures before a tag is
-created by rerunning the automatic release, not tag recovery.
+If the exact source's PR evidence expired or the current smoke harness cannot
+verify the historical package, use an independently reviewed recovery plan.
+Do not bypass the verifier, delete a published tag, or republish a version.
+If a normal run fails before reserving a tag, rerun it rather than dispatching
+tag recovery.
 
 ## Release tooling and security policy
 
@@ -137,8 +154,8 @@ All release tooling lives in `.github/release-tools/`: version synchronization,
 source verification, prepared-artifact checks, description generation, and
 partial-publication recovery. `scripts/` is reserved for vault/package runtime
 tools. Release dependencies use a committed lockfile in the tooling directory,
-separate from the dependency-free shipped package. Both PR CI and
-publishing run:
+separate from the dependency-free shipped package. PR CI and the read-only
+release preparation job run:
 
 ```sh
 npm ci --prefix .github/release-tools --ignore-scripts --no-fund
@@ -151,7 +168,10 @@ selection and release notes, and exercises npm preparation against disposable
 manifests without publishing. Dependency lifecycle scripts are disabled during
 installation; the owned package's version hook still runs during preparation.
 
-CI and release use the same pinned npm 12 CLI (`NPM_VERSION` in both workflows). The latest compatible
+CI and release use the same pinned npm 12 CLI (`NPM_VERSION` in both workflows).
+Update the publishing job's `NPM_CLI_SHA256` from the exact npm CLI tarball
+when changing that pin; a mismatch fails before extracting or executing it.
+The latest compatible
 `@semantic-release/npm` plugin (14.0.0-beta.2, pulled in by semantic-release 26)
 requires npm 12 and keeps its own locked 12.2.3 copy; do not force an incompatible
 major override to hide audit findings.

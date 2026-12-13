@@ -21,8 +21,13 @@ jobs:
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
+          # Match the release analyzer's whitespace/order rules and GitHub's CI skip aliases.
+          if grep -Eiq '\[(skip[[:space:]]+(ci|release|actions)|(ci|release|actions)[[:space:]]+skip|no[[:space:]]+ci)\]' <<<"$PR_TITLE"; then
+            echo '::error::PR titles must not contain CI or release skip markers.'
+            exit 1
+          fi
           pattern='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^)]+\))?!?: .+'
-          if ! printf '%s\n' "$PR_TITLE" | grep -Eq "$pattern"; then
+          if ! grep -Eq "$pattern" <<<"$PR_TITLE"; then
             echo '::error::Use a Conventional Commit title, for example: fix: correct vault navigation.'
             exit 1
           fi

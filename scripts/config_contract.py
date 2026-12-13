@@ -13,7 +13,7 @@ from semantic_profiles import setting_error as profile_setting_error
 
 KNOWN_FLAGS = ("guard", "retrievalRefresh")
 PI_TOOL_EXPOSURES = ("direct", "codemode", "deferred")
-# features.autoRecall is opt-in prompt-time recall. Hooks (jq), the Pi extension
+# features.autoRecall is opt-in prompt-time recall. Hooks (Python), the Pi extension
 # (TypeScript) and doctor all consume auto_recall_settings() through this module,
 # so every reader interprets the value identically.
 AUTO_RECALL_DEFAULTS = {"enabled": False, "maxResults": 3, "tokenBudget": 800, "hybrid": False}

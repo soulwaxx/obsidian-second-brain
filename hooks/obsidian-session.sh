@@ -2,6 +2,8 @@
 # Shared Claude/pi lifecycle for the configured Obsidian wiki vault.
 set -uo pipefail
 python=${PYTHON:-python3}
+# Claude events and the hook's Python subprocess protocols are UTF-8.
+export PYTHONIOENCODING=utf-8
 
 cmd="${1:-}"
 shift || true
@@ -15,58 +17,52 @@ snapshot_file() {
   printf 'oob-%s.json' "${owner//[^A-Za-z0-9._-]/_}"
 }
 
-# Vault path as the pre-Python fast paths read it: the invocation override, else vaultPath from the
-# config (the shell has not run config_contract.py yet; scripts/config_contract.py stays authoritative).
-# Prints nothing without one, and then no snapshot can exist for the hook to act on.
-early_vault_guess() {
-  local guess=${OBSIDIAN_VAULT_PATH:-} early
-  if [ -z "$guess" ]; then
-    early=${OBSIDIAN_AGENT_CONFIG:-$HOME/.config/obsidian-second-brain/properties.json}
-    case $early in '~' | '~/'*) early=$HOME${early#'~'} ;; esac
-    guess=$(jq -r 'if (.vaultPath | type) == "string" then .vaultPath else empty end' "$early" 2>/dev/null)
-  fi
-  case $guess in '~' | '~/'*) guess=$HOME${guess#'~'} ;; esac
-  printf '%s' "$guess"
+script_root=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+properties=${OBSIDIAN_AGENT_CONFIG:-$HOME/.config/obsidian-second-brain/properties.json}
+explicit_override=${OBSIDIAN_VAULT_PATH:-}
+
+hook_json() {
+  PYTHONDONTWRITEBYTECODE=1 "$python" "$script_root/scripts/hook_json.py" "$@"
 }
 
-# Disabled recall runs on every prompt: exit before any Python or other setup, unless the prompt's
-# session left a run snapshot behind (an interrupted run never reaches Stop), which is discarded below.
-# Only a literal true can pass, as in scripts/config_contract.py, which stays
-# authoritative for validation and values; a missing config or jq also exits.
-recall_input=
+# A fixed number of NUL-delimited values preserves spaces, tabs and newlines
+# without evaluating any shell text. No fields are emitted on parse failure.
+read_hook_fields() {
+  local field
+  fields=()
+  while IFS= read -r -d '' field; do fields+=("$field"); done
+  [ "${#fields[@]}" -eq "$1" ]
+}
+
+# Opt-in fast path: parse config/input with the stdlib, without starting
+# retrieval or loading the full config contract unless opted in or cleaning up.
 recall_discard_owner=
 if [ "$cmd" = recall ]; then
-  command -v jq >/dev/null 2>&1 || exit 0
-  recall_input=$(cat)
-  recall_session=$(printf '%s' "$recall_input" | jq -r '.session_id // empty' 2>/dev/null)
-  if [ -n "$recall_session" ]; then
-    recall_vault=$(early_vault_guess)
-    [ -z "$recall_vault" ] || [ ! -e "$recall_vault/.vault-meta/lifecycle/$(snapshot_file "claude:$recall_session")" ] \
-      || recall_discard_owner="claude:$recall_session"
+  read_hook_fields 4 < <(hook_json recall "$properties" "$explicit_override" 2>/dev/null) || exit 0
+  recall_session=${fields[0]}
+  recall_vault=${fields[1]}
+  prompt=${fields[3]}
+  if [ -n "$recall_session" ] && [ -n "$recall_vault" ] \
+    && [ -e "$recall_vault/.vault-meta/lifecycle/$(snapshot_file "claude:$recall_session")" ]; then
+    recall_discard_owner="claude:$recall_session"
   fi
-  if [ -z "$recall_discard_owner" ]; then
-    early=${OBSIDIAN_AGENT_CONFIG:-$HOME/.config/obsidian-second-brain/properties.json}
-    case $early in '~' | '~/'*) early=$HOME${early#'~'} ;; esac
-    jq -e '.features.autoRecall.enabled == true' "$early" >/dev/null 2>&1 || exit 0
-  fi
+  [ -n "$recall_discard_owner" ] || [ "${fields[2]}" = true ] || exit 0
 fi
 
-# Claude PreToolUse Bash: take the run's page-hash snapshot before its first shell command and
-# warn about shell writes under wiki/. Most commands need neither, so leave before any Python or
-# config work: the snapshot exists (one file test, vault read straight from the config) or no vault
-# is configured, and the command never names wiki. Only the command text and session id are read here.
+# Claude Bash pre-hook: snapshots once per run and only analyzes commands that
+# mention wiki. Unrelated later commands skip full configuration and lifecycle.
 want_warning=0
 want_snapshot=0
 bash_snapshot_owner=
 if [ "$cmd" = bash-pre ]; then
-  command -v jq >/dev/null 2>&1 || exit 0
-  bash_input=$(cat)
-  bash_command=$(printf '%s' "$bash_input" | jq -r '.tool_input.command // empty' 2>/dev/null) || exit 0
-  bash_session=$(printf '%s' "$bash_input" | jq -r '.session_id // empty' 2>/dev/null) || exit 0
+  read_hook_fields 4 < <(hook_json bash-pre "$properties" "$explicit_override" 2>/dev/null) || exit 0
+  bash_session=${fields[0]}
+  guess=${fields[1]}
+  bash_command=${fields[2]}
+  bash_cwd=${fields[3]}
   case $bash_command in *[Ww][Ii][Kk][Ii]*) want_warning=1 ;; esac
   if [ -n "$bash_session" ]; then
     bash_snapshot_owner="claude:$bash_session"
-    guess=$(early_vault_guess)
     [ -z "$guess" ] || [ -e "$guess/.vault-meta/lifecycle/$(snapshot_file "$bash_snapshot_owner")" ] || want_snapshot=1
   fi
   [ "$want_warning" = 1 ] || [ "$want_snapshot" = 1 ] || exit 0
@@ -76,33 +72,24 @@ canonical_dir() {
   (cd -P -- "$1" 2>/dev/null && pwd -P)
 }
 
-properties=${OBSIDIAN_AGENT_CONFIG:-$HOME/.config/obsidian-second-brain/properties.json}
-# Match the CLI's lexical absolute config path (without resolving symlinks).
-properties=$("$python" -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).expanduser().absolute())' "$properties") || exit 2
-script_root=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-config_data='{}'
-config_error=
-auto_recall='{}'
-semantic='{}'
-explicit_override=${OBSIDIAN_VAULT_PATH:-}
-if [ -f "$properties" ]; then
-  command -v jq >/dev/null 2>&1 || exit 2
-  contract=$("$python" "$script_root/scripts/config_contract.py" "$properties") || exit 2
-  config_data=$(printf '%s' "$contract" | jq -c '.config // {}')
-  config_error=$(printf '%s' "$contract" | jq -r '.error // empty')
-  auto_recall=$(printf '%s' "$contract" | jq -c '.autoRecall // {}')
-  semantic=$(printf '%s' "$contract" | jq -c '.semantic // {}')
-  if [ -z "$explicit_override" ]; then
-    OBSIDIAN_VAULT_PATH=$(printf '%s' "$contract" | jq -r 'if (.config.vaultPath | type) == "string" then .config.vaultPath else empty end')
-  fi
-  [ -z "$config_error" ] || echo "obsidian lifecycle: $config_error; retaining explicit vault boundary" >&2
-fi
+read_hook_fields 9 < <(hook_json config "$properties") || exit 2
+properties=${fields[0]}
+OBSIDIAN_VAULT_PATH=${explicit_override:-${fields[1]}}
+config_error=${fields[2]}
+guard_flag=${fields[3]}
+retrieval_refresh=${fields[4]}
+recall_enabled=${fields[5]}
+recall_max_results=${fields[6]}
+recall_token_budget=${fields[7]}
+semantic_refresh=${fields[8]}
+[ -z "$config_error" ] || echo "obsidian lifecycle: $config_error; retaining explicit vault boundary" >&2
 
 feature_enabled() {
-  if [ -n "$config_error" ]; then
-    return 1
-  fi
-  [ "$(printf '%s' "$config_data" | jq -r --arg name "$1" 'if .features[$name] == null then true else .features[$name] end')" = true ]
+  [ -z "$config_error" ] || return 1
+  case "$1" in
+    guard) [ "$guard_flag" = true ] ;;
+    retrievalRefresh) [ "$retrieval_refresh" = true ] ;;
+  esac
 }
 
 # The config value arrives expanded from config_contract.py; the invocation override does not.
@@ -165,29 +152,21 @@ secret_check() {
   "$python" "$mw/secret_scan.py" tool-input --vault "$vault" --path "$target"
 }
 
-claude_owner() {
-  jq -r 'if (.session_id // "") == "" then "" else ("claude:" + .session_id + (if (.agent_id // "") != "" then ":" + .agent_id else "" end)) end'
-}
-
 deny_prewrite() {
-  jq -n --arg reason "$1" \
-    '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$reason}}'
+  hook_json deny "$1"
 }
 
 postwrite_hook_failure() {
-  jq -n --arg reason "$1" \
-    '{hookSpecificOutput:{hookEventName:"PostToolUse",additionalContext:("Obsidian wiki write was not finalized: " + $reason + ". The change is retained for repair; repair the page and retry finalization.")}}'
+  hook_json context PostToolUse "Obsidian wiki write was not finalized: $1. The change is retained for repair; repair the page and retry finalization."
 }
 
 stop_hook_failure() {
-  jq -n --arg reason "$1" \
-    '{decision:"block",reason:("Obsidian wiki finalization failed: " + $reason + ". Any pending wiki changes are retained; repair the reported issue and retry.")}'
+  hook_json block-stop "Obsidian wiki finalization failed: $1. Any pending wiki changes are retained; repair the reported issue and retry."
 }
 
 stop_hook_response() {
   if [ "${stop_hook_active:-false}" = true ]; then
-    jq -n --arg reason "$1" \
-      '{systemMessage:("Obsidian wiki finalization remains unresolved: " + $reason + ". Any pending wiki changes are retained and were not finalized.")}'
+    hook_json system "Obsidian wiki finalization remains unresolved: $1. Any pending wiki changes are retained and were not finalized."
   else
     stop_hook_failure "$1"
   fi
@@ -208,7 +187,7 @@ heal_retrieval() {
 # stdio tied to the hook and is never waited for, so it cannot block the hook; a failure is silent.
 start_semantic_refresh() {
   [ -z "$config_error" ] || return 0
-  [ "$(printf '%s' "$semantic" | jq -r '.valid == true and .enabled == true and .refresh == true')" = true ] || return 0
+  [ "$semantic_refresh" = true ] || return 0
   ("$python" "$script_root/scripts/semantic_refresh.py" start --vault "$vault" --config "$properties" </dev/null >/dev/null 2>&1 &) || true
 }
 
@@ -217,12 +196,9 @@ start_semantic_refresh() {
 # --skip-okf-upgrade keeps the OKF readiness scan (seconds on large vaults) out of the start budget.
 recall_not_ready_notice() {
   [ -z "$config_error" ] || return 0
-  [ "$(printf '%s' "$auto_recall" | jq -r '.enabled // false')" = true ] || return 0
-  "$python" "$script_root/scripts/obsidian-second-brain.py" doctor --vault "$vault" --config "$properties" --json --skip-okf-upgrade 2>/dev/null | jq -r '
-    select(.autoRecall.enabled == true and .autoRecall.ready == false) |
-    .autoRecall.nextActions[0] as $next |
-    "Obsidian auto recall is enabled but not ready (\(.autoRecall.reason)); prompts get no wiki recall until it is."
-    + (if $next == null then "" else " Next: \($next.summary)" + (if $next.argv == null then "" else " " + ((($next.env // {}) | to_entries | map("\(.key)=\(.value | @sh) ") | join("")) + ($next.argv | @sh)) end) end)' 2>/dev/null || true
+  [ "$recall_enabled" = true ] || return 0
+  "$python" "$script_root/scripts/obsidian-second-brain.py" doctor --vault "$vault" --config "$properties" --json --skip-okf-upgrade 2>/dev/null \
+    | hook_json recall-notice 2>/dev/null || true
 }
 
 # Drop the snapshot of a run that never ended (a crash or user interrupt before Stop/agent_end), so a
@@ -231,6 +207,8 @@ discard_stale_snapshot() {
   [ -e "$vault/.vault-meta/lifecycle/$(snapshot_file "$1")" ] || return 0
   "$python" "$script_root/scripts/wiki_lifecycle.py" snapshot-discard --vault "$vault" --owner "$1" >/dev/null 2>&1 || true
 }
+
+retrieval_pending_notice='Wiki content/navigation/log were published, but BM25 refresh is pending. A durable retrieval-only retry is retained; do not claim search freshness.'
 
 case "$cmd" in
 guard)
@@ -244,16 +222,17 @@ secret-check)
 prewrite)
   guard_enabled=1
   if [ -z "$config_error" ] && ! feature_enabled guard; then guard_enabled=0; fi
-  command -v jq >/dev/null 2>&1 || exit 2
-  input=$(cat)
-  tool=$(printf '%s' "$input" | jq -er '.tool_name // empty') || exit 2
+  read_hook_fields 5 < <(hook_json write) || exit 2
+  tool=${fields[0]}
+  [ -n "$tool" ] || exit 2
   case "$tool" in Edit|MultiEdit|NotebookEdit|Write) ;; *) exit 0 ;; esac
-  raw=$(printf '%s' "$input" | jq -er '.tool_input.file_path // .tool_input.notebook_path // empty') || exit 2
-  owner=$(printf '%s' "$input" | claude_owner)
-  tool_id=$(printf '%s' "$input" | jq -r '.tool_use_id // empty')
+  raw=${fields[1]}
+  [ -n "$raw" ] || exit 2
+  owner=${fields[2]}
+  tool_id=${fields[3]}
+  tool_input=${fields[4]}
   if [ -n "$config_error" ]; then
-    repair=$("$python" "$script_root/scripts/config_contract.py" "$properties" --repair-target "$raw" --cwd "$invocation_cwd" | jq -r '.repairTarget // false') || repair=false
-    if [ "$repair" = true ]; then exit 0; fi
+    if hook_json repair "$properties" "$raw" "$invocation_cwd"; then exit 0; fi
     target=$raw
     [[ "$target" = /* ]] || target="$invocation_cwd/$target"
     if "$python" - "$vault" "$target" <<'PY'
@@ -262,15 +241,13 @@ root, target = map(os.path.realpath, sys.argv[1:])
 raise SystemExit(0 if os.path.commonpath([root + "/wiki", target]) == root + "/wiki" else 1)
 PY
     then
-      jq -n --arg reason "Obsidian configuration is invalid; only the selected config file may be repaired before wiki writes" \
-        '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$reason}}'
+      deny_prewrite "Obsidian configuration is invalid; only the selected config file may be repaired before wiki writes"
       exit 0
     fi
   fi
   if [ "$guard_enabled" = 1 ] && ! reason=$(guard_path "$raw" 2>&1); then
-    jq -n --arg reason "$reason" \
-      '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$reason}}'
-  elif ! reason=$(printf '%s' "$input" | jq -c '.tool_input' | secret_check "$raw" 2>&1); then
+    deny_prewrite "$reason"
+  elif ! reason=$(printf '%s' "$tool_input" | secret_check "$raw" 2>&1); then
     deny_prewrite "$reason"
   else
     if [ -z "$owner" ] || [ -z "$tool_id" ]; then
@@ -294,12 +271,9 @@ start)
   for arg in "$@"; do
     case "$arg" in --no-recall-notice) no_recall_notice=1 ;; --hook-input) hook_input=1 ;; esac
   done
-  if [ "$hook_input" = 1 ] && command -v jq >/dev/null 2>&1; then
-    # Claude SessionStart: startup/resume/clear begin a session's runs afresh; compact happens mid-run.
-    start_input=$(cat)
-    start_session=$(printf '%s' "$start_input" | jq -r '.session_id // empty' 2>/dev/null)
-    start_source=$(printf '%s' "$start_input" | jq -r '.source // empty' 2>/dev/null)
-    if [ -n "$start_session" ] && [ "$start_source" != compact ]; then discard_stale_snapshot "claude:$start_session"; fi
+  if [ "$hook_input" = 1 ] && read_hook_fields 2 < <(hook_json start 2>/dev/null); then
+    # startup/resume/clear begin a session's runs afresh; compact happens mid-run.
+    if [ -n "${fields[0]}" ] && [ "${fields[1]}" != compact ]; then discard_stale_snapshot "claude:${fields[0]}"; fi
   fi
   if [ -n "$config_error" ]; then
     printf 'Obsidian integration configuration needs repair: %s\n' "$config_error"
@@ -323,12 +297,11 @@ bash-pre)
     "$python" "$script_root/scripts/wiki_lifecycle.py" snapshot --vault "$vault" --owner "$bash_snapshot_owner" >/dev/null 2>&1 || true
   fi
   [ "$want_warning" = 1 ] || exit 0
-  cwd=$(printf '%s' "$bash_input" | jq -r '.cwd // empty')
-  [ -n "$cwd" ] || cwd=$invocation_cwd
+  cwd=${bash_cwd:-$invocation_cwd}
   context=$(printf '%s' "$bash_command" | "$python" "$script_root/scripts/bash_wiki_warning.py" --vault "$vault" --cwd "$cwd") || exit 0
   [ -n "$context" ] || exit 0
   # additionalContext only: no permissionDecision, so the user's permission flow is untouched.
-  jq -n --arg context "$context" '{hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:$context}}'
+  hook_json context PreToolUse "$context"
   ;;
 
 snapshot | snapshot-discard | detect)
@@ -357,14 +330,13 @@ recall)
   # A new prompt starts a new run: an interrupted run (no Stop) left its snapshot, and the edits made
   # between runs must not be attributed to this one.
   [ -z "$recall_discard_owner" ] || discard_stale_snapshot "$recall_discard_owner"
-  [ "$(printf '%s' "$auto_recall" | jq -r '.enabled // false')" = true ] || exit 0
-  prompt=$(printf '%s' "$recall_input" | jq -r 'if (.prompt | type) == "string" then .prompt else empty end') || exit 0
+  [ "$recall_enabled" = true ] || exit 0
   [ -n "$prompt" ] || exit 0
   context=$(printf '%s' "$prompt" | PYTHONDONTWRITEBYTECODE=1 "$python" "$script_root/scripts/auto_recall.py" --vault "$vault" \
-    --max-results "$(printf '%s' "$auto_recall" | jq -r '.maxResults')" --token-budget "$(printf '%s' "$auto_recall" | jq -r '.tokenBudget')" \
+    --max-results "$recall_max_results" --token-budget "$recall_token_budget" \
     --config "$properties" 2>/dev/null) || exit 0
   [ -n "$context" ] || exit 0
-  jq -n --arg context "$context" '{hookSpecificOutput:{hookEventName:"UserPromptSubmit",additionalContext:$context}}'
+  hook_json context UserPromptSubmit "$context"
   ;;
 
 prewrite-capture)
@@ -397,13 +369,13 @@ postwrite)
       *) requested+=("$1"); shift ;;
     esac
   done
-  if [ ${#requested[@]} -eq 0 ] && command -v jq >/dev/null 2>&1; then
-    input=$(cat)
-    tool_ok=$(printf '%s' "$input" | jq -er '.tool_name | . == "Edit" or . == "MultiEdit" or . == "NotebookEdit" or . == "Write"' 2>/dev/null) || exit 1
-    [ "$tool_ok" = true ] || exit 0
-    raw=$(printf '%s' "$input" | jq -er '.tool_input.file_path // .tool_input.notebook_path // empty') || exit 1
-    owner=$(printf '%s' "$input" | claude_owner)
-    tool_id=$(printf '%s' "$input" | jq -r '.tool_use_id // empty')
+  if [ ${#requested[@]} -eq 0 ]; then
+    read_hook_fields 5 < <(hook_json write 2>/dev/null) || exit 1
+    case "${fields[0]}" in Edit|MultiEdit|NotebookEdit|Write) ;; *) exit 1 ;; esac
+    raw=${fields[1]}
+    [ -n "$raw" ] || exit 1
+    owner=${fields[2]}
+    tool_id=${fields[3]}
     from_hook=1
     requested+=("$raw")
   fi
@@ -438,10 +410,9 @@ finalize|finalize-read)
   owner=
   recover_owner=
   if [ "$cmd" = finalize-read ]; then
-    command -v jq >/dev/null 2>&1 || exit 2
-    input=$(cat)
-    owner=$(printf '%s' "$input" | claude_owner)
-    raw=$(printf '%s' "$input" | jq -r '.tool_input.file_path // .tool_input.path // empty')
+    read_hook_fields 2 < <(hook_json finalize-read) || exit 2
+    owner=${fields[0]}
+    raw=${fields[1]}
     [ -n "$raw" ] || exit 0
     target=$raw
     [[ "$target" = /* ]] || target="$invocation_cwd/$target"
@@ -473,8 +444,7 @@ raise SystemExit(0 if inside else 1)
 PY
     then exit 0; fi
     if [ -z "$owner" ]; then
-      jq -n --arg reason "Reader session identity is unavailable; navigation freshness cannot be verified safely" \
-        '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$reason}}'
+      deny_prewrite "Reader session identity is unavailable; navigation freshness cannot be verified safely"
       exit 0
     fi
   else
@@ -488,8 +458,7 @@ PY
   fi
   if [ -n "$config_error" ]; then
     if [ "$cmd" = finalize-read ]; then
-      jq -n --arg reason "Obsidian config is invalid; navigation freshness cannot be verified" \
-        '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$reason}}'
+      deny_prewrite "Obsidian config is invalid; navigation freshness cannot be verified"
       exit 0
     fi
     echo "obsidian lifecycle: $config_error; pending wiki work is retained until config repair" >&2
@@ -505,7 +474,7 @@ PY
   [ -n "$recover_owner" ] && finalize_args+=(--recover-owner "$recover_owner")
   if finalize_output=$("$python" "$script_root/scripts/wiki_lifecycle.py" finalize "${finalize_args[@]}" 2>&1); then
     if [ "$cmd" = finalize-read ] && [ "$finalize_output" = synced-retrieval-pending ]; then
-      jq -n '{hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:"Wiki content/navigation/log were published, but BM25 refresh is pending. A durable retrieval-only retry is retained; do not claim search freshness."}}'
+      hook_json context PreToolUse "$retrieval_pending_notice"
     else
       printf '%s\n' "$finalize_output"
     fi
@@ -513,8 +482,7 @@ PY
   else
     status=$?
     if [ "$cmd" = finalize-read ]; then
-      jq -n --arg reason "Pending wiki changes could not be safely finalized; navigation read blocked: $finalize_output" \
-        '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$reason}}'
+      deny_prewrite "Pending wiki changes could not be safely finalized; navigation read blocked: $finalize_output"
       exit 0
     fi
     printf '%s\n' "$finalize_output" >&2
@@ -525,13 +493,15 @@ PY
 stop)
   hook_invocation=0
   stop_hook_active=false
-  input=
-  if [ $# -eq 0 ] && command -v jq >/dev/null 2>&1; then
-    input=$(cat)
-    if [ -n "$(printf '%s' "$input" | claude_owner)" ]; then
-      hook_invocation=1
-      stop_hook_active=$(printf '%s' "$input" | jq -r 'if .stop_hook_active == true then "true" else "false" end')
-    fi
+  input_owner=
+  background_active=false
+  stop_event=
+  if [ $# -eq 0 ] && read_hook_fields 4 < <(hook_json stop 2>/dev/null); then
+    input_owner=${fields[0]}
+    stop_hook_active=${fields[1]}
+    background_active=${fields[2]}
+    stop_event=${fields[3]}
+    if [ -n "$input_owner" ]; then hook_invocation=1; fi
   fi
   if [ -n "$config_error" ]; then
     if [ "$hook_invocation" = 1 ]; then
@@ -549,8 +519,8 @@ stop)
       *) echo "obsidian lifecycle: unknown stop argument: $1" >&2; exit 2 ;;
     esac
   done
-  if [ -z "$owner" ] && [ -n "$input" ] && command -v jq >/dev/null 2>&1; then
-    if [ "$(printf '%s' "$input" | jq -r '((.background_tasks // []) | length) > 0 or ((.session_crons // []) | length) > 0')" = true ]; then
+  if [ -z "$owner" ]; then
+    if [ "$background_active" = true ]; then
       # Observe only: do not recover a writer or retry retrieval while tasks run.
       reason="Claude Stop has background tasks or session crons; owner recovery is deferred until they settle"
       if pending_status=$("$python" "$script_root/scripts/wiki_lifecycle.py" pending --vault "$vault" 2>&1); then
@@ -562,7 +532,7 @@ stop)
       echo "obsidian lifecycle: $reason" >&2
       exit 1
     fi
-    owner=$(printf '%s' "$input" | claude_owner)
+    owner=$input_owner
     # Background tasks have settled, so this session also recovers its
     # subagents' captures (claude:<session>:<agent>).
     recover_children=1
@@ -580,7 +550,7 @@ stop)
   # snapshot, so its out-of-band writes are attributed when the parent's Stop arrives.
   detect_run=0
   if [ "$hook_invocation" = 1 ] && [ "$recover_children" = 1 ] && [ -n "$owner" ] \
-    && [ "$(printf '%s' "$input" | jq -r '.hook_event_name // "Stop"')" != SubagentStop ] \
+    && [ "$stop_event" != SubagentStop ] \
     && [ -e "$vault/.vault-meta/lifecycle/$(snapshot_file "$owner")" ]; then
     detect_run=1
   fi
@@ -595,7 +565,7 @@ stop)
   fi
   if [ "$hook_status" = 0 ]; then
     # Like the finalize above, a subagent's end is not the run's end: only Stop (and Pi's agent_end) starts it.
-    if [ "$hook_invocation" = 1 ] && [ "$(printf '%s' "$input" | jq -r '.hook_event_name // "Stop"')" != SubagentStop ]; then
+    if [ "$hook_invocation" = 1 ] && [ "$stop_event" != SubagentStop ]; then
       start_semantic_refresh
     fi
     if [ "$detect_run" = 1 ]; then
@@ -603,20 +573,21 @@ stop)
       # user and, for secrets only, a notice for the model. Invalid pages are only reported to the user:
       # additionalContext would make Claude continue, and nothing here needs it to. A re-entrant Stop
       # (stop_hook_active) never continues again.
-      result=$(printf '%s\n' "$hook_output" | tail -n 1)
-      hook_output=$(printf '%s' "$result" | jq -r '.status')
-      if [ "$(printf '%s' "$result" | jq -r '.summary == null')" = false ]; then
-        printf '%s' "$result" | jq -c --argjson active "$stop_hook_active" '
-          if .modelNotice == null then {systemMessage: .summary}
-          elif $active then {systemMessage: (.summary + " " + .modelNotice)}
-          else {systemMessage: .summary, hookSpecificOutput: {hookEventName: "Stop", additionalContext: .modelNotice}} end'
+      result=${hook_output##*$'\n'}
+      if ! read_hook_fields 2 < <(hook_json detect-result "$stop_hook_active" <<<"$result"); then
+        stop_hook_response "Could not read the wiki finalization result"
+        exit 0
+      fi
+      hook_output=${fields[0]}
+      if [ -n "${fields[1]}" ]; then
+        printf '%s\n' "${fields[1]}"
       elif [ "$hook_output" = synced-retrieval-pending ]; then
-        jq -n '{systemMessage:"Wiki content/navigation/log were published, but BM25 refresh is pending. A durable retrieval-only retry is retained; do not claim search freshness."}'
+        hook_json system "$retrieval_pending_notice"
       else
         printf '%s\n' "$hook_output"
       fi
     elif [ "$hook_invocation" = 1 ] && [ "$hook_output" = synced-retrieval-pending ]; then
-      jq -n '{systemMessage:"Wiki content/navigation/log were published, but BM25 refresh is pending. A durable retrieval-only retry is retained; do not claim search freshness."}'
+      hook_json system "$retrieval_pending_notice"
     else
       printf '%s\n' "$hook_output"
     fi

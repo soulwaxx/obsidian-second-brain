@@ -8,21 +8,12 @@
         "releaseRules": [
           { "breaking": true, "release": "major" },
           { "type": "feat", "release": "minor" },
-          { "type": "*", "release": "patch" }
+          { "type": "@(ci|test|build|chore|style)", "release": false },
+          { "type": "!(ci|test|build|chore|style)", "release": "patch" }
         ]
       }
     ],
     ["@semantic-release/release-notes-generator", { "preset": "conventionalcommits" }],
-    "./.github/release-tools/release-description.mjs",
-    "@semantic-release/npm",
-    "./.github/release-tools/release-artifact.mjs",
-    [
-      "@semantic-release/github",
-      {
-        "successCommentCondition": false,
-        "failCommentCondition": false,
-        "releasedLabels": false
-      }
-    ]
+    "./.github/release-tools/release-description.mjs"
   ]
 }

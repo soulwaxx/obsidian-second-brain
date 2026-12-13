@@ -7,7 +7,7 @@ configures remotes/authentication, or synchronizes notes as an incidental step.
 
 ## 1. Prepare tools and select paths
 
-Install Claude Code or Pi, Python 3.14 or newer, `jq`, Git, and Obsidian. Install the package's Python dependencies (PyYAML and markdown-it-py) in the Python environment used by both clients; see the [README requirements](../README.md#requirements). Ensure `python3 --version` reports the supported version. If the
+Install Claude Code or Pi, Python 3.14 or newer, Git, and Obsidian. Install the package's Python dependencies (PyYAML and markdown-it-py) in the Python environment used by both clients; see the [README requirements](../README.md#requirements). Ensure `python3 --version` reports the supported version. If the
 launcher cannot start that interpreter, activate the environment or set
 `PYTHON=/path/to/python3.14`.
 
@@ -323,8 +323,8 @@ the already formatted BM25 block is not guaranteed to be delivered. The hook fai
 when its dependencies fail; the client timeout bounds the outer invocation. The first
 2,000 characters of the prompt form the query.
 
-Cost: with recall disabled, the Claude hook exits after one `jq` check (about
-10 ms instead of about 90 ms measured before that check). With recall enabled, every
+Cost: with recall disabled, the Claude hook uses a lightweight Python JSON check
+and skips full config validation and retrieval unless it must discard an interrupted run's snapshot. With recall enabled, every
 prompt pays the search latency, including one index JSON parse and a full source-hash
 freshness check for current indexes. Pending lifecycle work is checked before loading
 the index, and stale indexes are rejected before ranking. That time is paid even when
@@ -371,8 +371,7 @@ cache exclusions, lifecycle state, and retrieval details now live at
   config makes `reviewedWrites` and `sourceChecks` unavailable because the
   write commands and `source-check` refuse it (conservatively including
   `source-history`); reads and `evidence-report` do not consult it.
-- `readiness.stages` is ordered: `package` (Python, required PyYAML, `jq`
-  when a config exists; optional `markdownItPy`/`git`; installed root and
+- `readiness.stages` is ordered: `package` (Python, required PyYAML; optional `markdownItPy`/`git`; installed root and
   version), `vaultSelected` (with `source`: `config` or `override`),
   `scaffold` (`wiki/` and `wiki/index.md`), `workflow` (in setup order:
   Obsidian Git manifest/enabled list, which configuration apply requires;

@@ -34,6 +34,21 @@ class ModuleLoadingTests(unittest.TestCase):
                 load_source("module_loading_broken", path)
             self.assertNotIn("module_loading_broken", sys.modules)
 
+    def test_failed_reexecution_restores_existing_module_and_bindings(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "original.py"
+            broken = Path(temporary) / "broken-reload.py"
+            source.write_text("value = 42\n")
+            broken.write_text("value = 0\npartial = True\nraise RuntimeError('failed reload')\n")
+            name = "module_loading_existing"
+            self.addCleanup(sys.modules.pop, name, None)
+            module = load_source(name, source)
+            previous = module.__dict__.copy()
+            with self.assertRaisesRegex(RuntimeError, "failed reload"):
+                load_source(name, broken)
+            self.assertIs(sys.modules[name], module)
+            self.assertEqual(module.__dict__, previous)
+
     def test_package_metadata_supports_relative_imports(self):
         with tempfile.TemporaryDirectory() as temporary:
             package = Path(temporary) / "fixture"

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from contextlib import ExitStack
 from pathlib import Path
 import hashlib
 import os
+import resource
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 import unittest
 from unittest import mock
@@ -289,6 +292,78 @@ class SourceBaselineHelperTests(unittest.TestCase):
         self._git("add", "selected.txt")
         self._git("commit", "-m", "fixture base")
         return self._git("rev-parse", "HEAD")
+
+    def test_git_query_ignores_callers_repository_environment(self):
+        other = self.root.parent / "other-repo"
+        other.mkdir()
+        for repo in (self.root, other):
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git"),
+                                          "GIT_WORK_TREE": str(other),
+                                          "GIT_INDEX_FILE": str(other / ".git/index")}):
+            status, output = BASELINES._git_run(self.root, ["rev-parse", "--show-toplevel"])
+        self.assertEqual(status, 0)
+        self.assertEqual(Path(os.fsdecode(output).strip()).resolve(), self.root)
+
+    def test_git_observation_ignores_discovery_and_object_store_overrides(self):
+        self._committed_repo()
+        nested = self.root / "subdirectory"
+        nested.mkdir()
+        (nested / "example.txt").write_text("selected bytes", encoding="utf-8")
+        self._git("add", "subdirectory/example.txt")
+        self._git("commit", "-m", "nested fixture")
+        head = self._git("rev-parse", "HEAD")
+        with mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(self.root),
+                                          "GIT_OBJECT_DIRECTORY": str(nested)}):
+            result = BASELINES.observe_source("root-notes", "asset-one", nested, "example.txt", "2025-01-02T03:04:05Z")
+        self.assertEqual(result["observation"]["gitContext"],
+                         {"head": head, "repositoryLocator": "subdirectory/example.txt", "selectedBytes": "equal"})
+
+    def test_git_observation_ignores_callers_pathspec_modes(self):
+        self._committed_repo()
+        expected = self.observe(locator="selected.txt")["observation"]["gitContext"]
+        self.assertEqual(expected["selectedBytes"], "equal")
+        for setting in ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
+            with self.subTest(setting=setting), mock.patch.dict(os.environ, {setting: "1"}):
+                result = self.observe(locator="selected.txt")["observation"]["gitContext"]
+                self.assertEqual(result, expected)
+
+    def test_git_query_accepts_high_pipe_descriptors(self):
+        self._committed_repo()
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if hard != resource.RLIM_INFINITY and hard < 1200:
+            self.skipTest("open descriptor limit below high-FD fixture")
+        if soft != resource.RLIM_INFINITY and soft < 1200:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (1200, hard))
+            self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
+        with ExitStack() as stack:
+            while stack.enter_context(open(os.devnull)).fileno() < 1100:
+                pass
+            context = self.observe(locator="selected.txt")["observation"]["gitContext"]
+        self.assertEqual(context["selectedBytes"], "equal")
+
+    def test_git_query_bounds_the_process_and_output(self):
+        bin_dir = self.root.parent / "bin"
+        bin_dir.mkdir()
+        shim = bin_dir / "git"
+        shim.write_text("#!/bin/sh\nexec /bin/sleep 30\n")
+        shim.chmod(0o700)
+        with mock.patch.dict(os.environ, {"PATH": str(bin_dir)}):
+            with mock.patch.object(BASELINES, "_GIT_QUERY_TIMEOUT", 0.1):
+                started = time.monotonic()
+                with self.assertRaisesRegex(BASELINES.SourceBaselineError, "^git-timeout$"):
+                    BASELINES._git_run(self.root, ["rev-parse"])
+                self.assertLess(time.monotonic() - started, 5)
+            shim.write_text("#!/bin/sh\nprintf 'too many bytes'\n")
+            with self.assertRaisesRegex(BASELINES.SourceBaselineError, "^git-output-limit$"):
+                BASELINES._git_run(self.root, ["rev-parse"], limit=4)
+
+    def test_git_mapping_error_never_enters_the_observation(self):
+        (self.root / "selected.txt").write_text("selection", encoding="utf-8")
+        with mock.patch.object(BASELINES, "_repo_mapping",
+                               side_effect=BASELINES.SourceBaselineError(f"cannot inspect {self.root}")):
+            context = self.observe(locator="selected.txt")["observation"]["gitContext"]
+        self.assertEqual(context, {"selectedBytes": "unknown", "limitation": "Git context unavailable"})
 
     def test_git_selected_bytes_clean_dirty_and_unrelated_dirty(self):
         base = self._committed_repo()

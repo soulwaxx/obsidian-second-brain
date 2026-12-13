@@ -8,8 +8,11 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import selectors
+import signal
 import stat
 import subprocess
+import time
 import unicodedata
 from typing import Any
 from urllib.parse import quote
@@ -19,11 +22,16 @@ from module_loading import load_source
 _LEDGER = load_source("source_baselines_evidence_ledger", str(Path(__file__).with_name("evidence_ledger.py")))
 _GIT_OUTPUT_LIMIT = 1024 * 1024
 _GIT_BLOB_LIMIT = 64 * 1024 * 1024
+_GIT_QUERY_TIMEOUT = 5
 _COMMIT = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 
 
 class SourceBaselineError(ValueError):
     pass
+
+
+class GitQueryError(SourceBaselineError):
+    """A fixed Git query failure code safe to expose in synced evidence."""
 
 
 class SourceChangedError(SourceBaselineError):
@@ -239,20 +247,51 @@ def _open_selected(root: Path, relative: PurePosixPath,
 
 def _git_run(root: Path, args: list[str], *, limit: int = _GIT_OUTPUT_LIMIT) -> tuple[int, bytes]:
     env = os.environ.copy()
+    # Ask Git about the explicit mapped root, never the caller's repository.
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE",
+                "GIT_REPLACE_REF_BASE", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
+                "GIT_ICASE_PATHSPECS", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"):
+        env.pop(key, None)
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
     env["GIT_NO_LAZY_FETCH"] = "1"
     env["GIT_OPTIONAL_LOCKS"] = "0"
+    deadline = time.monotonic() + _GIT_QUERY_TIMEOUT
     process = subprocess.Popen(["git", "-C", str(root), *args], stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL, env=env)
+                               stderr=subprocess.DEVNULL, env=env, start_new_session=True)
     assert process.stdout is not None
     output = bytearray()
     try:
-        while chunk := process.stdout.read(min(65536, limit + 1 - len(output))):
-            output.extend(chunk)
-            if len(output) > limit:
-                process.kill()
-                process.wait()
-                raise SourceBaselineError("Git output exceeded the configured evidence limit")
-        return process.wait(), bytes(output)
+        # Keep the byte cap while bounding both a silent child and a child
+        # that closes stdout early but has not exited.
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not selector.select(remaining):
+                    raise GitQueryError("git-timeout")
+                chunk = os.read(process.stdout.fileno(), min(65536, limit + 1 - len(output)))
+                if not chunk:
+                    break
+                output.extend(chunk)
+                if len(output) > limit:
+                    raise GitQueryError("git-output-limit")
+        try:
+            return process.wait(timeout=max(0, deadline - time.monotonic())), bytes(output)
+        except subprocess.TimeoutExpired as exc:
+            raise GitQueryError("git-timeout") from exc
+    except BaseException:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            # macOS can refuse a group signal when only an exited child
+            # remains. Fall back to the process handle and reap it below.
+            process.kill()
+        process.wait()
+        raise
     finally:
         process.stdout.close()
 
@@ -304,9 +343,11 @@ def _git_context(root: Path, relative: PurePosixPath, content_hash: str,
         context["selectedBytes"] = "equal" if hashlib.sha256(blob).hexdigest() == content_hash.removeprefix("sha256:") else "different"
         _assert_mapping(mapping)
         return context
-    except SourceBaselineError as exc:
+    except GitQueryError as exc:
         return {**unavailable, "limitation": str(exc)}
-    except (OSError, subprocess.SubprocessError):
+    except (SourceBaselineError, OSError, subprocess.SubprocessError):
+        # Mapping errors can contain private absolute paths. The selected
+        # source bytes remain usable even when Git context cannot be proven.
         return unavailable
 
 
