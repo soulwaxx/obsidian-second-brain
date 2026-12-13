@@ -28,11 +28,11 @@ VAULT_KEYS = {"batches"}
 NEW_KEYS = {"schemaVersion", "capabilities", "readiness", "autoRecall", "semantic", "connect", "pi", "okfUpgrade"}
 OKF_UPGRADE_KEYS = {"declared", "target", "skipped", "ready", "complete", "reason", "pagesScanned", "counts", "informational", "nextActions"}
 OKF_BLOCKING = {"statusOutOfVocabulary", "legacySources", "sourcesWithoutResource", "naiveTimestamps", "verifiedMissingByAt", "fallbackOnlyPaths"}
-DEPENDENCY_KEYS = {"python", "pythonMinimum", "pythonSupported", "pythonError", "pyyaml", "git", "jq"}
+DEPENDENCY_KEYS = {"python", "pythonMinimum", "pythonSupported", "pythonError", "pyyaml", "git"}
 CAPABILITIES = ["lexicalSearch", "spanReads", "sectionReads", "evidenceReport", "reviewedWrites", "sourceChecks", "semanticRerank"]
 STAGES = ["package", "vaultSelected", "scaffold", "workflow", "pendingContent", "pendingRetrieval"]
 ACTION_CODES = {
-    "select-python", "install-requirements", "install-jq", "choose-vault", "repair-config", "preview-scaffold",
+    "select-python", "install-requirements", "choose-vault", "repair-config", "preview-scaffold",
     "inspect-wiki-path", "inspect-config-path", "preview-configure", "review-config-selection", "inspect-obsidian-settings",
     "install-obsidian-git", "install-git", "set-up-vault-git", "review-derived-state", "finish-wiki-session",
     "inspect-lifecycle-state", "build-index", "inspect-retrieval-cache", "inspect-retrieval-state",
@@ -499,10 +499,10 @@ class DoctorReadinessTests(unittest.TestCase):
         with mock.patch("shutil.which", lambda name, *a, **k: None if name == "git" else real_which(name, *a, **k)):
             report = self.doctor_in_process()
         self.assertEqual((report["readiness"]["reason"], self.codes(report)), ("git-missing", ["install-git"]))
-        self.write_config({"vaultPath": str(self.vault), "features": {}})
+        self.configure()
         with mock.patch("shutil.which", lambda name, *a, **k: None if name == "jq" else real_which(name, *a, **k)):
             report = self.doctor_in_process()
-        self.assertEqual(report["readiness"]["reason"], "jq-missing")
+        self.assertEqual(report["readiness"]["stage"], "ready")
 
     # -- safety ---------------------------------------------------------------
     def test_discovery_writes_nothing_and_makes_no_network_requests(self):

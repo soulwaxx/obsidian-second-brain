@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""JSON input and output for the Claude lifecycle shell adapter."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+
+def obj(value):
+    return value if isinstance(value, dict) else {}
+
+
+def string(value):
+    return value if isinstance(value, str) else ""
+
+
+def fields(*values):
+    encoded = [(str(value).lower() if isinstance(value, bool) else str(value)).encode("utf-8") for value in values]
+    if any(b"\0" in value for value in encoded):
+        raise ValueError("hook fields cannot contain NUL")
+    sys.stdout.buffer.write(b"".join(value + b"\0" for value in encoded))
+
+
+def output(value):
+    print(json.dumps(value, ensure_ascii=True))
+
+
+def hook_output(event, **details):
+    output({"hookSpecificOutput": {"hookEventName": event, **details}})
+
+
+def config(path):
+    from config_contract import auto_recall_settings, load_config, semantic_settings, with_expanded_vault
+
+    path = Path(path).expanduser().absolute()
+    config_exists = path.is_file()
+    value, error = load_config(path) if config_exists else (None, None)
+    usable = value if not error else None
+    flags = obj(obj(usable).get("features"))
+    recall = auto_recall_settings(usable)
+    semantic = semantic_settings(usable)
+    fields(path, string(obj(with_expanded_vault(value)).get("vaultPath")), error or "",
+           flags.get("guard") is not False, flags.get("retrievalRefresh") is not False,
+           recall["enabled"], recall["maxResults"], recall["tokenBudget"],
+           all(semantic[key] is True for key in ("valid", "enabled", "refresh")))
+
+
+def early(event, path, override):
+    session = string(event.get("session_id"))
+    data = {}
+    if session or "prompt" in event:
+        try:
+            data = obj(json.loads(Path(path).expanduser().read_text(encoding="utf-8")))
+        except (OSError, ValueError, RuntimeError):
+            pass
+    enabled = obj(obj(data.get("features")).get("autoRecall")).get("enabled") is True
+    guess = override or string(data.get("vaultPath"))
+    return session, str(Path(guess).expanduser()) if guess else "", enabled
+
+
+def event_fields(operation, event, args):
+    session = string(event.get("session_id"))
+    agent = string(event.get("agent_id"))
+    owner = ("claude:" + session + (":" + agent if agent else "")) if session else ""
+    tool = obj(event.get("tool_input"))
+    if operation in ("recall", "bash-pre"):
+        session, guess, enabled = early(event, *args)
+        if operation == "recall":
+            fields(session, guess, enabled, string(event.get("prompt")))
+        else:
+            fields(session, guess, string(tool.get("command")), string(event.get("cwd")))
+    elif operation == "start":
+        fields(session, string(event.get("source")))
+    elif operation == "write":
+        fields(string(event.get("tool_name")), string(tool.get("file_path")) or string(tool.get("notebook_path")),
+               owner, string(event.get("tool_use_id")), json.dumps(tool))
+    elif operation == "finalize-read":
+        fields(owner, string(tool.get("file_path")) or string(tool.get("path")))
+    elif operation == "stop":
+        fields(owner, event.get("stop_hook_active") is True,
+               bool(event.get("background_tasks") or event.get("session_crons")), string(event.get("hook_event_name")))
+
+
+def recall_notice(value):
+    recall = obj(value.get("autoRecall"))
+    if recall.get("enabled") is not True or recall.get("ready") is not False:
+        return
+    notice = f"Obsidian auto recall is enabled but not ready ({recall['reason']}); prompts get no wiki recall until it is."
+    if recall.get("nextActions"):
+        action = recall["nextActions"][0]
+        notice += f" Next: {action['summary']}"
+        if action.get("argv") is not None:
+            def quote(arg):
+                return "'" + arg.replace("'", "'\\''") + "'"
+
+            env = "".join(f"{key}={quote(value)} " for key, value in obj(action.get("env")).items())
+            argv = " ".join(map(quote, action["argv"]))
+            notice += f" {env}{argv}"
+    print(notice)
+
+
+def main(operation, args):
+    if operation == "config":
+        config(*args)
+    elif operation == "repair":
+        from config_contract import repair_target
+
+        return 0 if repair_target(*args) else 1
+    elif operation == "deny":
+        hook_output("PreToolUse", permissionDecision="deny", permissionDecisionReason=args[0])
+    elif operation == "context":
+        hook_output(args[0], additionalContext=args[1])
+    elif operation == "system":
+        output({"systemMessage": args[0]})
+    elif operation == "block-stop":
+        output({"decision": "block", "reason": args[0]})
+    else:
+        value = json.load(sys.stdin)
+        if not isinstance(value, dict):
+            raise ValueError("expected a JSON object")
+        if operation == "recall-notice":
+            recall_notice(value)
+        elif operation == "detect-result":
+            summary = value.get("summary")
+            notice = value.get("modelNotice")
+            if summary is None:
+                fields(value["status"], "")
+            else:
+                response = {"systemMessage": summary}
+                if notice:
+                    if args[0] == "true":
+                        response["systemMessage"] += " " + notice
+                    else:
+                        response["hookSpecificOutput"] = {"hookEventName": "Stop", "additionalContext": notice}
+                fields(value["status"], json.dumps(response))
+        else:
+            event_fields(operation, value, args)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main(sys.argv[1], sys.argv[2:]))
+    except (ValueError, OSError) as exc:
+        print(f"obsidian hook JSON: {exc}", file=sys.stderr)
+        raise SystemExit(2) from None

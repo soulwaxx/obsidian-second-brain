@@ -149,7 +149,7 @@ class AutoRecallTests(unittest.TestCase):
         self.assertEqual(len(set(outputs.values())), 1, "other lifecycle output must not depend on autoRecall")
         self.assertIn("Configured Obsidian wiki", outputs["absent"])
 
-    def test_disabled_recall_never_starts_python(self):
+    def test_disabled_recall_only_runs_lightweight_json_check(self):
         bin_dir = self.root / "shim-bin"
         bin_dir.mkdir()
         log = self.root / "python-calls.log"
@@ -157,7 +157,7 @@ class AutoRecallTests(unittest.TestCase):
         shim = bin_dir / "python3"
         shim.write_text(f'#!/bin/sh\necho "$*" >> "{log}"\nexec "{real}" "$@"\n', encoding="utf-8")
         shim.chmod(0o755)
-        for tool in ("jq", "dirname", "cat"):
+        for tool in ("dirname", "git"):
             os.symlink(shutil.which(tool), bin_dir / tool)
         env = {**self.env, "PATH": str(bin_dir)}
 
@@ -172,7 +172,9 @@ class AutoRecallTests(unittest.TestCase):
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""), name)
         self.config.unlink()
         self.assertEqual(recall().returncode, 0)
-        self.assertFalse(log.exists(), "disabled recall must not start python")
+        calls = log.read_text().splitlines()
+        self.assertEqual(len(calls), 6)
+        self.assertTrue(all("hook_json.py recall " in call for call in calls), calls)
         self.write_config({"enabled": True, "maxResults": 5})
         self.assertIn("readRef:", self.context(recall()))
         self.assertTrue(log.exists(), "premise: the shim records python when recall is enabled")
@@ -452,10 +454,17 @@ class AutoRecallTests(unittest.TestCase):
         for tool in ("python3", "dirname", "cat"):
             os.symlink(shutil.which(tool), bin_dir / tool)
         env = {**self.env, "PATH": str(bin_dir)}
-        self.assertEqual(subprocess.run([shutil.which("bash"), str(HOOK), "start"], env=env, text=True,
-                                        capture_output=True).returncode, 2, "premise: a missing jq fails ordinary events")
-        result = subprocess.run([shutil.which("bash"), str(HOOK), "recall"], input=json.dumps({"prompt": QUERY}),
-                                env=env, text=True, capture_output=True)
+        bash = shutil.which("bash")
+        start = subprocess.run([bash, str(HOOK), "start", "--no-recall-notice"], env=env,
+                               text=True, capture_output=True)
+        self.assertEqual(start.returncode, 0, start.stderr)
+        self.assertIn("Configured Obsidian wiki", start.stdout)
+        request = {"tool_name": "Write", "tool_input": {"file_path": str(self.vault / "wiki/index.md")}}
+        write = subprocess.run([bash, str(HOOK), "prewrite"], env=env, input=json.dumps(request),
+                               text=True, capture_output=True)
+        self.assertEqual(write.returncode, 0, write.stderr)
+        self.assertEqual(json.loads(write.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+        result = self.recall(env={**self.env, "PYTHON": str(bin_dir / "missing-python")})
         self.assertEqual((result.returncode, result.stdout), (0, ""), "exit status 2 would block a Claude prompt")
         broken = {**self.env, "OBSIDIAN_AGENT_CONFIG": str(self.root / "broken.json")}
         (self.root / "broken.json").write_text("{not json", encoding="utf-8")

@@ -18,7 +18,7 @@ try {
   fs.mkdirSync(path.join(tmp, "hooks"), { recursive: true });
   fs.mkdirSync(path.join(tmp, "scripts"), { recursive: true });
   fs.copyFileSync(hook, path.join(tmp, "hooks", "obsidian-session.sh"));
-  for (const script of ["config_contract.py", "module_loading.py", "retrieval_projection.py", "semantic_profiles.py", "loopback_url.py", "wiki_lifecycle.py", "bm25-index.py", "auto_recall.py", "obsidian-second-brain.py", "retrieval.py", "retrieval_reads.py", "bash_wiki_warning.py", "connect.py"]) {
+  for (const script of ["config_contract.py", "hook_json.py", "module_loading.py", "retrieval_projection.py", "semantic_profiles.py", "loopback_url.py", "wiki_lifecycle.py", "bm25-index.py", "auto_recall.py", "obsidian-second-brain.py", "retrieval.py", "retrieval_reads.py", "bash_wiki_warning.py", "connect.py"]) {
     fs.copyFileSync(path.resolve(path.dirname(source), `../scripts/${script}`), path.join(tmp, "scripts", script));
   }
   // doctor (the not-ready recall notice) loads the connect adapters.
@@ -1277,7 +1277,7 @@ ${line}`, `${label}: only the hint line is added, after the unchanged toc`);
   fs.mkdirSync(path.join(spyRoot, "extensions"), { recursive: true });
   fs.mkdirSync(path.join(spyRoot, "hooks"), { recursive: true });
   fs.mkdirSync(path.join(spyRoot, "scripts"), { recursive: true });
-  for (const script of ["config_contract.py", "semantic_profiles.py", "loopback_url.py"]) fs.copyFileSync(path.resolve(path.dirname(source), `../scripts/${script}`), path.join(spyRoot, "scripts", script));
+  for (const script of ["config_contract.py", "hook_json.py", "semantic_profiles.py", "loopback_url.py"]) fs.copyFileSync(path.resolve(path.dirname(source), `../scripts/${script}`), path.join(spyRoot, "scripts", script));
   fs.writeFileSync(path.join(spyRoot, "hooks/obsidian-session.sh"), `#!/usr/bin/env bash\nprintf '%s %s\\n' "$1" "$2" >> ${JSON.stringify(spyLog)}\n`);
   fs.writeFileSync(path.join(spyRoot, "extensions/obsidian.ts"), fixtureSource);
   const spyName = "Caf\u00e9";
@@ -1311,7 +1311,7 @@ ${line}`, `${label}: only the hint line is added, after the unchanged toc`);
   assert.equal(guard.block, true, "resolved config and interpreter reach the real hook");
   const hookPythonCalls = fs.readFileSync(pythonLog, "utf8");
   assert.match(hookPythonCalls, /guard\.py/, "hook invokes PYTHON");
-  assert.ok(hookPythonCalls.split("\n").some((line) => line.startsWith("-c ") && line.endsWith(spyConfig)), "hook receives the trimmed absolute selected config");
+  assert.ok(hookPythonCalls.split("\n").some((line) => line.includes("/hook_json.py config ") && line.endsWith(spyConfig)), "hook receives the trimmed absolute selected config");
   fs.writeFileSync(spyConfig, JSON.stringify({ vaultPath: spyVault, features: { guard: false } }));
   fs.writeFileSync(path.join(spyRoot, "hooks/obsidian-session.sh"), `#!/usr/bin/env bash\nprintf '%s %s\\n' "$1" "$2" >> ${JSON.stringify(spyLog)}\n`);
   const spied = async (target, id) => {
