@@ -1002,12 +1002,22 @@ def main() -> int:
         # `connect` takes several agent names and its own options, so it parses its own arguments
         # and must be the first argument; the shared parser below does not accept them.
         return load_source("obsidian_cli_connect", str(Path(__file__).with_name("connect.py"))).main(sys.argv[2:])
+    if sys.argv[1:2] == ["index-adopt"]:
+        module = load_source("obsidian_cli_index_adopt", str(Path(__file__).with_name("index_adopt.py")))
+        batch = load_source("obsidian_cli_index_adopt_batch", str(Path(__file__).with_name("wiki_batch.py")))
+        def adopt_config_identity(config):
+            try:
+                return batch.config_identity(config)
+            except batch.BatchError as exc:
+                raise OSError(str(exc)) from exc
+        return module.main(sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault,
+                           load_config=load_config, config_identity=adopt_config_identity)
     if sys.argv[1:2] == ["okf-upgrade"]:
         # `okf-upgrade` (CLI only: no MCP or Pi tool) has its own options and mutually exclusive modes.
         return load_source("obsidian_cli_okf_upgrade", str(Path(__file__).with_name("okf_upgrade.py"))).main(
             sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault, load_config=load_config)
     parser = CliParser(description=__doc__, epilog="mcp: start the stdio MCP server (mcp --help for options)")
-    parser.add_argument("command", choices=("connect", "setup", "doctor", "search", "read", "outline", "build", "evidence-report", "batch-inspect", "batch-apply", "batch-recover", "batch-rollback", "capture-inspect", "capture-apply", "observe-inspect", "observe-apply", "baseline-inspect", "baseline-apply", "source-history", "source-check", "source-record"))
+    parser.add_argument("command", choices=("connect", "index-adopt", "setup", "doctor", "search", "read", "outline", "build", "evidence-report", "batch-inspect", "batch-apply", "batch-recover", "batch-rollback", "capture-inspect", "capture-apply", "observe-inspect", "observe-apply", "baseline-inspect", "baseline-apply", "source-history", "source-check", "source-record"))
     parser.add_argument("query", nargs="?", help="search terms (required for search)")
     parser.add_argument("--vault", help="explicit vault root; overrides OBSIDIAN_VAULT_PATH and config")
     parser.add_argument("--config", help="config JSON path (default: OBSIDIAN_AGENT_CONFIG or standard user config)")
