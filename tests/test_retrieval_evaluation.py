@@ -86,6 +86,19 @@ class EvaluationTests(unittest.TestCase):
                     result.pop("readRef")
                     self.assertEqual(E.evidence_metrics([result], gold["intents"][0], vault)["ku@1"], 1)
 
+    def test_shortened_source_refuses_stale_line_span(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp)
+            source, gold = self.fixture(vault)
+            case = gold["intents"][0]
+            target = case["targets"][0]
+            result = {"path": target["path"], "lineStart": 3, "lineEnd": 3, "excerpt": "---",
+                      "readRef": {"page": target["path"], "expectedHash": E.digest(source.encode()),
+                                  "view": "current", "start": 15, "end": 19}}
+            (vault / target["path"]).write_text("Replacement line.\n")
+            with self.assertRaisesRegex(ValueError, "invalid or stale evidence line span"):
+                E.evidence_metrics([result], case, vault)
+
     def test_temporal_full_span_is_not_exposed_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
             vault = Path(tmp)

@@ -215,8 +215,10 @@ def evidence_metrics(results, case, vault):
             start, end = result["charStart"], result["charEnd"]
         else:
             lines = CLI.READS_MODULE._lines(source)
-            start = lines[result["lineStart"] - 1][0]
-            end = lines[result["lineEnd"] - 1][1]
+            first, last = result["lineStart"], result["lineEnd"]
+            if not 1 <= first <= last <= len(lines):
+                raise ValueError("invalid or stale evidence line span")
+            start, end = lines[first - 1][0], lines[last - 1][1]
         spans = target["evidence"]
         view = CLI.INDEX_MODULE.projection.view(source, case["queries"]["en"])
         expected, visible_end = CLI.INDEX_MODULE.projection.render_span(view, start, end)
