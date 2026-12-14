@@ -62,6 +62,18 @@ class RetrievalTests(unittest.TestCase):
         found = next(x for x in self.retrieve('İstanbul 2026-05-01')['results'] if x['path'] == 'wiki/istanbul.md')
         self.assertEqual(found['match'], 'canonical-date-section')
 
+    def test_dated_promotion_and_result_limit_skip_missing_indexed_pages(self):
+        for name in ('user-2026-05-01', 'user-session-2026-05-01', 'background'):
+            (self.vault / f'wiki/{name}.md').write_text('user session 2026-05-01', encoding='utf-8')
+        missing = self.vault / 'wiki/user-session-2026-05-01.md'
+        self.build()
+        missing.unlink()
+        result = self.retrieve('user session 2026-05-01', '--limit', '1')
+        self.assertEqual(len(result['results']), 1)
+        self.assertEqual(result['results'][0]['path'], 'wiki/user-2026-05-01.md')
+        self.assertEqual(result['results'][0]['match'], 'exact-date')
+        self.assertEqual(result['freshness'], 'stale')
+
     def test_alias_only_date_filename_cannot_jump_primary(self):
         (self.vault / "wiki/exact.md").write_text("user", encoding="utf-8")
         (self.vault / "wiki/user-2026-05-01.md").write_text("getUserName", encoding="utf-8")

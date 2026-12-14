@@ -35,9 +35,9 @@ def dated_matches(data, results, query, date, vault):
         stem = unicodedata.normalize("NFKC", Path(page).stem)
         if stem.endswith("-" + date.group()):
             stem_terms = _index_module.whole_tokens(stem[:-len(date.group()) - 1])
-            if stem_terms:
-                if len(stem_terms) <= len(query_terms) and query_terms[:len(stem_terms)] == stem_terms:
-                    matching_stems[page] = stem_terms
+            if (stem_terms and query_terms[:len(stem_terms)] == stem_terms
+                    and _index_module.eligible(vault / page, vault)):
+                matching_stems[page] = stem_terms
     most_specific_stem = max((len(stem) for stem in matching_stems.values()), default=0)
     exact = {page for page, stem in matching_stems.items() if len(stem) == most_specific_stem}
     canonical = set()
@@ -45,7 +45,7 @@ def dated_matches(data, results, query, date, vault):
         if page in exact:
             continue
         title = titles.get(page, [])
-        if not title or len(title) > len(query_terms) or query_terms[:len(title)] != title:
+        if not title or query_terms[:len(title)] != title or not _index_module.eligible(vault / page, vault):
             continue
         qualifiers = terms - set(title)
         text = (vault / page).read_text(encoding="utf-8", errors="replace")

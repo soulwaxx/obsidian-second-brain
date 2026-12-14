@@ -871,7 +871,9 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
                 relative = Path(page)
                 if relative.is_absolute() or ".." in relative.parts or not relative.parts or relative.parts[0] != "wiki":
                     continue
-                if INDEX_MODULE.eligible(vault / relative, vault):
+                # Dates sort before truncation. Check only pages eligible for a
+                # date promotion or selected for a result, not every year hit.
+                if date_match or INDEX_MODULE.eligible(vault / relative, vault):
                     group.append((page, score))
                     if remaining is not None:
                         remaining -= 1
@@ -965,9 +967,10 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
                     end = lines[line_end - 1][1]
                     item.update(read_reference(vault, rel.as_posix(), "current", start, end, source_text))
                     safe.append(item)
-        else:
-            candidates = candidates[:max(0, min(limit, 100))]
+        result_limit = max(0, min(limit, 100))
         for page, score in ([] if use_hybrid else candidates):
+            if len(safe) >= result_limit:
+                break
             rel = Path(page)
             if rel.is_absolute() or ".." in rel.parts or not rel.parts or rel.parts[0] != "wiki":
                 continue
