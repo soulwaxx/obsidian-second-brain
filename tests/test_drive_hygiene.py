@@ -290,8 +290,9 @@ class DoctorOrderingTests(Base):
                 self.info = info
 
             def __getattr__(self, name):
-                value = getattr(self.info, name)
-                return value | DATALESS if name == "st_flags" else value
+                if name == "st_flags":  # Linux stat results have no st_flags
+                    return getattr(self.info, name, 0) | DATALESS
+                return getattr(self.info, name)
 
         def lstat(path, *args, **kwargs):
             info = real_lstat(path, *args, **kwargs)
