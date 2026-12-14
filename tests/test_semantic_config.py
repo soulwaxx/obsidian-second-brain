@@ -716,10 +716,22 @@ class RefreshTests(Base):
             return {str(path.relative_to(self.vault)): path.read_bytes() for path in self.vault.rglob("*")
                     if path.is_file() and ".vault-meta" not in path.parts and ".git" not in path.parts}
         before = snapshot()
+        directory = self.vault / ".vault-meta/retrieval"
+        lexical_names = {"bm25.json", "bm25.json.history-0", "bm25.json.history-1"}
+
+        def lexical_snapshot():
+            return {p.name: (p.read_bytes(), p.stat().st_mtime_ns)
+                    for p in directory.iterdir() if p.name in lexical_names}
+
+        lexical_before = lexical_snapshot()
+        self.assertIn("bm25.json", lexical_before)
+        slot = json.loads(lexical_before["bm25.json"][0])["history"]["slot"]
+        self.assertIn(f"bm25.json.history-{slot}", lexical_before)
         self.assertEqual(self.run_worker()["status"], "built")
         self.assertEqual(snapshot(), before, "pages, navigation and the log are untouched")
-        written = {path.name for path in (self.vault / ".vault-meta/retrieval").iterdir()}
-        self.assertLessEqual(written, {"bm25.json", "chunks.json", "semantic-refresh.lock", "semantic-refresh.log"})
+        self.assertEqual(lexical_snapshot(), lexical_before, "the worker leaves BM25 and its history unchanged")
+        written = {p.name for p in directory.iterdir()}
+        self.assertLessEqual(written, set(lexical_before) | {"chunks.json", "semantic-refresh.lock", "semantic-refresh.log"})
         self.assertFalse((self.vault / ".vault-meta/lifecycle").exists())
 
     def test_claude_session_start_hook_returns_before_the_build_finishes(self):
