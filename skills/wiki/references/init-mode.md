@@ -11,12 +11,18 @@ scaffold through the active package's launcher
 plan, then apply with `--apply --confirm <planHash>` using the printed hash.
 Setup preserves existing notes/indexes/logs and does not initialize Git.
 Scaffolding is separate from the reviewed `--configure` step, which selects the
-vault and disables deprecated agent auto-commit after Obsidian Git is installed
-and enabled. Preserve unrelated existing configuration. If the active integration reports a config
+vault and records who syncs it. A new config needs `--sync-owner` with
+`obsidian-git`, `external` (another tool, such as a cloud drive, syncs the vault)
+or `none` (local only); an existing config keeps its stored owner. With
+`obsidian-git`, configuration also needs Obsidian Git installed and enabled.
+`external` and `none` keep package state outside the vault and need neither Git
+nor Obsidian. Preserve unrelated existing configuration. If the active integration reports a config
 diagnostic, stop wiki writes and use the exact, explicitly approved repair
 workflow in `SKILL.md`; do not guess the target vault or reset its config.
-Obsidian Git is the version-control prerequisite; follow
-[git-setup.md](git-setup.md) and review ignore rules before enabling backups.
+With `sync.owner: "obsidian-git"`, Obsidian Git is the version-control
+prerequisite: follow [git-setup.md](git-setup.md) and review ignore rules before
+enabling backups. For the other owners see the package doc `docs/setup.md`,
+section "Choosing a sync owner".
 Other optional Obsidian plugins are described in
 [plugins.md](plugins.md); optional CSS and Graph View customizations are in
 [css-snippets.md](css-snippets.md).
@@ -53,7 +59,7 @@ Other optional Obsidian plugins are described in
    without it, run the manual middleware checks. An MCP-only agent writes
    through the reviewed batch flow in [tool-surface.md](tool-surface.md)
    instead. Repair invalid changed pages
-   before publishing their batch. Obsidian Git owns version control.
+   before publishing their batch. The vault's sync owner (Obsidian Git by default) owns version control.
 
 6. **Cleanup.** Delete any temporary `_plan.md`. Run the Coverage Self-Check in
    [authoring-standards.md](authoring-standards.md). Leave backlog in

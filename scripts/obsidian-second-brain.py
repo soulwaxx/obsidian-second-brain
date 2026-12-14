@@ -19,14 +19,16 @@ import shutil
 from typing import Any
 
 from bm25_history import GIT_PROBES as HISTORY_GIT_PROBES
-from config_contract import (SEMANTIC_DEFAULTS, auto_recall_settings, load_config, obsidian_git_diagnostics,
-                             pi_tool_settings, semantic_settings, symlinked_config_component)
+from config_contract import (EXTERNAL_SYNC_OWNERS, SEMANTIC_DEFAULTS, SYNC_OWNERS, SYNC_OWNER_DEFAULT, auto_recall_settings, load_config, load_state_layout,
+                             obsidian_git_diagnostics, pi_tool_settings, semantic_settings, state_agreement, sync_settings,
+                             symlinked_config_component)
 from module_loading import load_source
+import drive_hygiene
 import semantic_profiles
 
-INDEX_MODULE = load_source("obsidian_cli_bm25", str(Path(__file__).with_name("bm25-index.py")))
-RETRIEVAL_MODULE = load_source("obsidian_cli_retrieve", str(Path(__file__).with_name("retrieval.py")))
-LIFECYCLE_MODULE = load_source("obsidian_cli_lifecycle", str(Path(__file__).with_name("wiki_lifecycle.py")))
+INDEX_MODULE = load_source("wiki_cli_bm25", str(Path(__file__).with_name("bm25-index.py")))
+RETRIEVAL_MODULE = load_source("wiki_cli_retrieve", str(Path(__file__).with_name("retrieval.py")))
+LIFECYCLE_MODULE = load_source("wiki_cli_lifecycle", str(Path(__file__).with_name("wiki_lifecycle.py")))
 DEFAULT_CONFIG = Path.home() / ".config/obsidian-second-brain/properties.json"
 DEFAULT_INDEX = Path(".vault-meta/retrieval/bm25.json")
 MAX_EXCERPT = 360
@@ -35,7 +37,7 @@ DOCTOR_SCHEMA_VERSION = 2
 SEMANTIC_CACHE = Path(".vault-meta/retrieval/chunks.json")
 SETUP_DOC = "docs/setup.md"
 AGENTS_DOC = "docs/agents.md"
-READS_MODULE = load_source("obsidian_cli_retrieval_reads", str(Path(__file__).with_name("retrieval_reads.py")))
+READS_MODULE = load_source("wiki_cli_retrieval_reads", str(Path(__file__).with_name("retrieval_reads.py")))
 
 
 def config_path(explicit: str | None) -> Path:
@@ -56,7 +58,37 @@ def resolve_vault(explicit: str | None, config: dict[str, Any] | None) -> Path |
     return Path(os.path.abspath(path)).resolve()
 
 
-def exclusion_status(vault: Path) -> dict[str, Any]:
+def state_location(vault: Path, rel: Path | str, *subdirs: str) -> tuple[Path, str | None]:
+    """Where this vault keeps ``rel`` (a ``.vault-meta/...`` default) and why that location cannot be trusted, if so.
+
+    The reason is set when a state directory is a symlink or the external state layout is unusable
+    (symlinked component, marker for another vault); callers report it like a symlinked cache path.
+    """
+    try:
+        path = INDEX_MODULE.state_file(vault, rel)
+        chain = INDEX_MODULE.state_chain(vault, *subdirs)
+    except OSError as exc:
+        return vault / rel, f"retrieval state unavailable: {exc}"
+    return path, ("retrieval cache path contains a symlink" if any(item.is_symlink() for item in chain) else None)
+
+
+def configured_sync_owner(config: dict[str, Any] | None) -> str:
+    """The configured ``sync.owner``; an invalid value (the config is then invalid too) reports the default."""
+    settings = sync_settings(config)
+    return settings["owner"] if settings["valid"] else SYNC_OWNER_DEFAULT
+
+
+def exclusion_status(vault: Path, sync_owner: str = SYNC_OWNER_DEFAULT) -> dict[str, Any]:
+    if sync_owner in EXTERNAL_SYNC_OWNERS:
+        return {"applicable": False, "effective": None, "tracked": None, "reason": "state-outside-vault",
+                "detail": f"sync.owner is \"{sync_owner}\": derived state belongs outside the vault, so no Git-ignore check applies"}
+    try:
+        external = INDEX_MODULE.external_layout(vault)
+    except OSError as exc:
+        return {"applicable": True, "effective": False, "tracked": None, "detail": str(exc)}
+    if external is not None:
+        return {"applicable": False, "effective": None, "tracked": None, "reason": "state-outside-vault",
+                "detail": "derived state lives outside the vault (external state layout); nothing is Git-ignored"}
     git = vault / ".git"
     if not git.exists():
         return {"applicable": False, "effective": None, "tracked": None, "detail": "vault is not a Git worktree"}
@@ -112,11 +144,15 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
     wiki = vault / "wiki"
     checks["vaultExists"] = vault.is_dir() and not vault.is_symlink()
     checks["wikiExists"] = wiki.is_dir() and not wiki.is_symlink()
-    checks["cacheExclusions"] = exclusion_status(vault)
-    state_path = vault / ".vault-meta/lifecycle/state.json"
+    checks["cacheExclusions"] = exclusion_status(vault, configured_sync_owner(config))
+    # The online-only scan only lstat()s pages, so it runs before the deep freshness check below, which opens (and on a
+    # streaming drive may download) every page.
+    online_only = (drive_hygiene.online_only_pages(vault)
+                   if checks["vaultExists"] and configured_sync_owner(config) == "external" else None)
     lifecycle: dict[str, Any] = {"pending": False, "count": 0, "state": "clean"}
     try:
-        if any((vault / part).is_symlink() for part in (".vault-meta", ".vault-meta/lifecycle")):
+        state_path = INDEX_MODULE.state_file(vault, ".vault-meta/lifecycle/state.json")
+        if any(item.is_symlink() for item in INDEX_MODULE.state_chain(vault, "lifecycle")):
             raise ValueError("lifecycle state parent is symlinked")
         if state_path.is_symlink():
             raise ValueError("lifecycle state is a symlink")
@@ -138,16 +174,16 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
     checks["batches"] = {"unfinished": [], "unfinishedCount": 0, "unreadable": 0}
     if checks["vaultExists"]:
         try:
-            if any((vault / part).is_symlink() for part in (".vault-meta", ".vault-meta/lifecycle", ".vault-meta/lifecycle/batches")):
+            if any(item.is_symlink() for item in INDEX_MODULE.state_chain(vault, "lifecycle", "batches")):
                 raise ValueError("batch journal parent is symlinked")
-            checks["batches"] = load_source("obsidian_cli_batch", str(Path(__file__).with_name("wiki_batch.py"))).batch_status(vault)
+            checks["batches"] = load_source("wiki_cli_batch", str(Path(__file__).with_name("wiki_batch.py"))).batch_status(vault)
         except (ImportError, OSError, ValueError, TypeError, RuntimeError) as exc:
             checks["batches"]["error"] = str(exc)
-    index = vault / DEFAULT_INDEX
+    index, unsafe_state = state_location(vault, DEFAULT_INDEX, "retrieval")
     index_valid = False
     reason = "index missing"
-    if any((vault / part).is_symlink() for part in (".vault-meta", ".vault-meta/retrieval")):
-        reason = "retrieval cache path contains a symlink"
+    if unsafe_state:
+        reason = unsafe_state
     elif index.is_symlink():
         reason = "index is a symlink"
     elif index.is_file():
@@ -171,7 +207,8 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
     if retry.get("pending") or retry.get("error"):
         retrieval.update({"ready": False, "reason": "published wiki batch has a pending retrieval refresh" if retry.get("pending") else retry["error"]})
     checks["retrieval"] = retrieval
-    return public_doctor(add_okf_upgrade(add_readiness(checks, config_file, config, config_error, vault), vault, okf_upgrade), client, config, config_error, vault)
+    return public_doctor(add_okf_upgrade(add_readiness(checks, config_file, config, config_error, vault, online_only), vault, okf_upgrade),
+                         client, config, config_error, vault)
 
 
 def public_doctor(checks: dict[str, Any], client: str, config: dict[str, Any] | None,
@@ -213,7 +250,7 @@ def public_doctor(checks: dict[str, Any], client: str, config: dict[str, Any] | 
 
 def add_semantic_probe(output: dict[str, Any], url: str, model: str, timeout: float) -> None:
     """Opt-in (`doctor --probe-semantic`): one bounded loopback embedding request. Default doctor never calls it."""
-    chunks = load_source("obsidian_cli_semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
+    chunks = load_source("wiki_cli_semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
     probe = chunks.probe_model(url, model, timeout)
     capability = output["capabilities"]["semanticRerank"]
     capability["probe"] = probe
@@ -221,6 +258,15 @@ def add_semantic_probe(output: dict[str, Any], url: str, model: str, timeout: fl
     if not probe["loads"] and probe["code"] != "invalid-endpoint" and capability["state"] in {"supported", "stale"}:
         capability.update({"state": "unavailable", "reason": "model-load-failed",
                            "detail": f"{model} did not embed ({probe['code']}" + (f": {probe['error']}" if probe["error"] else "") + ")"})
+
+
+def add_filesystem_probe(output: dict[str, Any], directory: str) -> None:
+    """Opt-in (`doctor --probe-filesystem DIR`): creates and removes one temporary subdirectory of DIR. Default doctor never calls it."""
+    fs_probe = load_source("wiki_cli_fs_probe", str(Path(__file__).with_name("fs_probe.py")))
+    try:
+        output["filesystemProbe"] = fs_probe.probe(Path(directory))
+    except fs_probe.ProbeError as exc:
+        output["filesystemProbe"] = {"schemaVersion": fs_probe.SCHEMA_VERSION, "directory": directory, "error": str(exc), "allOk": False}
 
 
 def semantic_report(config: dict[str, Any] | None, vault: Path | None) -> dict[str, Any]:
@@ -233,13 +279,14 @@ def semantic_report(config: dict[str, Any] | None, vault: Path | None) -> dict[s
     if vault is None:
         return report
     try:
-        path = vault / SEMANTIC_CACHE
-        if not _symlinked(vault / ".vault-meta", vault / ".vault-meta/retrieval", path) and path.is_file():
-            chunks = load_source("obsidian_cli_semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
+        path, unsafe_state = state_location(vault, SEMANTIC_CACHE, "retrieval")
+        if not unsafe_state and not path.is_symlink() and path.is_file():
+            chunks = load_source("wiki_cli_semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
             held = chunks.read_identity(path)
+            next_cache = state_location(vault, chunks.NEXT_CACHE)[0]
             report["cache"] = {"model": held["model"] if held else None,
                                "matchesConfig": (held["model"], held["scheme"]) == (options["model"], chunks.input_scheme(options["prompt"])) if held else None,
-                               "migrationPending": (vault / chunks.NEXT_CACHE).is_file() and not _symlinked(vault / chunks.NEXT_CACHE)}
+                               "migrationPending": next_cache.is_file() and not next_cache.is_symlink()}
     except OSError:
         pass
     return report
@@ -266,7 +313,7 @@ def add_okf_upgrade(checks: dict[str, Any], vault: Path | None, scan: bool = Tru
         state["reason"] = "wiki-unavailable"
     elif scan:
         try:
-            lint = load_source("obsidian_cli_okf_lint", str(PACKAGE_ROOT / "skills/wiki/scripts/okf_mw/lint.py"))
+            lint = load_source("wiki_cli_okf_lint", str(PACKAGE_ROOT / "skills/wiki/scripts/okf_mw/lint.py"))
             state.update(lint.okf_upgrade_readiness(vault))
         except (ImportError, OSError, ValueError) as exc:
             state["reason"] = f"scan-failed: {exc}"
@@ -348,16 +395,52 @@ def _symlinked(*paths: Path) -> bool:
 
 def _action(code: str, summary: str, anchor: str, argv: list[str] | None = None, *, doc: str = SETUP_DOC,
             env: dict[str, str] | None = None, mutates: bool = False, review: bool = False,
-            manual: bool = False) -> dict[str, Any]:
-    """A suggestion only: doctor never executes it. argv is anchored at this package root."""
+            manual: bool = False, choices: list[str] | None = None) -> dict[str, Any]:
+    """A suggestion only: doctor never executes it. argv is anchored at this package root.
+
+    ``choices`` lists the values the user must pick for the option that argv ends with (no existing manual
+    action carries a placeholder, so the value is simply left out of argv).
+    """
     action: dict[str, Any] = {"code": code, "summary": summary, "doc": f"{doc}#{anchor}" if anchor else doc,
                               "argv": argv, "mutates": mutates, "requiresReview": review, "manual": manual}
+    if choices:
+        action["choices"] = choices
     if env:
         action["env"] = env
     return action
 
 
-def _next_actions(reason: str, vault: Path | None, config_file: Path) -> list[dict[str, Any]]:
+def _git_worktree_root(vault: Path) -> bool:
+    """Read-only: the vault is itself a Git worktree root (``git rev-parse --show-toplevel`` names it)."""
+    try:
+        top = subprocess.run(["git", "-C", str(vault), "rev-parse", "--show-toplevel"], text=True, capture_output=True, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return top.returncode == 0 and os.path.realpath(top.stdout.strip()) == os.path.realpath(vault)
+
+
+def _configure_new_config(python: str, cli: str, vault: Path | None, env: dict[str, str]) -> dict[str, Any]:
+    """The preview for a missing config: a new config needs an explicit ``--sync-owner`` (``sync-owner-required``).
+
+    A Git worktree root with a ready Obsidian Git plugin is the Obsidian Git workflow, so that owner is filled in.
+    Anything else is the user's choice (``external`` and ``none`` keep state outside the vault), so the action is
+    manual and its argv stops at ``--sync-owner`` with the options in ``choices``.
+    """
+    code, anchor = "preview-configure", "4-preview-the-configuration-profile"
+    argv = [python, cli, "setup", "--vault", str(vault), "--configure", "--sync-owner"]
+    if vault is not None and _git_worktree_root(vault) and not obsidian_git_diagnostics(vault):
+        return _action(code, "Preview the reviewed configuration plan for the selected vault; apply only its reviewed plan hash.",
+                       anchor, [*argv, "obsidian-git"], env=env)
+    return _action(code, "A new config needs an explicit sync owner: choose obsidian-git, external or none, add it after --sync-owner, "
+                         "then preview; apply only its reviewed plan hash.", anchor, argv, env=env, manual=True,
+                   choices=list(SYNC_OWNERS))
+
+
+STATE_LAYOUT_CODES = ("state-layout-missing", "state-layout-unexpected", "state-layout-mismatch", "state-layout-unsafe",
+                      "state-layout-invalid", "state-layout-unavailable")
+
+
+def _next_actions(reason: str, vault: Path | None, config_file: Path, sync_owner: str = SYNC_OWNER_DEFAULT) -> list[dict[str, Any]]:
     python = sys.executable
     cli = str(PACKAGE_ROOT / "scripts/obsidian-second-brain.py")
     env = {"OBSIDIAN_AGENT_CONFIG": str(config_file)}
@@ -368,6 +451,7 @@ def _next_actions(reason: str, vault: Path | None, config_file: Path) -> list[di
     build = _action("build-index", "Rebuild the derived BM25 cache after reviewing pending changes (explicit, derived-state write).",
                     "local-retrieval", [python, str(PACKAGE_ROOT / "scripts/obsidian-second-brain.py"), "build", "--vault", str(vault)],
                     mutates=True, review=True)
+    new_config = _configure_new_config(python, cli, vault, env) if reason == "config-missing" else None  # runs git, so only when needed
     actions = {
         "python-unsupported": [_action("select-python", "Select a Python 3.14+ environment for both clients.", "1-prepare-tools-and-select-paths", manual=True)],
         "pyyaml-missing": [_action("install-requirements", "Install the shipped requirements into this Python environment.",
@@ -382,7 +466,7 @@ def _next_actions(reason: str, vault: Path | None, config_file: Path) -> list[di
         "wiki-missing": [scaffold],
         "wiki-index-missing": [scaffold],
         "wiki-unsafe": [_action("inspect-wiki-path", "Inspect the wiki path; setup refuses a symlinked or non-directory wiki.", "2-scaffold-a-new-wiki", manual=True)],
-        "config-missing": [configure],
+        "config-missing": [new_config],
         "config-vault-null": [configure],
         "cache-exclusions-ineffective": [configure],
         "config-path-unsafe": [_action("inspect-config-path", "Setup refuses a symlinked agent config path; select a non-symlinked OBSIDIAN_AGENT_CONFIG path.", "selected-config-and-repair", manual=True)],
@@ -398,6 +482,17 @@ def _next_actions(reason: str, vault: Path | None, config_file: Path) -> list[di
         "index-unsafe": [_action("inspect-retrieval-cache", "Inspect the symlinked retrieval cache path; build refuses it.", "local-retrieval", manual=True)],
         "retrieval-state-unknown": [_action("inspect-retrieval-state", "Inspect the retrieval state reported by doctor.", "check-a-problem", manual=True)],
     }
+    inspect_state = _action("inspect-state-layout", "Inspect the state directory and marker doctor reports; nothing there is changed or deleted automatically.",
+                            "check-a-problem", manual=True)
+    actions["state-layout-missing"] = [_action(
+        "configure-external-state", f"Preview the reviewed setup that creates the external state layout for sync.owner \"{sync_owner}\"; apply only its reviewed plan hash.",
+        "4-preview-the-configuration-profile",
+        [python, cli, "setup", "--vault", str(vault), "--configure", "--sync-owner", sync_owner], env=env, manual=True)]
+    actions["state-layout-unexpected"] = [_action(
+        "review-sync-owner", "sync.owner is obsidian-git but this vault has an external state layout; set sync.owner to the owner its marker records.",
+        "selected-config-and-repair", manual=True, review=True)]
+    for code in STATE_LAYOUT_CODES[2:]:
+        actions[code] = [inspect_state]
     for code in OBSIDIAN_GIT_CODES:
         actions[code] = [_action("install-obsidian-git", "Install or enable Obsidian Git 2.39.0+ in Obsidian (Settings > Community plugins).",
                                  "3-install-and-enable-obsidian-git", manual=True)]
@@ -413,7 +508,8 @@ def _retrieval_code(retrieval: dict[str, Any], vault: Path) -> tuple[str, str | 
     if retrieval.get("ready"):
         return "ready", None
     reason = retrieval.get("reason") or ""
-    if _symlinked(vault / ".vault-meta", vault / ".vault-meta/retrieval", vault / DEFAULT_INDEX) or "symlink" in reason:
+    index, unsafe_state = state_location(vault, DEFAULT_INDEX, "retrieval")
+    if unsafe_state or index.is_symlink() or "symlink" in reason or reason.startswith("retrieval state unavailable"):
         return "unavailable", "index-unsafe"
     if not retrieval.get("indexExists"):
         return "unavailable", "index-missing"
@@ -438,7 +534,7 @@ def _capability(state: str, reason: str | None, detail: str | None, name: str, *
 
 
 def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, Any] | None,
-                  config_error: str | None, vault: Path | None) -> dict[str, Any]:
+                  config_error: str | None, vault: Path | None, online_only: dict[str, Any] | None = None) -> dict[str, Any]:
     deps = checks["dependencies"]
     markdown_it = importlib.util.find_spec("markdown_it") is not None
     config_exists = checks["config"]["exists"]
@@ -481,11 +577,30 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
         else:
             stages.append(_stage("scaffold", "ok"))
 
-    sync = {"syncOwner": "obsidian-git", "appState": "not-probed"}
-    obsidian_unsafe = vault is not None and ((vault / ".obsidian").is_symlink()
-                                             or ((vault / ".obsidian").exists() and not (vault / ".obsidian").is_dir()))
+    sync_owner = configured_sync_owner(config)
+    external_owner = sync_owner in EXTERNAL_SYNC_OWNERS
+    # "obsidian-git" keeps the stage exactly as it always was. An external or none vault is not synced by the
+    # Obsidian Git plugin and keeps its state outside the vault, so none of the plugin, Git or exclusion checks apply.
+    sync = ({"syncOwner": sync_owner, "appState": "not-applicable"} if external_owner
+            else {"syncOwner": "obsidian-git", "appState": "not-probed"})
+    obsidian_unsafe = (not external_owner and vault is not None
+                       and ((vault / ".obsidian").is_symlink() or ((vault / ".obsidian").exists() and not (vault / ".obsidian").is_dir())))
     if not vault_ok:
         stages.append(_stage("workflow", "skipped", "requires-vault", **sync))
+    elif external_owner:
+        status, reason, detail = "ok", None, ("configured; the vault is synced outside the package and its state lives outside the vault"
+                                              if sync_owner == "external" else "configured; the vault is local-only and its state lives outside the vault")
+        if config_error:
+            status, reason, detail = "blocked", "config-invalid", "the selected config is invalid"
+        elif configured is not None and configured != vault:
+            status, reason, detail = "blocked", "config-selects-other-vault", "the config selects a different vault"
+        elif not config_exists:
+            status, reason, detail = "blocked", "config-missing", "no integration config exists yet"
+        elif configured is None:
+            status, reason, detail = "blocked", "config-vault-null", "the config does not select a vault"
+        elif disagreement := state_agreement(config, vault):
+            status, reason, detail = "blocked", disagreement.partition(":")[0], disagreement.partition(":")[2].strip()
+        stages.append(_stage("workflow", status, reason, detail, **sync))
     else:
         obsidian = vault / ".obsidian"
         plugin = obsidian / "plugins/obsidian-git"
@@ -505,6 +620,9 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
             status, reason, detail = "blocked", "config-missing", "no integration config exists yet"
         elif configured is None:
             status, reason, detail = "blocked", "config-vault-null", "the config does not select a vault"
+        elif disagreement := state_agreement(config, vault):
+            # Only reachable with an external layout marker under sync.owner "obsidian-git": package writes are refused.
+            status, reason, detail = "blocked", disagreement.partition(":")[0], disagreement.partition(":")[2].strip()
         elif not deps["git"]:
             status, reason, detail = "blocked", "git-missing", "git is not installed"
         elif not exclusions.get("applicable"):
@@ -541,14 +659,14 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
     preview_blocker = ("config-path-unsafe" if symlinked_config_component(config_file) is not None else
                        "obsidian-settings-unsafe" if obsidian_unsafe else
                        "wiki-not-directory" if vault is not None and (vault / "wiki").exists() and not (vault / "wiki").is_dir() else
-                       "git-missing" if not deps["git"] else
+                       "git-missing" if not deps["git"] and not external_owner else
                        "config-invalid" if config_error else
                        "config-selects-other-vault" if configured is not None and configured != vault else None)
     actions: list[dict[str, Any]] = []
     for code in ([first["reason"]] if first else []) + package_problems:
-        suggested = _next_actions(code, vault, config_file)
+        suggested = _next_actions(code, vault, config_file, sync_owner)
         if preview_blocker and any(action["code"] in {"preview-scaffold", "preview-configure"} for action in suggested):
-            suggested = _next_actions(preview_blocker, vault, config_file)
+            suggested = _next_actions(preview_blocker, vault, config_file, sync_owner)
         for action in suggested:
             if all(action["code"] != existing["code"] for existing in actions):
                 actions.append(action)
@@ -580,13 +698,14 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
         lexical = _capability(retrieval_state, retrieval_reason,
                               None if retrieval_state == "ready" else "search falls back to generated wiki/index.md navigation when the index cannot answer",
                               "lexicalSearch")
+    cache_path, cache_unsafe = state_location(vault, SEMANTIC_CACHE, "retrieval") if vault is not None else (None, None)
     if base:
         semantic = _capability("unavailable", base, None, "semanticRerank")
     elif retrieval_state != "ready":
         semantic = _capability(retrieval_state, retrieval_reason, "hybrid search fuses with the BM25 index", "semanticRerank")
-    elif _symlinked(vault / ".vault-meta", vault / ".vault-meta/retrieval", vault / SEMANTIC_CACHE):
+    elif cache_unsafe or cache_path.is_symlink():
         semantic = _capability("unavailable", "semantic-cache-unsafe", None, "semanticRerank")
-    elif not (vault / SEMANTIC_CACHE).is_file():
+    elif not cache_path.is_file():
         semantic = _capability("unavailable", "semantic-cache-missing", "optional; BM25 search is unaffected", "semanticRerank")
     else:
         try:
@@ -631,12 +750,87 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
     checks["semantic"] = semantic_report(config if config_error is None else None, vault if vault_ok else None)
     checks["pi"] = pi_tool_settings(config if config_error is None else None)
     checks["connect"] = connect_state(config_file)
+    checks["sync"] = sync_report(config, config_error, vault if vault_ok else None, online_only)
     return checks
+
+
+def sync_report(config: dict[str, Any] | None, config_error: str | None, vault: Path | None,
+                online_only: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Doctor's additive `sync` section: the configured owner, the state layout the vault resolves to, and advisories.
+
+    Read-only: it lists and reads, and never repairs or deletes. The advisories are `orphaned-state` (state
+    directories whose recorded vault path was not found) and, for an external or none vault,
+    `legacy-vault-meta-present` (package-derived state still under `<vault>/.vault-meta`, unused by this mode),
+    and `state-root-unsafe` (an obsidian-git vault whose state root is symlinked, not a directory or unreadable; it
+    never depends on that root, so this is only advice). For `external` only, `conflict-copies` and (macOS)
+    `online-only-pages` come from `drive_hygiene` (stat only, no page is opened); `doctor` passes the online-only result
+    it collected before its deep freshness check, which does open pages.
+    """
+    settings = sync_settings(config)
+    owner = settings["owner"]
+    layout_kind = directory = marker = agreement = None
+    advisories: list[dict[str, Any]] = []
+    state_module = None
+    try:
+        state_module = load_state_layout()
+    except (OSError, ImportError, SyntaxError):
+        pass
+    if vault is not None and settings["valid"]:
+        agreement = state_agreement(config, vault)
+    if vault is not None and state_module is not None:
+        try:
+            layout = state_module.resolve(vault)
+            layout_kind, directory = layout.kind, str(layout.root)
+            marker = str(layout.marker) if layout.marker else None
+        except state_module.StateRootUnsafe as exc:
+            if owner in EXTERNAL_SYNC_OWNERS:
+                agreement = agreement or str(exc)
+            else:
+                advisories.append({"code": "state-root-unsafe", "detail": f"{exc}; sync.owner is \"{owner}\", which keeps state in the vault "
+                                   "and does not use the state root, so nothing is refused (it would be for external or none)"})
+        except state_module.StateLayoutError as exc:
+            agreement = agreement or str(exc)
+    if state_module is not None:
+        orphans = state_module.orphaned_state()
+        if orphans["orphaned"] or orphans["symlinked"]:
+            advisories.append({
+                "code": "orphaned-state", "directory": orphans["directory"], "entries": orphans["orphaned"],
+                "symlinked": orphans["symlinked"], "unreadable": orphans["unreadable"], "truncated": orphans["truncated"],
+                "detail": (f"{len(orphans['orphaned'])} external state director{'y' if len(orphans['orphaned']) == 1 else 'ies'} whose recorded vault path was not found "
+                           "(moved, renamed, or on an unmounted drive)"
+                           + (f"; {len(orphans['symlinked'])} symlinked entr{'y was' if len(orphans['symlinked']) == 1 else 'ies were'} not followed" if orphans["symlinked"] else "")
+                           + "; doctor never removes them, and the owner should delete one only after confirming its vault is gone")})
+        if owner in EXTERNAL_SYNC_OWNERS and vault is not None:
+            legacy = state_module.legacy_vault_meta(vault)
+            if legacy:
+                advisories.append({
+                    "code": "legacy-vault-meta-present", "directory": str(vault / ".vault-meta"), "entries": legacy,
+                    "detail": f"sync.owner is \"{owner}\", so package-derived state under .vault-meta ({', '.join(legacy)}) is unused by this mode "
+                              "and may be removed by the owner; doctor does not touch it (lint-allowlist.* is yours and is ignored)"})
+    if owner == "external" and vault is not None:
+        conflicts = drive_hygiene.conflict_copies(vault)
+        if conflicts["entries"]:
+            advisories.append({
+                "code": "conflict-copies", "entries": conflicts["entries"], "truncated": conflicts["truncated"],
+                "detail": f"{conflicts['count']} page(s) look like cloud-drive conflict copies (\"page (1).md\" beside an existing \"page.md\")"
+                          + (f"; first {len(conflicts['entries'])} shown" if conflicts["truncated"] else "")
+                          + "; the owner should reconcile each copy with its base page and delete the copy (doctor never does)"})
+        offline = online_only if online_only is not None else drive_hygiene.online_only_pages(vault)
+        if offline and offline["entries"]:
+            advisories.append({
+                "code": "online-only-pages", "count": offline["count"], "entries": offline["entries"], "truncated": offline["truncated"],
+                "detail": f"{offline['count']} page(s) are online-only placeholders that search and reads cannot use until downloaded"
+                          + (f"; first {len(offline['entries'])} shown" if offline["truncated"] else "")
+                          + "; mark the vault folder \"Available offline\" in Google Drive for desktop (doctor lists them from file metadata, but its "
+                            "freshness check reads page contents, so it can trigger the download of an online-only file)"})
+    return {"owner": owner, "valid": settings["valid"], "error": settings["error"],
+            "stateLayout": {"kind": layout_kind, "directory": directory, "marker": marker, "agreement": agreement},
+            "advisories": advisories}
 
 
 def connect_state(config_file: Path) -> dict[str, Any]:
     """Read-only `connect` wiring state (connected, stale, absent, manual-only, advisory newer-package-available); suggestions are never run."""
-    state = load_source("obsidian_cli_connect", str(Path(__file__).with_name("connect.py"))).status(config_file)
+    state = load_source("wiki_cli_connect", str(Path(__file__).with_name("connect.py"))).status(config_file)
     cli = str(PACKAGE_ROOT / "scripts/obsidian-second-brain.py")
     env = {"OBSIDIAN_AGENT_CONFIG": str(config_file)}
     broken = {"interpreter-missing", "interpreter-unsuitable"}
@@ -681,34 +875,37 @@ class SetupError(Exception):
         self.code = code
 
 
-def setup(vault_arg: str, configure: bool, apply: bool, confirm: str | None) -> dict[str, Any]:
+def setup(vault_arg: str, configure: bool, apply: bool, confirm: str | None, sync_owner: str | None = None) -> dict[str, Any]:
     """Preview or apply one reviewed bootstrap phase, then report doctor readiness.
 
     Plan generation, hashing and apply are bootstrap-vault.py's own functions, so
     plan hashes agree with a direct bootstrap invocation for the same inputs.
     Raises SetupError for refusals; never runs a suggested next action.
     """
-    bootstrap = load_source("obsidian_cli_bootstrap", str(Path(__file__).with_name("bootstrap-vault.py")))
+    bootstrap = load_source("wiki_cli_bootstrap", str(Path(__file__).with_name("bootstrap-vault.py")))
     config_file = bootstrap.config_path()
     vault = Path(vault_arg).expanduser().resolve()
     try:
-        plan = bootstrap.plan_for(vault, config_file, configure=configure)
+        bootstrap.require_sync_owner(config_file, configure, sync_owner, vault)
+        plan = bootstrap.plan_for(vault, config_file, configure=configure, sync_owner=sync_owner)
     except (OSError, ValueError) as exc:
-        raise SetupError("setup-refused", str(exc)) from exc
+        raise SetupError(getattr(exc, "code", "setup-refused"), str(exc)) from exc
     plan_hash = bootstrap.digest(plan)
+    applied_extra: dict[str, Any] = {}
     if apply:
         if confirm != plan_hash:
             raise SetupError("stale-plan", f"stale or unconfirmed plan; preview again (hash {plan_hash})")
         try:
-            bootstrap.apply_plan(plan)
+            applied_extra = bootstrap.apply_plan(plan)
         except (OSError, ValueError) as exc:
-            raise SetupError("setup-refused", str(exc)) from exc
+            raise SetupError(getattr(exc, "code", "setup-refused"), str(exc)) from exc
     config, error = load_config(config_file)
     readiness = dict(doctor(config_file, config, error, vault)["readiness"])
     next_actions = readiness.pop("nextActions")
     return {"operation": "setup", "phase": "configure" if configure else "scaffold",
             "mode": "apply" if apply else "preview", "planHash": plan_hash,
             "plan": bootstrap.public_preview(plan, config_file), "applied": apply,
+            **applied_extra, **({"requestedSyncOwner": sync_owner} if sync_owner else {}),
             "readiness": readiness, "nextActions": next_actions}
 
 
@@ -727,15 +924,29 @@ def print_setup(output: dict[str, Any]) -> None:
         print(f"Ignore rule: {rule}")
     for message in plan["ignoreDiagnostics"]:
         print(f"Note: {message}")
-    print("Obsidian Git: " + ("installed and enabled" if plan["pluginReady"] else "not ready (" + "; ".join(plan["pluginDiagnostics"]) + ")"))
+    owner = plan.get("syncOwner")
+    if owner:
+        print(f"Sync owner: {owner['owner']} (state outside the vault: {owner['stateDirectory']}; marker {owner['markerAction']})")
+        if plan.get("filesystemProbe"):
+            print(f"Filesystem probe: {plan['filesystemProbe']['directory']} ({plan['filesystemProbe']['note']})")
+        if plan.get("ownershipJournalCopy"):
+            copy = plan["ownershipJournalCopy"]
+            print(f"Copy ownership journal (original kept): {copy['source']} -> {copy['destination']} (sha256 {copy['sha256']})")
+        if output.get("filesystemProbe"):
+            print(f"Filesystem probe passed: {output['filesystemProbe']['allOk']}")
+        print("Obsidian Git: not used (sync.owner is " + owner["owner"] + "); nothing under .obsidian is read or written")
+    else:
+        print("Obsidian Git: " + ("installed and enabled" if plan["pluginReady"] else "not ready (" + "; ".join(plan["pluginDiagnostics"]) + ")"))
     if not plan["directories"] and not plan["writes"]:
         print("No changes planned.")
     if output["applied"]:
         print(f"Applied {output['phase']} plan {output['planHash']}")
-    elif output["phase"] == "configure" and not plan["pluginReady"]:
+    elif output["phase"] == "configure" and plan["pluginReady"] is False:
         print("Configuration apply requires Obsidian Git installed and enabled; install/enable it, then preview again.")
     elif plan["directories"] or plan["writes"]:
         argv = ["obsidian-second-brain", "setup", "--vault", plan["vault"]] + (["--configure"] if output["phase"] == "configure" else [])
+        if output.get("requestedSyncOwner"):
+            argv += ["--sync-owner", output["requestedSyncOwner"]]
         # The hash binds the selected config, so keep the same selection when applying.
         # Print it absolute (as bootstrap resolves it) so the hint works from any cwd.
         selected = os.environ.get("OBSIDIAN_AGENT_CONFIG")
@@ -849,15 +1060,15 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
     retry = LIFECYCLE_MODULE.retrieval_status(vault)
     response["retrievalPending"] = retry.get("pending")
     response["retrievalRetry"] = retry
-    index = vault / DEFAULT_INDEX
+    index, unsafe_state = state_location(vault, DEFAULT_INDEX, "retrieval")
     response["index"] = str(index)
     lifecycle_state = lifecycle_freshness(vault, retry) if fresh_only else None
     if lifecycle_state:
         response["freshness"] = lifecycle_state
         return response
     try:
-        if any((vault / part).is_symlink() for part in (".vault-meta", ".vault-meta/retrieval")) or index.is_symlink():
-            raise ValueError("retrieval cache path contains a symlink")
+        if unsafe_state or index.is_symlink():
+            raise ValueError(unsafe_state or "retrieval cache path contains a symlink")
         index_identity = _search_index_identity(index)
         date_match = INDEX_MODULE.projection.date_match(query)
         data = INDEX_MODULE.load_index(index, historical=True) if date_match else INDEX_MODULE.load_index(index)
@@ -1053,13 +1264,13 @@ def main() -> int:
     if sys.argv[1:2] == ["connect"]:
         # `connect` takes several agent names and its own options, so it parses its own arguments
         # and must be the first argument; the shared parser below does not accept them.
-        return load_source("obsidian_cli_connect", str(Path(__file__).with_name("connect.py"))).main(sys.argv[2:])
+        return load_source("wiki_cli_connect", str(Path(__file__).with_name("connect.py"))).main(sys.argv[2:])
     if sys.argv[1:2] == ["index-adopt"]:
-        module = load_source("obsidian_cli_index_adopt", str(Path(__file__).with_name("index_adopt.py")))
+        module = load_source("wiki_cli_index_adopt", str(Path(__file__).with_name("index_adopt.py")))
         return module.main(sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault)
     if sys.argv[1:2] == ["okf-upgrade"]:
         # `okf-upgrade` (CLI only: no MCP or Pi tool) has its own options and mutually exclusive modes.
-        return load_source("obsidian_cli_okf_upgrade", str(Path(__file__).with_name("okf_upgrade.py"))).main(
+        return load_source("wiki_cli_okf_upgrade", str(Path(__file__).with_name("okf_upgrade.py"))).main(
             sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault, load_config=load_config)
     parser = CliParser(description=__doc__, epilog="mcp: start the stdio MCP server (mcp --help for options)")
     parser.add_argument("command", choices=("connect", "index-adopt", "setup", "doctor", "search", "read", "outline", "build", "evidence-report", "batch-inspect", "batch-apply", "batch-recover", "batch-rollback", "capture-inspect", "capture-apply", "observe-inspect", "observe-apply", "baseline-inspect", "baseline-apply", "source-history", "source-check", "source-record"))
@@ -1086,6 +1297,7 @@ def main() -> int:
     parser.add_argument("--batch-size", type=int, help="build --semantic-chunks: maximum inputs per /api/embed request (default: features.semantic.batchSize, 16)")
     parser.add_argument("--batch-timeout", type=float, help="build --semantic-chunks: timeout in seconds for each embedding batch request (default: features.semantic.batchTimeout, 60)")
     parser.add_argument("--probe-semantic", action="store_true", help="doctor: opt in to one loopback embedding request that reports whether --ollama-model loads (uses --ollama-url and --timeout)")
+    parser.add_argument("--probe-filesystem", metavar="DIR", help="doctor: opt in to a filesystem capability probe (locks, hard links, dir_fd, replace) of DIR; writes only a temporary subdirectory of DIR and removes it")
     parser.add_argument("--as-of", help="fixed ISO date for repeatable evidence-report freshness evaluation")
     parser.add_argument("--bundle", help="versioned batch operation JSON file")
     parser.add_argument("--plan-hash", help="exact reviewed plan hash from batch-inspect")
@@ -1103,10 +1315,13 @@ def main() -> int:
     parser.add_argument("--configure", action="store_true", help="setup: review the integration config and Obsidian Git settings phase")
     parser.add_argument("--apply", action="store_true", help="setup: apply the plan confirmed by --confirm")
     parser.add_argument("--confirm", help="setup: exact plan hash shown by the reviewed preview")
+    parser.add_argument("--sync-owner", choices=SYNC_OWNERS, help="setup: who syncs the vault. external or none keep all package state outside the vault (apply probes its filesystem first); required when --configure creates a new config, otherwise an existing config keeps its value")
     parser.add_argument("--skip-okf-upgrade", action="store_true", help="doctor: skip the OKF 0.3 readiness scan (okfUpgrade.skipped is true)")
     args = parser.parse_args()
     if args.probe_semantic and args.command != "doctor":
         parser.error("--probe-semantic requires doctor")
+    if args.probe_filesystem is not None and args.command != "doctor":
+        parser.error("--probe-filesystem requires doctor")
     if (args.batch_size is not None or args.batch_timeout is not None) and not args.semantic_chunks:
         parser.error("--batch-size and --batch-timeout require build --semantic-chunks")
     if args.command == "connect":
@@ -1121,7 +1336,7 @@ def main() -> int:
             print(f"obsidian-second-brain: {message}", file=sys.stderr)
         return 1
 
-    setup_options = {"command", "vault", "configure", "apply", "confirm", "json"}
+    setup_options = {"command", "vault", "configure", "apply", "confirm", "json", "sync_owner"}
     if args.command == "setup":
         # Config selection mirrors bootstrap-vault.py exactly; no other selector applies.
         if args.config is not None:
@@ -1137,7 +1352,7 @@ def main() -> int:
         if args.confirm is not None and not args.apply:
             parser.error("--confirm requires --apply")
         try:
-            output = setup(args.vault, args.configure, args.apply, args.confirm)
+            output = setup(args.vault, args.configure, args.apply, args.confirm, args.sync_owner)
         except SetupError as exc:
             return fail(str(exc), exc.code)
         if args.json:
@@ -1145,8 +1360,8 @@ def main() -> int:
         else:
             print_setup(output)
         return 0
-    if args.configure or args.apply or args.confirm is not None:
-        parser.error("--configure, --apply, and --confirm require setup")
+    if args.configure or args.apply or args.confirm is not None or args.sync_owner is not None:
+        parser.error("--configure, --apply, --confirm, and --sync-owner require setup")
     if args.command in {"read", "outline"}:
         try:
             if args.config is not None:
@@ -1159,7 +1374,7 @@ def main() -> int:
                 raise ValueError(f"{args.command} does not accept query terms")
             if args.semantic_chunks or args.hybrid or args.source or args.bundle:
                 raise ValueError(f"unsupported option for {args.command}")
-            reads = load_source("obsidian_cli_retrieval_reads", str(Path(__file__).with_name("retrieval_reads.py")))
+            reads = load_source("wiki_cli_retrieval_reads", str(Path(__file__).with_name("retrieval_reads.py")))
             vault_root = Path(args.vault).expanduser()
             if args.command == "outline":
                 if any(value is not None for value in (args.section, args.start, args.end, args.cursor)):
@@ -1199,7 +1414,7 @@ def main() -> int:
                 raise ValueError("source-record requires --locator")
             if len(args.source) + (args.content_hash is not None) != 1:
                 raise ValueError("source-record requires exactly one of --source <file> or --content-hash sha256:<hex>")
-            ledger = load_source("obsidian_cli_evidence_ledger", str(Path(__file__).with_name("evidence_ledger.py")))
+            ledger = load_source("wiki_cli_evidence_ledger", str(Path(__file__).with_name("evidence_ledger.py")))
             content_hash = args.content_hash
             if content_hash is None:
                 descriptor = os.open(args.source[0], os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
@@ -1223,7 +1438,7 @@ def main() -> int:
             if error:
                 return fail("invalid selected integration config", "invalid-config")
             vault = resolve_vault(args.vault, config)
-            drift = load_source("obsidian_cli_source_drift", str(Path(__file__).with_name("source_drift.py")))
+            drift = load_source("wiki_cli_source_drift", str(Path(__file__).with_name("source_drift.py")))
             if args.query is not None:
                 raise drift.DriftInputError("source-check does not accept query terms")
             unsupported = (args.source or args.page or args.selection or args.observation_id or args.allow_move
@@ -1276,9 +1491,14 @@ def main() -> int:
     if args.command in write_commands and error:
         return fail(f"invalid selected integration config: {error}")
     vault = resolve_vault(args.vault, config)
+    if vault is not None and (args.command in write_commands or args.command == "build"):
+        # Every command that writes package state refuses before its first write when sync.owner and the vault's
+        # state layout disagree (a missing external layout would otherwise fall back to .vault-meta in the vault).
+        if disagreement := state_agreement(config, vault):
+            return fail(disagreement, disagreement.partition(":")[0])
     if args.command in {"observe-inspect", "observe-apply", "baseline-inspect", "baseline-apply", "source-history"}:
         try:
-            source_module = load_source("obsidian_cli_source_baselines", str(Path(__file__).with_name("source_baselines.py")))
+            source_module = load_source("wiki_cli_source_baselines", str(Path(__file__).with_name("source_baselines.py")))
             batch_module = load_source("source_baselines_batch", str(Path(__file__).with_name("wiki_batch.py")))
             if vault is None:
                 raise source_module.SourceBaselineError("no vault selected")
@@ -1344,7 +1564,7 @@ def main() -> int:
         try:
             if vault is None:
                 raise ValueError("no vault selected")
-            reports = load_source("obsidian_cli_evidence_reports", str(Path(__file__).with_name("evidence_reports.py")))
+            reports = load_source("wiki_cli_evidence_reports", str(Path(__file__).with_name("evidence_reports.py")))
             if args.query is not None:
                 parser.error("evidence-report does not accept query terms")
             result = reports.build_report(vault, args.as_of)
@@ -1363,7 +1583,7 @@ def main() -> int:
         parser.error("--as-of requires evidence-report")
     if args.command in {"capture-inspect", "capture-apply"}:
         try:
-            capture_module = load_source("obsidian_cli_capture", str(Path(__file__).with_name("local_capture.py")))
+            capture_module = load_source("wiki_cli_capture", str(Path(__file__).with_name("local_capture.py")))
             if not args.source:
                 parser.error(f"{args.command} requires at least one --source")
             if vault is None:
@@ -1380,7 +1600,7 @@ def main() -> int:
     batch_commands = {"batch-inspect", "batch-apply", "batch-recover", "batch-rollback"}
     if args.command in batch_commands:
         try:
-            batch_module = load_source("obsidian_cli_batch", str(Path(__file__).with_name("wiki_batch.py")))
+            batch_module = load_source("wiki_cli_batch", str(Path(__file__).with_name("wiki_batch.py")))
             if args.command in {"batch-inspect", "batch-apply"}:
                 if not args.bundle:
                     parser.error(f"{args.command} requires --bundle")
@@ -1419,6 +1639,8 @@ def main() -> int:
         output = doctor(config_file, config, error, vault, okf_upgrade=not args.skip_okf_upgrade)
         if args.probe_semantic:
             add_semantic_probe(output, semantic["url"], semantic["model"], semantic["timeout"])
+        if args.probe_filesystem is not None:
+            add_filesystem_probe(output, args.probe_filesystem)
         status = 0 if output["config"]["valid"] and output["dependencies"]["pythonSupported"] else 1
     elif args.command == "search":
         output = search(vault, args.query, args.limit, args.hybrid, args.ollama_url, args.ollama_model, args.timeout,
@@ -1442,7 +1664,7 @@ def main() -> int:
                 status = 0
                 if args.semantic_chunks:
                     try:
-                        chunk_module = load_source("obsidian_cli_semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
+                        chunk_module = load_source("wiki_cli_semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
                         built = chunk_module.build(vault, semantic["url"], semantic["model"], timeout=semantic["timeout"],
                                                    batch_size=semantic["batchSize"], batch_timeout=semantic["batchTimeout"], prompt=semantic["prompt"])
                         output["semantic"] = {key: built[key] for key in ("indexed", "reused", "deferred", "deferredReasons", "embeddedInputs", "embeddedChars", "reusedInputs", "embedRequests", "migration", "buildSeconds", "cacheBytes")}
@@ -1482,6 +1704,18 @@ def main() -> int:
             if pi["error"]:
                 print(pi["error"], file=sys.stderr)
             print(f"Cache exclusions: {output['readiness']['diagnostics']['cacheExclusions']['detail']}")
+            sync_state = output["sync"]
+            # Quiet for the default owner, like the other optional sections: shown for an external or none vault or a layout problem.
+            if sync_state["owner"] in EXTERNAL_SYNC_OWNERS or sync_state["stateLayout"]["agreement"]:
+                layout_state = sync_state["stateLayout"]
+                print(f"Sync owner: {sync_state['owner']}; state layout: {layout_state['kind'] or 'unavailable'}"
+                      + (f" ({layout_state['directory']})" if layout_state["directory"] else ""))
+                if layout_state["agreement"]:
+                    print(f"State layout problem: {layout_state['agreement']}")
+            for advisory in sync_state["advisories"]:
+                print(f"Advisory {advisory['code']}: {advisory['detail']}")
+                for entry in advisory["entries"]:
+                    print("  " + (f"{entry['id']}\t{entry['vault']}" if isinstance(entry, dict) else entry))
             readiness = output["readiness"]
             print(f"Stage: {readiness['stage']}" + (f" ({readiness['reason']})" if readiness["reason"] else ""))
             for name, capability in output["capabilities"].items():
@@ -1495,6 +1729,13 @@ def main() -> int:
                     probe = capability["probe"]
                     print(f"  Semantic probe: {probe['model']} " + (f"loads (dimension {probe['dimension']})" if probe["loads"] else
                           f"does not load ({probe['code']}" + (f": {probe['error']}" if probe["error"] else "") + ")"))
+            if "filesystemProbe" in output:
+                fs_report = output["filesystemProbe"]
+                if "error" in fs_report:
+                    print(f"Filesystem probe: {fs_report['error']}")
+                else:
+                    failed = [name for name, check in {**fs_report["checks"], "cleanup": fs_report["cleanup"]}.items() if check["ok"] is False]
+                    print(f"Filesystem probe: {fs_report['directory']}: " + ("all checks passed" if fs_report["allOk"] else "failed: " + ", ".join(failed)))
             print_next_actions(readiness["nextActions"])
             if line := okf_upgrade_line(output["okfUpgrade"]):
                 print(line)

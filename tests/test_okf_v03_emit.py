@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from module_loading import load_source  # noqa: E402
 
-HOOK = ROOT / "hooks/obsidian-session.sh"
+HOOK = ROOT / "hooks/wiki-session.sh"
 BOOTSTRAP = ROOT / "scripts/bootstrap-vault.py"
 MIDDLEWARE = ROOT / "skills/wiki/scripts/okf_mw"
 CLI = ROOT / "scripts/obsidian-second-brain.py"

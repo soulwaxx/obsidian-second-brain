@@ -10,8 +10,9 @@ shift || true
 # Prompt-time recall and the Bash pre-hook must never block: swallow every failure status.
 case "$cmd" in recall | bash-pre) trap 'exit 0' EXIT ;; esac
 
-# File name of a run's page-hash snapshot in .vault-meta/lifecycle/; scripts/wiki_lifecycle.py
-# (snapshot_name) and extensions/obsidian.ts use the same rule.
+# File name of a run's page-hash snapshot in the vault's lifecycle state directory (.vault-meta/lifecycle/,
+# or the external state directory's lifecycle/ when sync.owner is external or none: hook_json.py resolves it
+# through okf_mw/state_layout.py); scripts/wiki_lifecycle.py (snapshot_name) and extensions/wiki.ts use the same rule.
 snapshot_file() {
   local LC_ALL=C owner=$1
   printf 'oob-%s.json' "${owner//[^A-Za-z0-9._-]/_}"
@@ -35,15 +36,17 @@ read_hook_fields() {
 }
 
 # Opt-in fast path: parse config/input with the stdlib, without starting
-# retrieval or loading the full config contract unless opted in or cleaning up.
+# retrieval unless opted in or cleaning up (hook_json.py loads the stdlib-only
+# config contract for the state layout, but not the full recall pipeline).
 recall_discard_owner=
 if [ "$cmd" = recall ]; then
-  read_hook_fields 4 < <(hook_json recall "$properties" "$explicit_override" 2>/dev/null) || exit 0
+  read_hook_fields 5 < <(hook_json recall "$properties" "$explicit_override" 2>/dev/null) || exit 0
   recall_session=${fields[0]}
   recall_vault=${fields[1]}
   prompt=${fields[3]}
-  if [ -n "$recall_session" ] && [ -n "$recall_vault" ] \
-    && [ -e "$recall_vault/.vault-meta/lifecycle/$(snapshot_file "claude:$recall_session")" ]; then
+  recall_lifecycle=${fields[4]}
+  if [ -n "$recall_session" ] && [ -n "$recall_vault" ] && [ -n "$recall_lifecycle" ] \
+    && [ -e "$recall_lifecycle/$(snapshot_file "claude:$recall_session")" ]; then
     recall_discard_owner="claude:$recall_session"
   fi
   [ -n "$recall_discard_owner" ] || [ "${fields[2]}" = true ] || exit 0
@@ -55,15 +58,16 @@ want_warning=0
 want_snapshot=0
 bash_snapshot_owner=
 if [ "$cmd" = bash-pre ]; then
-  read_hook_fields 4 < <(hook_json bash-pre "$properties" "$explicit_override" 2>/dev/null) || exit 0
+  read_hook_fields 5 < <(hook_json bash-pre "$properties" "$explicit_override" 2>/dev/null) || exit 0
   bash_session=${fields[0]}
   guess=${fields[1]}
   bash_command=${fields[2]}
   bash_cwd=${fields[3]}
+  guess_lifecycle=${fields[4]}
   case $bash_command in *[Ww][Ii][Kk][Ii]*) want_warning=1 ;; esac
   if [ -n "$bash_session" ]; then
     bash_snapshot_owner="claude:$bash_session"
-    [ -z "$guess" ] || [ -e "$guess/.vault-meta/lifecycle/$(snapshot_file "$bash_snapshot_owner")" ] || want_snapshot=1
+    [ -z "$guess" ] || { [ -n "$guess_lifecycle" ] && [ -e "$guess_lifecycle/$(snapshot_file "$bash_snapshot_owner")" ]; } || want_snapshot=1
   fi
   [ "$want_warning" = 1 ] || [ "$want_snapshot" = 1 ] || exit 0
 fi
@@ -72,7 +76,7 @@ canonical_dir() {
   (cd -P -- "$1" 2>/dev/null && pwd -P)
 }
 
-read_hook_fields 9 < <(hook_json config "$properties") || exit 2
+read_hook_fields 12 < <(hook_json config "$properties") || exit 2
 properties=${fields[0]}
 OBSIDIAN_VAULT_PATH=${explicit_override:-${fields[1]}}
 config_error=${fields[2]}
@@ -82,7 +86,15 @@ recall_enabled=${fields[5]}
 recall_max_results=${fields[6]}
 recall_token_budget=${fields[7]}
 semantic_refresh=${fields[8]}
-[ -z "$config_error" ] || echo "obsidian lifecycle: $config_error; retaining explicit vault boundary" >&2
+# Where this vault's run snapshots live (.vault-meta/lifecycle, or the external state directory's lifecycle).
+# A sync.owner that disagrees with the vault's state layout arrives in config_error, so every write path below
+# that already refuses on an invalid config refuses on it too.
+lifecycle_dir=${fields[9]}
+# sync.owner for the session locator's tail (empty when the config is invalid or has no owner: the default).
+sync_owner=${fields[10]}
+# The --sync-owner of the reviewed setup that clears a state-layout-missing/-unexpected disagreement (else empty).
+state_fix_owner=${fields[11]}
+[ -z "$config_error" ] || echo "wiki lifecycle: $config_error; retaining explicit vault boundary" >&2
 
 feature_enabled() {
   [ -z "$config_error" ] || return 1
@@ -96,6 +108,25 @@ feature_enabled() {
 case ${OBSIDIAN_VAULT_PATH:-} in '~' | '~/'*) OBSIDIAN_VAULT_PATH=$HOME${OBSIDIAN_VAULT_PATH#'~'} ;; esac
 vault=$(canonical_dir "${OBSIDIAN_VAULT_PATH:-}") || exit 0
 invocation_cwd=$(pwd -P)
+
+# A sync.owner that disagrees with the vault's state layout (state-layout-*) is not repaired by editing the
+# integration config (deleting sync.owner would just switch the vault to the obsidian-git layout). The repair is the
+# reviewed setup that doctor names; the hint below is its text for the agent and the prewrite denial.
+state_layout_error=0
+state_repair_hint=
+case "$config_error" in
+state-layout-*)
+  state_layout_error=1
+  doctor_cmd=$(printf 'OBSIDIAN_AGENT_CONFIG=%q %q %q doctor --vault %q' "$properties" "$python" "$script_root/scripts/obsidian-second-brain.py" "$vault")
+  state_repair_hint="do not edit the integration config or remove sync.owner to clear it; run \`$doctor_cmd\` and follow its reviewed next action"
+  if [ -n "$state_fix_owner" ]; then
+    setup_cmd=$(printf 'OBSIDIAN_AGENT_CONFIG=%q %q %q setup --vault %q --configure --sync-owner %q' "$properties" "$python" "$script_root/scripts/obsidian-second-brain.py" "$vault" "$state_fix_owner")
+    state_repair_hint="$state_repair_hint (setup preview: \`$setup_cmd\`; apply only its reviewed plan hash)"
+  else
+    state_repair_hint="$state_repair_hint (inspect the state directory and marker the error names; nothing there is changed or deleted automatically)"
+  fi
+  ;;
+esac
 
 middleware_dir() {
   if [ -n "${WIKI_MIDDLEWARE_DIR:-}" ] && [ -d "$WIKI_MIDDLEWARE_DIR" ]; then
@@ -117,7 +148,7 @@ guard_path() {
   [[ "$target" = /* ]] || target="$invocation_cwd/$target"
   mw=$(middleware_dir)
   [ -n "$mw" ] && [ -f "$mw/guard.py" ] || {
-    echo "obsidian lifecycle: wiki write guard is unavailable" >&2
+    echo "wiki lifecycle: wiki write guard is unavailable" >&2
     return 1
   }
   "$python" "$mw/guard.py" --if-wiki "$vault" "$target"
@@ -146,7 +177,7 @@ secret_check() {
   [[ "$target" = /* ]] || target="$invocation_cwd/$target"
   mw=$(middleware_dir)
   [ -n "$mw" ] && [ -f "$mw/secret_scan.py" ] || {
-    echo "obsidian lifecycle: wiki secret check is unavailable" >&2
+    echo "wiki lifecycle: wiki secret check is unavailable" >&2
     return 1
   }
   "$python" "$mw/secret_scan.py" tool-input --vault "$vault" --path "$target"
@@ -177,7 +208,7 @@ stop_hook_response() {
 heal_retrieval() {
   [ -z "$config_error" ] || return 0
   feature_enabled retrievalRefresh || return 0
-  "$python" "$script_root/scripts/wiki_lifecycle.py" heal --vault "$vault" \
+  "$python" "$script_root/scripts/wiki_lifecycle.py" heal --vault "$vault" --config "$properties" \
     --retrieval-script "$script_root/scripts/bm25-index.py" --timeout 4 >/dev/null 2>&1 || true
 }
 
@@ -204,8 +235,11 @@ recall_not_ready_notice() {
 # Drop the snapshot of a run that never ended (a crash or user interrupt before Stop/agent_end), so a
 # session that starts again, or its next prompt, cannot report that run's changes. Only a file test unless one exists.
 discard_stale_snapshot() {
-  [ -e "$vault/.vault-meta/lifecycle/$(snapshot_file "$1")" ] || return 0
-  "$python" "$script_root/scripts/wiki_lifecycle.py" snapshot-discard --vault "$vault" --owner "$1" >/dev/null 2>&1 || true
+  [ -n "$lifecycle_dir" ] && [ -e "$lifecycle_dir/$(snapshot_file "$1")" ] || return 0
+  # An invalid config does not keep a left snapshot alive (the discard only deletes); a valid one is checked first.
+  local config_args=(--config "$properties")
+  [ -z "$config_error" ] || config_args=()
+  "$python" "$script_root/scripts/wiki_lifecycle.py" snapshot-discard --vault "$vault" --owner "$1" ${config_args[@]+"${config_args[@]}"} >/dev/null 2>&1 || true
 }
 
 retrieval_pending_notice='Wiki content/navigation/log were published, but BM25 refresh is pending. A durable retrieval-only retry is retained; do not claim search freshness.'
@@ -232,7 +266,7 @@ prewrite)
   tool_id=${fields[3]}
   tool_input=${fields[4]}
   if [ -n "$config_error" ]; then
-    if hook_json repair "$properties" "$raw" "$invocation_cwd"; then exit 0; fi
+    if [ "$state_layout_error" = 0 ] && hook_json repair "$properties" "$raw" "$invocation_cwd"; then exit 0; fi
     target=$raw
     [[ "$target" = /* ]] || target="$invocation_cwd/$target"
     if "$python" - "$vault" "$target" <<'PY'
@@ -241,7 +275,11 @@ root, target = map(os.path.realpath, sys.argv[1:])
 raise SystemExit(0 if os.path.commonpath([root + "/wiki", target]) == root + "/wiki" else 1)
 PY
     then
-      deny_prewrite "Obsidian configuration is invalid; only the selected config file may be repaired before wiki writes"
+      if [ "$state_layout_error" = 1 ]; then
+        deny_prewrite "Obsidian state layout disagrees with sync.owner ($config_error); wiki writes are refused: $state_repair_hint"
+      else
+        deny_prewrite "Obsidian configuration is invalid ($config_error); only the selected config file may be repaired before wiki writes"
+      fi
       exit 0
     fi
   fi
@@ -256,7 +294,7 @@ PY
       fi
       exit 0
     fi
-    if ! capture_error=$("$python" "$script_root/scripts/wiki_lifecycle.py" capture --vault "$vault" --cwd "$invocation_cwd" --path "$raw" --owner "$owner" --tool "$tool_id" 2>&1); then
+    if ! capture_error=$("$python" "$script_root/scripts/wiki_lifecycle.py" capture --vault "$vault" --config "$properties" --cwd "$invocation_cwd" --path "$raw" --owner "$owner" --tool "$tool_id" 2>&1); then
       if is_selected_wiki_target "$raw"; then
         deny_prewrite "Wiki prewrite state could not be captured; refusing this wiki write: $capture_error"
       fi
@@ -277,9 +315,18 @@ start)
   fi
   if [ -n "$config_error" ]; then
     printf 'Obsidian integration configuration needs repair: %s\n' "$config_error"
-    printf 'Stop wiki writes. Propose the exact minimal change to the selected integration config, preserve unrelated fields, and obtain explicit approval for those changes. Edit only that config; revalidate it in this session before resuming. Do not reset settings.\n'
+    if [ "$state_layout_error" = 1 ]; then
+      printf 'Stop wiki writes. The vault state layout and sync.owner disagree: %s.\n' "$state_repair_hint"
+    else
+      printf 'Stop wiki writes. Propose the exact minimal change to the selected integration config, preserve unrelated fields, and obtain explicit approval for those changes. Edit only that config; revalidate it in this session before resuming. Do not reset settings.\n'
+    fi
   fi
-  printf 'Configured Obsidian wiki: %s/wiki (OKF v0.3; writes are guarded and validated; sync is Obsidian Git-owned).\n' "$vault"
+  case "$sync_owner" in
+  external) sync_tail='externally owned' ;;
+  none) sync_tail='local-only' ;;
+  *) sync_tail='Obsidian Git-owned' ;;
+  esac
+  printf 'Configured Obsidian wiki: %s/wiki (OKF v0.3; writes are guarded and validated; sync is %s).\n' "$vault" "$sync_tail"
   printf 'Selected Obsidian integration config: %s (OBSIDIAN_AGENT_CONFIG selects this file; OBSIDIAN_VAULT_PATH overrides vaultPath).\n' "$properties"
   "$python" "$script_root/scripts/wiki_lifecycle.py" diagnose --vault "$vault"
   heal_retrieval
@@ -294,7 +341,7 @@ recall-notice)
 
 bash-pre)
   if [ "$want_snapshot" = 1 ] && [ -z "$config_error" ]; then
-    "$python" "$script_root/scripts/wiki_lifecycle.py" snapshot --vault "$vault" --owner "$bash_snapshot_owner" >/dev/null 2>&1 || true
+    "$python" "$script_root/scripts/wiki_lifecycle.py" snapshot --vault "$vault" --config "$properties" --owner "$bash_snapshot_owner" >/dev/null 2>&1 || true
   fi
   [ "$want_warning" = 1 ] || exit 0
   cwd=${bash_cwd:-$invocation_cwd}
@@ -309,14 +356,14 @@ snapshot | snapshot-discard | detect)
   # start, detect at agent_end. The owner is the Pi session identity.
   owner=
   [ "${1:-}" != --owner ] || owner=${2:-}
-  [ -n "$owner" ] || { echo "usage: obsidian-session.sh $cmd --owner OWNER" >&2; exit 2; }
+  [ -n "$owner" ] || { echo "usage: wiki-session.sh $cmd --owner OWNER" >&2; exit 2; }
   [ -z "$config_error" ] || exit 0
   case "$cmd" in
-  snapshot) "$python" "$script_root/scripts/wiki_lifecycle.py" snapshot --vault "$vault" --owner "$owner" ;;
+  snapshot) "$python" "$script_root/scripts/wiki_lifecycle.py" snapshot --vault "$vault" --config "$properties" --owner "$owner" ;;
   snapshot-discard) discard_stale_snapshot "$owner" ;;
   detect)
     mw=$(middleware_dir)
-    detect_args=(detect --vault "$vault" --middleware "$mw" --owner "$owner")
+    detect_args=(detect --vault "$vault" --config "$properties" --middleware "$mw" --owner "$owner")
     feature_enabled retrievalRefresh && detect_args+=(--retrieval-script "$script_root/scripts/bm25-index.py")
     "$python" "$script_root/scripts/wiki_lifecycle.py" "${detect_args[@]}"
     ;;
@@ -345,7 +392,7 @@ prewrite-capture)
   shift
   if [ -n "$config_error" ]; then exit 0; fi
   if ! guard_path "$raw" >/dev/null; then exit 0; fi
-  "$python" "$script_root/scripts/wiki_lifecycle.py" capture --vault "$vault" --cwd "$invocation_cwd" --path "$raw" "$@"
+  "$python" "$script_root/scripts/wiki_lifecycle.py" capture --vault "$vault" --config "$properties" --cwd "$invocation_cwd" --path "$raw" "$@"
   ;;
 
 postwrite)
@@ -355,7 +402,7 @@ postwrite)
       postwrite_hook_failure "$config_error"
       exit 0
     fi
-    echo "obsidian lifecycle: $config_error; refusing wiki synchronization until config repair and revalidation" >&2
+    echo "wiki lifecycle: $config_error; refusing wiki synchronization until config repair and revalidation" >&2
     exit 1
   fi
   requested=()
@@ -397,7 +444,7 @@ postwrite)
   mw=$(middleware_dir)
   for raw in "${requested[@]}"; do
     if ! guard_error=$(guard_path "$raw" 2>&1); then hook_failure "$guard_error"; fi
-    record_args=(--vault "$vault" --cwd "$invocation_cwd" --path "$raw" --validator "$mw/validate.py")
+    record_args=(--vault "$vault" --config "$properties" --cwd "$invocation_cwd" --path "$raw" --validator "$mw/validate.py")
     if [ -n "$owner" ] && [ -n "$tool_id" ]; then record_args+=(--owner "$owner" --tool "$tool_id"); fi
     if ! record_error=$("$python" "$script_root/scripts/wiki_lifecycle.py" record "${record_args[@]}" 2>&1); then hook_failure "$record_error"; fi
   done
@@ -452,7 +499,7 @@ PY
       case "$1" in
         --owner) owner=${2:-}; shift 2 ;;
         --recover-owner) recover_owner=${2:-}; shift 2 ;;
-        *) echo "obsidian lifecycle: unknown finalize argument: $1" >&2; exit 2 ;;
+        *) echo "wiki lifecycle: unknown finalize argument: $1" >&2; exit 2 ;;
       esac
     done
   fi
@@ -461,14 +508,14 @@ PY
       deny_prewrite "Obsidian config is invalid; navigation freshness cannot be verified"
       exit 0
     fi
-    echo "obsidian lifecycle: $config_error; pending wiki work is retained until config repair" >&2
+    echo "wiki lifecycle: $config_error; pending wiki work is retained until config repair" >&2
     exit 1
   fi
 
   mw=$(middleware_dir)
   retrieval=
   feature_enabled retrievalRefresh && retrieval="$script_root/scripts/bm25-index.py"
-  finalize_args=(--vault "$vault" --middleware "$mw")
+  finalize_args=(--vault "$vault" --config "$properties" --middleware "$mw")
   [ -n "$retrieval" ] && finalize_args+=(--retrieval-script "$retrieval")
   [ -n "$owner" ] && finalize_args+=(--owner "$owner")
   [ -n "$recover_owner" ] && finalize_args+=(--recover-owner "$recover_owner")
@@ -508,7 +555,7 @@ stop)
       stop_hook_response "$config_error"
       exit 0
     fi
-    echo "obsidian lifecycle: $config_error; pending wiki work retained until config repair" >&2
+    echo "wiki lifecycle: $config_error; pending wiki work retained until config repair" >&2
     exit 1
   fi
   owner=
@@ -516,7 +563,7 @@ stop)
   while [ $# -gt 0 ]; do
     case "$1" in
       --owner|--recover-owner) owner=${2:-}; shift 2 ;;
-      *) echo "obsidian lifecycle: unknown stop argument: $1" >&2; exit 2 ;;
+      *) echo "wiki lifecycle: unknown stop argument: $1" >&2; exit 2 ;;
     esac
   done
   if [ -z "$owner" ]; then
@@ -529,7 +576,7 @@ stop)
         reason=$pending_status
       fi
       if [ "$hook_invocation" = 1 ]; then stop_hook_response "$reason"; exit 0; fi
-      echo "obsidian lifecycle: $reason" >&2
+      echo "wiki lifecycle: $reason" >&2
       exit 1
     fi
     owner=$input_owner
@@ -540,7 +587,7 @@ stop)
   mw=$(middleware_dir)
   retrieval=
   feature_enabled retrievalRefresh && retrieval="$script_root/scripts/bm25-index.py"
-  finalize_args=(--vault "$vault" --middleware "$mw")
+  finalize_args=(--vault "$vault" --config "$properties" --middleware "$mw")
   [ -n "$retrieval" ] && finalize_args+=(--retrieval-script "$retrieval")
   if [ -n "$owner" ]; then
     finalize_args+=(--recover-owner "$owner")
@@ -551,11 +598,11 @@ stop)
   detect_run=0
   if [ "$hook_invocation" = 1 ] && [ "$recover_children" = 1 ] && [ -n "$owner" ] \
     && [ "$stop_event" != SubagentStop ] \
-    && [ -e "$vault/.vault-meta/lifecycle/$(snapshot_file "$owner")" ]; then
+    && [ -n "$lifecycle_dir" ] && [ -e "$lifecycle_dir/$(snapshot_file "$owner")" ]; then
     detect_run=1
   fi
   if [ "$detect_run" = 1 ]; then
-    detect_args=(--vault "$vault" --middleware "$mw" --owner "$owner" --recover-children)
+    detect_args=(--vault "$vault" --config "$properties" --middleware "$mw" --owner "$owner" --recover-children)
     [ -n "$retrieval" ] && detect_args+=(--retrieval-script "$retrieval")
     hook_output=$("$python" "$script_root/scripts/wiki_lifecycle.py" detect "${detect_args[@]}" 2>&1)
     hook_status=$?
@@ -601,7 +648,7 @@ stop)
   ;;
 
 *)
-  echo "usage: obsidian-session.sh {start|recall|recall-notice|snapshot|snapshot-discard|detect|bash-pre|postwrite|finalize|stop} [touched-page ...]" >&2
+  echo "usage: wiki-session.sh {start|recall|recall-notice|snapshot|snapshot-discard|detect|bash-pre|postwrite|finalize|stop} [touched-page ...]" >&2
   exit 2
   ;;
 esac

@@ -9,7 +9,7 @@ import { installedPackage } from "./pi-runtime-paths.mjs";
 const [source, hook, middleware] = process.argv.slice(2);
 if (!source || !hook || !middleware) throw new Error("extension, hook, and middleware paths required");
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "obsidian-extension-"));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wiki-extension-"));
 try {
   const vault = path.join(tmp, "vault");
   fs.mkdirSync(path.join(vault, "wiki", "topic"), { recursive: true });
@@ -17,8 +17,8 @@ try {
   fs.mkdirSync(path.join(tmp, "extensions"), { recursive: true });
   fs.mkdirSync(path.join(tmp, "hooks"), { recursive: true });
   fs.mkdirSync(path.join(tmp, "scripts"), { recursive: true });
-  fs.copyFileSync(hook, path.join(tmp, "hooks", "obsidian-session.sh"));
-  for (const script of ["config_contract.py", "hook_json.py", "module_loading.py", "retrieval_projection.py", "retrieval_tokenizer.py", "semantic_profiles.py", "loopback_url.py", "wiki_lifecycle.py", "bm25-index.py", "bm25_history.py", "bm25_postings.py", "bm25_sources.py", "auto_recall.py", "obsidian-second-brain.py", "retrieval.py", "retrieval_reads.py", "bash_wiki_warning.py", "connect.py"]) {
+  fs.copyFileSync(hook, path.join(tmp, "hooks", "wiki-session.sh"));
+  for (const script of ["config_contract.py", "hook_json.py", "module_loading.py", "retrieval_projection.py", "retrieval_tokenizer.py", "semantic_profiles.py", "loopback_url.py", "wiki_lifecycle.py", "bm25-index.py", "bm25_history.py", "bm25_postings.py", "bm25_sources.py", "drive_hygiene.py", "auto_recall.py", "obsidian-second-brain.py", "retrieval.py", "retrieval_reads.py", "bash_wiki_warning.py", "connect.py"]) {
     fs.copyFileSync(path.resolve(path.dirname(source), `../scripts/${script}`), path.join(tmp, "scripts", script));
   }
   // doctor (the not-ready recall notice) loads the connect adapters.
@@ -34,11 +34,11 @@ try {
   assert.ok(text.includes(typeImport));
   const fixtureSource = text.replace(importLine, 'type ExtensionAPI = unknown;').replace(typeImport, typeStub) + "\nexport { HOOK_TIMEOUTS };\n";
   const register = (handlers, tools = []) => ({ on: (event, handler) => handlers.set(event, handler), registerTool: (tool) => tools.push(tool) });
-  fs.writeFileSync(path.join(tmp, "extensions", "obsidian.ts"), fixtureSource);
+  fs.writeFileSync(path.join(tmp, "extensions", "wiki.ts"), fixtureSource);
   process.env.WIKI_MIDDLEWARE_DIR = path.resolve(middleware);
   const handlers = new Map();
   const registeredTools = [];
-  const { default: extension, HOOK_TIMEOUTS } = await import(pathToFileURL(path.join(tmp, "extensions", "obsidian.ts")));
+  const { default: extension, HOOK_TIMEOUTS } = await import(pathToFileURL(path.join(tmp, "extensions", "wiki.ts")));
   const claudeHooks = JSON.parse(fs.readFileSync(path.join(path.dirname(hook), "hooks.json"), "utf8")).hooks;
   for (const [event, index, sub] of [["SessionStart", 0, "start"], ["UserPromptSubmit", 0, "recall"], ["PreToolUse", 0, "guard"], ["PreToolUse", 0, "prewrite-capture"], ["PreToolUse", 1, "finalize"], ["PreToolUse", 2, "bash-pre"], ["PostToolUse", 0, "postwrite"], ["Stop", 0, "stop"], ["Stop", 0, "detect"]]) {
     assert.equal(HOOK_TIMEOUTS[sub], claudeHooks[event][index].hooks[0].timeout * 1000, `${sub} uses Claude's timeout`);
@@ -1278,8 +1278,8 @@ ${line}`, `${label}: only the hint line is added, after the unchanged toc`);
   fs.mkdirSync(path.join(spyRoot, "hooks"), { recursive: true });
   fs.mkdirSync(path.join(spyRoot, "scripts"), { recursive: true });
   for (const script of ["config_contract.py", "hook_json.py", "semantic_profiles.py", "loopback_url.py"]) fs.copyFileSync(path.resolve(path.dirname(source), `../scripts/${script}`), path.join(spyRoot, "scripts", script));
-  fs.writeFileSync(path.join(spyRoot, "hooks/obsidian-session.sh"), `#!/usr/bin/env bash\nprintf '%s %s\\n' "$1" "$2" >> ${JSON.stringify(spyLog)}\n`);
-  fs.writeFileSync(path.join(spyRoot, "extensions/obsidian.ts"), fixtureSource);
+  fs.writeFileSync(path.join(spyRoot, "hooks/wiki-session.sh"), `#!/usr/bin/env bash\nprintf '%s %s\\n' "$1" "$2" >> ${JSON.stringify(spyLog)}\n`);
+  fs.writeFileSync(path.join(spyRoot, "extensions/wiki.ts"), fixtureSource);
   const spyName = "Caf\u00e9";
   const spyVault = path.join(spyRoot, spyName);
   fs.mkdirSync(path.join(spyVault, "wiki/topic"), { recursive: true });
@@ -1298,14 +1298,14 @@ ${line}`, `${label}: only the hint line is added, after the unchanged toc`);
   fs.writeFileSync(pythonWrapper, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(pythonLog)}\nexec ${JSON.stringify(realPython)} "$@"\n`, { mode: 0o700 });
   process.env.PYTHON = pythonWrapper;
   const spyHandlers = new Map();
-  const { default: spyExtension } = await import(pathToFileURL(path.join(spyRoot, "extensions/obsidian.ts")));
+  const { default: spyExtension } = await import(pathToFileURL(path.join(spyRoot, "extensions/wiki.ts")));
   await spyExtension(register(spyHandlers));
   const spyCtx = { ...ctx, cwd: path.join(spyVault, "wiki/topic") };
   const beforeUnrelated = fs.readFileSync(pythonLog, "utf8");
   await spyHandlers.get("tool_call")({ toolCallId: "unrelated", toolName: "other", input: {} }, spyCtx);
   assert.equal(fs.readFileSync(pythonLog, "utf8"), beforeUnrelated, "unrelated calls do not refresh config");
   // The real hook sees the absolute resolved config despite a different event cwd.
-  fs.copyFileSync(hook, path.join(spyRoot, "hooks/obsidian-session.sh"));
+  fs.copyFileSync(hook, path.join(spyRoot, "hooks/wiki-session.sh"));
   fs.writeFileSync(spyConfig, JSON.stringify({ vaultPath: spyVault }));
   const guard = await spyHandlers.get("tool_call")({ toolCallId: "resolved-config", toolName: "write", input: { path: path.join(spyVault, "wiki/index.md") } }, spyCtx);
   assert.equal(guard.block, true, "resolved config and interpreter reach the real hook");
@@ -1313,7 +1313,7 @@ ${line}`, `${label}: only the hint line is added, after the unchanged toc`);
   assert.match(hookPythonCalls, /guard\.py/, "hook invokes PYTHON");
   assert.ok(hookPythonCalls.split("\n").some((line) => line.includes("/hook_json.py config ") && line.endsWith(spyConfig)), "hook receives the trimmed absolute selected config");
   fs.writeFileSync(spyConfig, JSON.stringify({ vaultPath: spyVault, features: { guard: false } }));
-  fs.writeFileSync(path.join(spyRoot, "hooks/obsidian-session.sh"), `#!/usr/bin/env bash\nprintf '%s %s\\n' "$1" "$2" >> ${JSON.stringify(spyLog)}\n`);
+  fs.writeFileSync(path.join(spyRoot, "hooks/wiki-session.sh"), `#!/usr/bin/env bash\nprintf '%s %s\\n' "$1" "$2" >> ${JSON.stringify(spyLog)}\n`);
   const spied = async (target, id) => {
     fs.rmSync(spyLog, { force: true });
     const result = await spyHandlers.get("tool_call")({ toolCallId: id, toolName: "write", input: { path: target, content: "x" } }, spyCtx);
@@ -1333,7 +1333,7 @@ ${line}`, `${label}: only the hint line is added, after the unchanged toc`);
     assert.equal(await spied(path.join(nfdVault, "wiki/topic/nfd.md"), "spy-nfd"), true, "NFD alias of the wiki path must reach the hook");
     assert.equal(await spied(path.join(nfdVault, "notes/nfd.txt"), "spy-nfd-non"), false, "NFD alias of a non-wiki path is skipped");
   }
-  fs.writeFileSync(path.join(spyRoot, "hooks/obsidian-session.sh"), `#!/usr/bin/env bash\nif [ "$1" = finalize ]; then printf 'clean\\n'; fi\n`);
+  fs.writeFileSync(path.join(spyRoot, "hooks/wiki-session.sh"), `#!/usr/bin/env bash\nif [ "$1" = finalize ]; then printf 'clean\\n'; fi\n`);
   const isolatedSpy = new Map();
   await spyExtension(register(isolatedSpy));
   const invalidPath = await isolatedSpy.get("tool_call")({ toolCallId: "invalid-spawn-arg", toolName: "write", input: { path: "bad\u0000.md" } }, spyCtx);
@@ -1341,18 +1341,18 @@ ${line}`, `${label}: only the hint line is added, after the unchanged toc`);
   const afterInvalidPath = await isolatedSpy.get("tool_call")({ toolCallId: "after-invalid-spawn-arg", toolName: "read", input: { path: path.join(spyVault, "wiki/index.md") } }, spyCtx);
   assert.equal(afterInvalidPath, undefined, "a synchronous hook-start failure leaves no in-flight capture");
   fs.writeFileSync(spyConfig, JSON.stringify({ vaultPath: spyVault, features: { autoRecall: { enabled: true } } }));
-  fs.writeFileSync(path.join(spyRoot, "hooks/obsidian-session.sh"), `#!/usr/bin/env bash\nif [ "$1" = recall ]; then\n  "$PYTHON" -c 'import json; print(json.dumps({"hookSpecificOutput":{"additionalContext":"x" * (64 * 1024)}}))'\nfi\n`);
+  fs.writeFileSync(path.join(spyRoot, "hooks/wiki-session.sh"), `#!/usr/bin/env bash\nif [ "$1" = recall ]; then\n  "$PYTHON" -c 'import json; print(json.dumps({"hookSpecificOutput":{"additionalContext":"x" * (64 * 1024)}}))'\nfi\n`);
   const beforePrompt = (prompt) => spyHandlers.get("before_agent_start")({ prompt }, spyCtx);
   assert.equal(await beforePrompt("oversized recall"), undefined, "recall retains its 64 KiB transport cap");
   // A timed-out hook must terminate an ignoring child as well as the shell, then reap the shell.
   if (process.platform !== "win32") {
-    fs.writeFileSync(path.join(spyRoot, "hooks/obsidian-session.sh"), `#!/usr/bin/env bash\nif [ "$1" = recall ]; then\n  "$PYTHON" -c 'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(20)' &\n  wait\nfi\n`);
+    fs.writeFileSync(path.join(spyRoot, "hooks/wiki-session.sh"), `#!/usr/bin/env bash\nif [ "$1" = recall ]; then\n  "$PYTHON" -c 'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(20)' &\n  wait\nfi\n`);
     const recallStarted = performance.now();
     assert.equal(await beforePrompt("timed recall"), undefined);
     assert.ok(performance.now() - recallStarted < 6200, "recall does not await hook cleanup past the five-second prompt deadline");
     const childPid = path.join(spyRoot, "child.pid");
     const marker = path.join(spyRoot, "child-survived");
-    fs.writeFileSync(path.join(spyRoot, "hooks/obsidian-session.sh"), `#!/usr/bin/env bash\n"$PYTHON" -c 'import os,signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); open(${JSON.stringify(childPid)}, "w").write(str(os.getpid())); time.sleep(15); open(${JSON.stringify(marker)}, "w").write("alive")' &\nwait\n`);
+    fs.writeFileSync(path.join(spyRoot, "hooks/wiki-session.sh"), `#!/usr/bin/env bash\n"$PYTHON" -c 'import os,signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); open(${JSON.stringify(childPid)}, "w").write(str(os.getpid())); time.sleep(15); open(${JSON.stringify(marker)}, "w").write("alive")' &\nwait\n`);
     const started = Date.now();
     const timed = await spyHandlers.get("tool_call")({ toolCallId: "timeout", toolName: "write", input: { path: path.join(spyVault, "wiki/index.md") } }, spyCtx);
     assert.equal(timed.block, true);
@@ -1363,7 +1363,7 @@ ${line}`, `${label}: only the hint line is added, after the unchanged toc`);
     assert.equal(fs.existsSync(marker), false, "SIGKILL reached the child process group");
   }
   if (previousPython === undefined) delete process.env.PYTHON; else process.env.PYTHON = previousPython;
-  console.log("pi Obsidian lifecycle checks PASS");
+  console.log("pi wiki lifecycle checks PASS");
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

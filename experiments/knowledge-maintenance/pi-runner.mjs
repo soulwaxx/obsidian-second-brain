@@ -307,7 +307,7 @@ export async function createPiRunner(options) {
       const settingsManager = SettingsManager.inMemory({ retry: { enabled: false, maxRetries: 0, provider: { maxRetries: 0 } }, compaction: { enabled: false }, cacheWarming: "off", defaultTools: [] });
       const eventBus = createEventBus();
       const extensionRuntime = createExtensionRuntime();
-      const loadedExtensions = await loadExtensions([path.join(ROOT, "extensions/obsidian.ts")], sessionCwd, eventBus, extensionRuntime);
+      const loadedExtensions = await loadExtensions([path.join(ROOT, "extensions/wiki.ts")], sessionCwd, eventBus, extensionRuntime);
       const scopedExtension = await loadExtensionFromFactory(scoped, sessionCwd, eventBus, extensionRuntime, "<knowledge-maintenance-scope>");
       const loadedSkills = loadSkills({ cwd: sessionCwd, agentDir, skillPaths: [...new Set([...skills].map((file) => file.endsWith("SKILL.md") ? path.dirname(file) : path.dirname(path.dirname(file))))], includeDefaults: false });
       loader = {

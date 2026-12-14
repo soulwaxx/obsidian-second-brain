@@ -115,7 +115,7 @@ Publication is ordered and recoverable, not simultaneous filesystem-wide
 atomic visibility. Keep concurrent Obsidian edits; recovery refuses drift
 instead of overwriting it. Invoke the CLI through the active package launcher
 linked above. Do not stage or commit vault data;
-Obsidian Git owns sync.
+the vault's sync owner (Obsidian Git by default) owns sync.
 
 An explicitly selected local source can also be preserved separately as an
 immutable text capture (not available to MCP-only agents; run from Claude, Pi or

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -30,8 +31,38 @@ def hook_output(event, **details):
     output({"hookSpecificOutput": {"hookEventName": event, **details}})
 
 
+def lifecycle_dir(vault):
+    """Where run snapshots live for ``vault`` (``.vault-meta/lifecycle``, or the external state dir's ``lifecycle``).
+
+    The resolver is config_contract.load_state_layout (one implementation of the search order); without the
+    module (a broken install) the default layout is assumed. An unsafe state root reads as no marker.
+    """
+    if not vault:
+        return ""
+    from config_contract import load_state_layout
+
+    module = load_state_layout()
+    try:
+        return str(module.resolve(vault, tolerate_unsafe_root=True).lifecycle) if module is not None else os.path.join(vault, ".vault-meta", "lifecycle")
+    except OSError:
+        return ""
+
+
+def state_fix_owner(state, configured_owner):
+    """The ``--sync-owner`` value of the reviewed setup that clears a missing/unexpected state layout, else "".
+
+    ``state-layout-missing``: the configured owner needs its marker. ``state-layout-unexpected``: the marker's owner
+    is the one to adopt. The other state-layout codes have no setup fix (doctor names an inspection instead).
+    """
+    agreement = string(state.get("agreement"))
+    if agreement.startswith("state-layout-unexpected"):
+        return string(state.get("markerOwner"))
+    return string(configured_owner) if agreement.startswith("state-layout-missing") else ""
+
+
 def config(path):
-    from config_contract import auto_recall_settings, load_config, semantic_settings, with_expanded_vault
+    from config_contract import (auto_recall_settings, load_config, semantic_settings, state_report,
+                                 sync_settings, with_expanded_vault)
 
     path = Path(path).expanduser().absolute()
     config_exists = path.is_file()
@@ -40,10 +71,17 @@ def config(path):
     flags = obj(obj(usable).get("features"))
     recall = auto_recall_settings(usable)
     semantic = semantic_settings(usable)
-    fields(path, string(obj(with_expanded_vault(value)).get("vaultPath")), error or "",
+    # The invocation override wins over vaultPath exactly as in the hook; a layout that disagrees with
+    # sync.owner is reported like a config error, so every write path the hook already refuses refuses it too.
+    # The state view reads the config even when it is invalid (only its vaultPath and sync matter here), so a
+    # run's stale snapshot can still be found and discarded at session start.
+    state = state_report(value, os.environ.get("OBSIDIAN_VAULT_PATH"))
+    fields(path, string(obj(with_expanded_vault(value)).get("vaultPath")), error or state["agreement"] or "",
            flags.get("guard") is not False, flags.get("retrievalRefresh") is not False,
            recall["enabled"], recall["maxResults"], recall["tokenBudget"],
-           all(semantic[key] is True for key in ("valid", "enabled", "refresh")))
+           all(semantic[key] is True for key in ("valid", "enabled", "refresh")),
+           string(state["lifecycleDir"]), string(sync_settings(value)["owner"]),
+           state_fix_owner(state, sync_settings(value)["owner"]))
 
 
 def early(event, path, override):
@@ -67,9 +105,9 @@ def event_fields(operation, event, args):
     if operation in ("recall", "bash-pre"):
         session, guess, enabled = early(event, *args)
         if operation == "recall":
-            fields(session, guess, enabled, string(event.get("prompt")))
+            fields(session, guess, enabled, string(event.get("prompt")), lifecycle_dir(guess))
         else:
-            fields(session, guess, string(tool.get("command")), string(event.get("cwd")))
+            fields(session, guess, string(tool.get("command")), string(event.get("cwd")), lifecycle_dir(guess))
     elif operation == "start":
         fields(session, string(event.get("source")))
     elif operation == "write":

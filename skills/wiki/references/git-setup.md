@@ -1,8 +1,14 @@
-# Git Setup
+# Git Setup (`sync.owner: "obsidian-git"`)
 
-Obsidian Git is the required version-control integration for the configured
-wiki workflow. The vault owner installs/enables it and sets up the repository
-and authentication. Bootstrap never initializes Git or configures a remote;
+This guide applies only when the vault's `sync.owner` is `obsidian-git`, the
+default when the config has no `sync` key. The locator's `sync is Obsidian
+Git-owned` clause says so. Vaults synced by another tool (`external`) or not synced
+(`none`) keep package state outside the vault and have no Git setup here; see the
+package doc `docs/setup.md`, section "Choosing a sync owner".
+
+In this mode Obsidian Git is the required version-control integration for the
+configured wiki workflow. The vault owner installs/enables it and sets up the
+repository and authentication. Bootstrap never initializes Git or configures a remote;
 agent lifecycle code never stages, commits, pulls, or pushes.
 
 Markdown, local retrieval, and middleware remain usable while Obsidian is

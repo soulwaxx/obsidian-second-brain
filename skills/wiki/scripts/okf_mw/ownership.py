@@ -2,7 +2,11 @@
 """Verified generated-index ownership journal for OKF lifecycle sync.
 
 The journal lives in Git's private metadata when available, or local
-.vault-meta in non-Git vaults. It records exact pre/post byte fingerprints for
+.vault-meta in non-Git vaults. A vault with an external state layout
+(state_layout.py: sync.owner external/none) keeps journal and lock in its
+state directory instead, runs no Git here and never creates .vault-meta; its
+existing indexes must be recorded in the journal exactly like a non-Git vault's.
+It records exact pre/post byte fingerprints for
 middleware writes. A marker is not ownership evidence: dirty indexes must
 match a recorded post fingerprint.
 """
@@ -19,6 +23,7 @@ import sys
 import uuid
 
 from okf_paths import path_identity
+import state_layout
 
 JOURNAL_NAME = 'okf-index-ownership.json'
 LOCK_NAME = 'okf-index-ownership.lock'
@@ -76,8 +81,23 @@ def _vault_metadata_context(root):
     return root, git_dir
 
 
+def _external_context(layout):
+    """Journal context in the external state directory; refuses symlinked components, creates nothing in the vault."""
+    os.close(state_layout.open_root(layout, create=True))
+    return str(layout.vault), str(layout.root)
+
+
+def _external(root):
+    return state_layout.resolve(os.path.realpath(root), tolerate_unsafe_root=True).external
+
+
 def _git_context(root):
     root = os.path.realpath(root)
+    # An unsafe state root reads as no marker: obsidian-git never depends on it, and sync.py / the lifecycle entry
+    # points refuse it for external/none through the agreement check before any write.
+    layout = state_layout.resolve(root, tolerate_unsafe_root=True)
+    if layout.external:
+        return _external_context(layout)
     top = _git(root, 'rev-parse', '--show-toplevel')
     if top:
         if os.path.realpath(top) != root:
@@ -94,6 +114,52 @@ def _git_context(root):
     # Non-Git vaults are supported too. Keep the narrowly scoped ownership
     # journal in local vault metadata.
     return _vault_metadata_context(root)
+
+
+def journal_location(root):
+    """Where ``_git_context`` keeps this vault's journal in the non-external layouts, or None when it keeps none.
+
+    Read-only (it only asks Git and checks for residual ``.vault-meta`` files) and independent of the external
+    layout: setup uses it to find the journal it copies when a vault switches to an external owner. The file
+    itself may not exist.
+    """
+    root = os.path.realpath(root)
+    meta = Path(root, '.vault-meta', JOURNAL_NAME)
+    top = _git(root, 'rev-parse', '--show-toplevel')
+    if not top:
+        return meta
+    if os.path.realpath(top) != root:
+        return meta
+    git_dir = _git(root, 'rev-parse', '--absolute-git-dir')
+    if not git_dir:
+        return None
+    if any(os.path.lexists(Path(root, '.vault-meta', name)) for name in (JOURNAL_NAME, LOCK_NAME)):
+        return meta
+    return Path(os.path.realpath(git_dir), JOURNAL_NAME)
+
+
+def state_layout_refusal(vault):
+    """``<code>: <detail>`` when the selected integration config's ``sync.owner`` disagrees with the vault's state layout.
+
+    The journal falls back to ``<vault>/.vault-meta`` when no external marker exists, which must never happen in a
+    vault configured ``external`` or ``none``. The config is selected as the hook selects it
+    (``OBSIDIAN_AGENT_CONFIG``, else the standard user config) and read by ``scripts/config_contract.py``, the one
+    reader of ``sync.owner``. With no config file nothing is compared. When this copy of the middleware sits outside
+    the package (no ``scripts/config_contract.py`` to read it with) an existing selected config fails closed
+    (``state-layout-unavailable``), because its owner cannot be read.
+    """
+    scripts = Path(__file__).resolve().parents[4] / 'scripts'
+    if not (scripts / 'config_contract.py').is_file():
+        selected = Path(os.environ.get('OBSIDIAN_AGENT_CONFIG')
+                        or Path.home() / '.config/obsidian-second-brain/properties.json').expanduser()
+        if not selected.is_file():
+            return None
+        return (f'state-layout-unavailable: {selected} exists but scripts/config_contract.py is not next to this '
+                'middleware copy, so its sync.owner cannot be read; refusing to write state')
+    if str(scripts) not in sys.path:
+        sys.path.append(str(scripts))
+    from config_contract import selected_state_agreement
+    return selected_state_agreement(vault)
 
 
 def ensure_git_metadata_safe(root):
@@ -291,6 +357,8 @@ def _store_locked(context, state, before_publish=None):
 
 
 def _working_tree_clean(root, rel):
+    if _external(root):
+        return False
     result = subprocess.run(
         ['git', '-C', root, 'status', '--porcelain=v1', '-z',
          '--untracked-files=all', '--', rel],
@@ -300,6 +368,8 @@ def _working_tree_clean(root, rel):
 
 def _matches_committed_baseline(root, rel, content):
     """Trust a Git-clean baseline only for tracked bytes equal to HEAD."""
+    if _external(root):
+        return False
     tracked = subprocess.run(
         ['git', '-C', root, 'ls-files', '--error-unmatch', '--', rel],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
@@ -569,6 +639,13 @@ def cli():
     parser.add_argument('root')
     parser.add_argument('paths', nargs='*')
     args = parser.parse_args()
+    # Every command opens the journal context, which can create .vault-meta or the lock file.
+    try:
+        refusal = state_layout_refusal(args.root)
+    except OSError as exc:
+        refusal = str(exc)
+    if refusal:
+        parser.error(refusal)
     if args.command == 'list':
         print(json.dumps(verified_entries(args.root, args.paths or None, dirty_only=True)))
     elif args.command == 'forget':

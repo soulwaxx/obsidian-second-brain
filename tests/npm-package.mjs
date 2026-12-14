@@ -21,13 +21,13 @@ try {
   for (const resource of [
     "package.json", "requirements.txt", "README.md", "LICENSE", "NOTICE.md", "properties.example.json",
     ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json",
-    "extensions/obsidian.ts", "hooks/obsidian-session.sh", "hooks/hooks.json",
+    "extensions/wiki.ts", "hooks/wiki-session.sh", "hooks/hooks.json",
     "agents/pi/wiki-vault.md", "agents/pi/nicobailon/wiki-vault.md", "agents/wiki-vault.md",
     "scripts/module_loading.py", "scripts/config_contract.py", "scripts/hook_json.py", "scripts/semantic_profiles.py", "scripts/loopback_url.py", "scripts/semantic_refresh.py", "scripts/semantic-chunks.py", "scripts/auto_recall.py", "scripts/wiki_lifecycle.py", "scripts/bash_wiki_warning.py", "scripts/bootstrap-vault.py",
     "scripts/bm25-index.py", "scripts/bm25_history.py", "scripts/bm25_postings.py", "scripts/bm25_sources.py",
     "scripts/retrieval.py", "scripts/evaluate-retrieval.py", "scripts/retrieval_projection.py", "scripts/retrieval_tokenizer.py",
     "scripts/obsidian-second-brain.py", "scripts/obsidian-second-brain.mjs", "scripts/pi_wiki_tools.py", "scripts/evidence_reports.py", "scripts/evidence_ledger.py", "scripts/wiki_batch.py", "scripts/source_baselines.py", "scripts/source_drift.py", "scripts/retrieval_reads.py",
-    "scripts/obsidian_compat.py",
+    "scripts/obsidian_compat.py", "scripts/fs_probe.py", "scripts/drive_hygiene.py",
     "scripts/connect.py", "scripts/connect_adapters/__init__.py", "scripts/connect_adapters/spec.py",
     "skills/wiki/SKILL.md", "skills/wiki-query/SKILL.md", "skills/wiki-save/SKILL.md",
     "skills/wiki-ingest/SKILL.md", "skills/wiki-research/SKILL.md", "skills/wiki-health/SKILL.md",
@@ -35,7 +35,7 @@ try {
     "skills/wiki/scripts/okf_mw/LICENSE-claude-obsidian",
     "skills/wiki/scripts/okf_mw/guard.py", "skills/wiki/scripts/okf_mw/validate.py",
     "skills/wiki/scripts/okf_mw/sync.py", "skills/wiki/scripts/okf_mw/lint.py",
-    "skills/wiki/scripts/okf_mw/okf_paths.py", "skills/wiki/scripts/okf_mw/ownership.py",
+    "skills/wiki/scripts/okf_mw/okf_paths.py", "skills/wiki/scripts/okf_mw/ownership.py", "skills/wiki/scripts/okf_mw/state_layout.py",
     "docs/setup.md", "docs/link-compatibility.md", "docs/pi-tools.md", "docs/mcp.md", "docs/agents.md", "docs/source-baselines.md", "docs/source-drift.md",
   ]) {
     assert.ok(files.has(resource), `missing npm resource: ${resource}`);
@@ -188,7 +188,10 @@ try {
     assert.equal(report.capabilities.spanReads.state, "ready");
     const [configure] = report.readiness.nextActions;
     assert.equal(configure.code, "preview-configure");
-    assert.deepEqual(configure.argv.slice(1), [path.join(installedRoot, "scripts/obsidian-second-brain.py"), "setup", "--vault", fs.realpathSync(readinessVault), "--configure"]);
+    // Not a Git worktree: a new config needs the user's explicit sync owner, so the preview is a manual step.
+    assert.deepEqual(configure.argv.slice(1), [path.join(installedRoot, "scripts/obsidian-second-brain.py"), "setup", "--vault", fs.realpathSync(readinessVault), "--configure", "--sync-owner"]);
+    assert.equal(configure.manual, true);
+    assert.deepEqual(configure.choices, ["obsidian-git", "external", "none"]);
     assert.ok(!configure.argv.includes("--apply"));
   }
   assert.deepEqual(fs.readdirSync(readinessVault, { recursive: true }).sort(), readinessFiles, "installed readiness discovery writes nothing");
@@ -199,8 +202,10 @@ try {
     const setupVault = path.join(work, `setup vault ${label} ü`);
     const setupConfig = path.join(work, `setup config ${label} ü`, "properties.json");
     const setupEnv = { ...env, OBSIDIAN_AGENT_CONFIG: setupConfig };
-    const setup = (...args) => spawnSync(command[0], [...command.slice(1), "setup", "--vault", setupVault, ...args, "--json"], { cwd: readinessCwd, env: setupEnv, encoding: "utf8" });
-    const direct = (...args) => JSON.parse(execFileSync("python3", [path.join(installed, "scripts/bootstrap-vault.py"), "--vault", setupVault, ...args], { cwd: readinessCwd, env: setupEnv, encoding: "utf8" }));
+    // A configure that creates a new config needs an explicit owner; obsidian-git changes nothing else.
+    const withOwner = (args) => (args.includes("--configure") ? [...args, "--sync-owner", "obsidian-git"] : args);
+    const setup = (...args) => spawnSync(command[0], [...command.slice(1), "setup", "--vault", setupVault, ...withOwner(args), "--json"], { cwd: readinessCwd, env: setupEnv, encoding: "utf8" });
+    const direct = (...args) => JSON.parse(execFileSync("python3", [path.join(installed, "scripts/bootstrap-vault.py"), "--vault", setupVault, ...withOwner(args)], { cwd: readinessCwd, env: setupEnv, encoding: "utf8" }));
     const preview = setup();
     assert.equal(preview.status, 0, `${label} setup preview: ${preview.stdout}${preview.stderr}`);
     const scaffold = JSON.parse(preview.stdout);
@@ -235,7 +240,7 @@ try {
   const packageFixture = path.join(work, "packed package fixture ü");
   fs.cpSync(installed, packageFixture, { recursive: true });
   const extensionPath = path.join(packageFixture, "extensions/pi-tools-package-test.ts");
-  const extensionSource = fs.readFileSync(path.join(packageFixture, "extensions/obsidian.ts"), "utf8")
+  const extensionSource = fs.readFileSync(path.join(packageFixture, "extensions/wiki.ts"), "utf8")
     .replace('import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";', "type ExtensionAPI = unknown;")
     .replace('import { Type } from "typebox";', 'const Type = { Object: (properties, options) => ({ properties, options }), String: (options) => ({ options }), Boolean: () => ({}), Record: () => ({}), Unknown: () => ({}), Optional: (schema) => ({ schema }), Integer: (options) => ({ options }), Number: (options) => ({ options }), Union: (schemas) => ({ schemas }), Null: () => ({}), Literal: (value) => ({ value }) };');
   fs.writeFileSync(extensionPath, extensionSource);
@@ -778,11 +783,11 @@ for record in (source, observation):
   assert.equal(evidenceCli("evidence-report", "--vault", baselineVault, "--as-of", "2026-06-05").pages.find((item) => item.path === "wiki/selected.md").baselines[0].latest.outcome, "updated",
     "source-check must not change evidence-report's declared baseline semantics");
 
-  const hook = path.join(installed, "hooks/obsidian-session.sh");
+  const hook = path.join(installed, "hooks/wiki-session.sh");
   const middleware = path.join(installed, "skills/wiki/scripts/okf_mw");
-  run("bash", ["tests/obsidian-lifecycle.sh", hook, middleware], { stdio: "inherit" });
-  run("python3", ["tests/obsidian-middleware.py", middleware], { stdio: "inherit" });
-  run(process.execPath, ["tests/obsidian-extension.mjs", path.join(installed, "extensions/obsidian.ts"), hook, middleware], { stdio: "inherit" });
+  run("bash", ["tests/wiki-lifecycle.sh", hook, middleware], { stdio: "inherit" });
+  run("python3", ["tests/wiki-middleware.py", middleware], { stdio: "inherit" });
+  run(process.execPath, ["tests/wiki-extension.mjs", path.join(installed, "extensions/wiki.ts"), hook, middleware], { stdio: "inherit" });
   console.log(`npm archive, isolated installation, and packed runtime PASS (${files.size} files)`);
 } finally {
   fs.rmSync(work, { recursive: true, force: true });

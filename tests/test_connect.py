@@ -1815,6 +1815,100 @@ class CliProcessTests(ConnectCase):
         self.assertEqual(self.doctor(package=moved)["connect"]["agents"]["fixture-json"]["state"], "connected")
 
 
+class PinnedConfigMixin:
+    """Connect runs that select the default config (OBSIDIAN_AGENT_CONFIG unset) or a non-default one."""
+
+    def use_default_config(self):
+        self.default_config = self.home / ".config/obsidian-second-brain/properties.json"
+        self.default_config.parent.mkdir(parents=True)
+        self.default_config.write_text(json.dumps({"vaultPath": str(self.vault)}), encoding="utf-8")
+        return self.default_config.parent / "connect-manifest.json"
+
+    def run_default(self, *argv):
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "OSB_NODE": str(self.node)}), \
+                mock.patch.object(connect_adapters, "REGISTRY", self.registry), contextlib.redirect_stdout(out):
+            os.environ.pop("OBSIDIAN_AGENT_CONFIG", None)
+            os.environ.pop("OBSIDIAN_VAULT_PATH", None)
+            self.assertEqual(connect_module.main([*argv, "--json"]), 0)
+        return json.loads(out.getvalue())
+
+    def apply_default(self, *argv):
+        planned = self.run_default(*argv)
+        return planned, self.run_default(*argv, "--apply", "--confirm", planned["planHash"])
+
+
+class PinnedConfigTests(PinnedConfigMixin, ConnectCase):
+    def test_default_config_pins_nothing_and_records_no_pin(self):
+        manifest = self.use_default_config()
+        self.apply_default("fixture-json")
+        self.assertEqual(self.installed_mcp()["env"], {"PYTHON": sys.executable})
+        self.assertNotIn("pinnedConfig", json.loads(manifest.read_text(encoding="utf-8"))["agents"]["fixture-json"])
+
+    def test_selected_config_is_pinned_in_every_format_and_recorded_in_the_manifest(self):
+        self.apply("fixture-json", "fixture-toml", "fixture-yaml")
+        pinned = {"PYTHON": sys.executable, "OBSIDIAN_AGENT_CONFIG": str(self.config)}
+        self.assertEqual(self.installed_mcp()["env"], pinned)
+        toml_entry = tomllib.loads((self.home / ".fixture-toml/config.toml").read_text(encoding="utf-8"))["mcp_servers"]["obsidian-wiki"]
+        self.assertEqual(toml_entry["env"], pinned)
+        agents = json.loads(self.manifest.read_text(encoding="utf-8"))["agents"]
+        self.assertEqual({name: record["pinnedConfig"] for name, record in agents.items()},
+                         {"fixture-json": str(self.config), "fixture-toml": str(self.config), "fixture-yaml": str(self.config)})
+        self.assertEqual({name: item["pinnedConfig"] for name, item in self.status()["agents"].items() if item["state"] == "connected"},
+                         {name: str(self.config) for name in agents})
+
+    def test_the_plan_hash_covers_the_pinned_config(self):
+        first = self.preview("fixture-json")
+        other = self.root / "other-cfg/properties.json"
+        other.parent.mkdir()
+        other.write_text(json.dumps({"vaultPath": str(self.vault)}), encoding="utf-8")
+        code, out, err = self.run_cli("fixture-json", "--json", env={"OBSIDIAN_AGENT_CONFIG": str(other)})
+        self.assertEqual(code, 0, out + err)
+        second = json.loads(out)
+        self.assertEqual((first["plan"]["config"], second["plan"]["config"]), (str(self.config), str(other)))
+        self.assertNotEqual(first["planHash"], second["planHash"])
+        # The entry the plan would write differs only by the pinned path.
+        entries = {path: next(item for item in plan["plan"]["files"] if item["role"] == "mcp")["afterSha256"]
+                   for path, plan in ((str(self.config), first), (str(other), second))}
+        self.assertNotEqual(*entries.values())
+
+    def test_remove_finds_and_removes_a_pinned_entry(self):
+        self.apply("fixture-json", "fixture-toml")
+        self.apply("fixture-json", "fixture-toml", extra=("--remove",))
+        self.assertFalse((self.json_dir / "mcp.json").exists())
+        self.assertNotIn("obsidian-wiki", (self.home / ".fixture-toml/config.toml").read_text(encoding="utf-8")
+                         if (self.home / ".fixture-toml/config.toml").exists() else "")
+        self.assertFalse(self.manifest.exists())
+
+    def test_doctor_goes_stale_when_the_pinned_config_no_longer_exists(self):
+        self.apply("fixture-json")
+        self.assertEqual(self.status()["agents"]["fixture-json"]["state"], "connected")
+        other = self.root / "moved/properties.json"
+        other.parent.mkdir()
+        manifest = json.loads(self.manifest.read_text(encoding="utf-8"))
+        manifest["agents"]["fixture-json"]["pinnedConfig"] = str(other)
+        self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+        before = snapshot(self.home, self.config.parent, self.vault)
+        agent = self.status()["agents"]["fixture-json"]
+        self.assertEqual((agent["state"], [reason["code"] for reason in agent["reasons"]]), ("stale", ["pinned-config-missing"]))
+        self.assertIn(str(other), agent["reasons"][0]["detail"])
+        self.assertEqual(before, snapshot(self.home, self.config.parent, self.vault))
+        other.write_text("{}", encoding="utf-8")
+        self.assertEqual(self.status()["agents"]["fixture-json"]["state"], "connected")
+
+    def test_a_manifest_without_the_pin_is_never_stale_for_it_and_a_malformed_pin_is_invalid(self):
+        self.apply("fixture-json")
+        manifest = json.loads(self.manifest.read_text(encoding="utf-8"))
+        del manifest["agents"]["fixture-json"]["pinnedConfig"]
+        self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+        self.assertEqual(self.status()["agents"]["fixture-json"]["state"], "connected")
+        manifest["agents"]["fixture-json"]["pinnedConfig"] = "relative/properties.json"
+        self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+        status = self.status()
+        self.assertEqual(status["manifest"]["code"], "manifest-invalid")
+        self.assertIn("pinnedConfig", status["manifest"]["error"])
+
+
 class AdapterContractTests(unittest.TestCase):
     def test_registry_lists_only_importable_adapters_and_validates_them(self):
         self.assertTrue(all(isinstance(name, str) for name in connect_adapters.REGISTRY))

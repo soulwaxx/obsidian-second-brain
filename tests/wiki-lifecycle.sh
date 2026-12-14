@@ -771,8 +771,8 @@ result=$(cd "$caller" && printf '{"prompt":"anything about notice"}' | PATH=$par
 assert_parser_only recall
 
 # Non-blocking bash warning (Claude PreToolUse Bash): the WRITE TARGET decides, nothing blocks.
-jq -e '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command | endswith("obsidian-session.sh\" bash-pre")] == [true]' "$hooks_dir/hooks.json" >/dev/null
-jq -e '[.hooks.SessionStart[].hooks[].command | endswith("obsidian-session.sh\" start --hook-input")] == [true]' "$hooks_dir/hooks.json" >/dev/null
+jq -e '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command | endswith("wiki-session.sh\" bash-pre")] == [true]' "$hooks_dir/hooks.json" >/dev/null
+jq -e '[.hooks.SessionStart[].hooks[].command | endswith("wiki-session.sh\" start --hook-input")] == [true]' "$hooks_dir/hooks.json" >/dev/null
 export V=$oob
 bash_warning() {
   jq -nc --arg command "$1" --arg cwd "${2:-$caller}" '{hook_event_name:"PreToolUse",tool_name:"Bash",cwd:$cwd,tool_input:{command:$command}}' \

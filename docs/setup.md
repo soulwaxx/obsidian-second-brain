@@ -1,13 +1,239 @@
 # Set up or migrate a vault
 
-The configured workflow uses Obsidian Git for commit, pull, and push. The agent
-can work from any folder; the selected vault is independent of caller cwd.
-Setup is preview-first and never installs plugin binaries, initializes Git,
-configures remotes/authentication, or synchronizes notes as an incidental step.
+Pick who syncs the vault first (see [Choosing a sync owner](#choosing-a-sync-owner)).
+The default, `obsidian-git`, uses Obsidian Git for commit, pull, and push, and
+steps 3 and 4 below, the Git ignore rules and the Obsidian Git checks apply to
+that mode only. `external` (another tool, such as Google Drive for desktop,
+syncs the vault) and `none` (local disk only) keep all package state outside the
+vault and need neither Git nor Obsidian. The agent can work from any folder; the
+selected vault is independent of caller cwd. Setup is preview-first and never
+installs plugin binaries, initializes Git, configures remotes/authentication, or
+synchronizes notes as an incidental step. The package never syncs, commits,
+pulls, or pushes in any mode.
+
+## Choosing a sync owner
+
+`sync.owner` in the integration config says who syncs the vault. It decides where
+the package keeps its own state and which checks run; it never makes the package
+sync anything.
+
+| `sync.owner` | Who syncs the vault | Package state | Git and Obsidian checks |
+| --- | --- | --- | --- |
+| `"obsidian-git"` (the default when the key is absent) | Obsidian Git commits, pulls, and pushes | `<vault>/.vault-meta/` (the ownership journal stays where it always was, `.git/` for a Git worktree root) | Git-ignore checks, tracked-state checks, Obsidian Git plugin readiness, `.obsidian/` |
+| `"external"` | Another tool, such as Google Drive for desktop, copies the vault files | Outside the vault | None apply |
+| `"none"` | Nothing: the vault is on local disk only | Outside the vault | None apply |
+
+Choose before the first setup: a `--configure` that would create a new config
+refuses with `sync-owner-required` unless `--sync-owner` is given. An existing
+config keeps its stored value when the flag is absent; an absent key stays absent
+and means `obsidian-git`. Use one config per vault and select it with
+`OBSIDIAN_AGENT_CONFIG` (for example per shell, with direnv, or an alias); a
+session works with one active vault.
+
+### State outside the vault (`external` and `none`)
+
+All package-written state lives in
+`${XDG_STATE_HOME:-~/.local/state}/obsidian-second-brain/vaults/<id>/` (an
+`XDG_STATE_HOME` that is not an absolute path is ignored). `<id>` is the first 16
+hex digits of the SHA-256 of the vault's real path. The folder holds:
+
+- `vault.json`, the marker: schema version, the vault's real path and the
+  `syncOwner` (`external` or `none`);
+- `retrieval/`: the BM25 and semantic caches, the history slots and the
+  background-refresh lock and log;
+- `lifecycle/`: lifecycle state, locks, run snapshots and batch journals;
+- `okf-index-ownership.json` and its lock: the generated-index ownership journal.
+
+Nothing is written to `<vault>/.vault-meta/`, no Git-ignore or tracked-file
+check runs (even when the vault sits inside an unrelated Git repository), and
+`.obsidian/` is neither read, seeded nor required: Obsidian is optional. The
+user-authored `<vault>/.vault-meta/lint-allowlist.json` or `.txt` stays in the
+vault in every mode.
+
+The layout is chosen by the marker, and the config must agree with it. If
+`sync.owner` and the marker disagree, every write is refused and reads keep
+working. Doctor and the write commands name the refusal:
+
+| Code | Meaning |
+| --- | --- |
+| `state-layout-missing` | `sync.owner` is `external` or `none` but the vault has no marker. Preview and apply `setup --vault "$VAULT" --configure --sync-owner <owner>` to create it. |
+| `state-layout-unexpected` | `sync.owner` is `obsidian-git` but a marker exists. Preview and apply `setup --vault "$VAULT" --configure --sync-owner <owner the marker records>`; do not edit the config by hand or remove `sync.owner`. |
+| `state-layout-mismatch` | The marker names another vault. It is never overwritten. |
+| `state-layout-unsafe` / `state-layout-invalid` | A symlinked or non-directory component in the state path, or an unreadable marker. Inspect the path; nothing is changed or deleted automatically. `external` and `none` refuse; `obsidian-git` does not use the state root and ignores an unsafe one (`doctor` advises `state-root-unsafe`), though a readable marker still gives `state-layout-unexpected`. |
+| `state-layout-unavailable` | The package's `state_layout.py` is not installed; an external owner is refused rather than guessed. |
+
+### Walkthrough: a vault in Google Drive for desktop
+
+1. In Finder, create the vault folder inside the Drive for desktop folder, for
+   example `~/Library/CloudStorage/GoogleDrive-<account>/My Drive/<vault>`, and
+   mark it "Available offline". Streamed (online-only) files cannot be read until
+   Drive downloads them; `doctor` reports them as `online-only-pages`.
+2. Preview the scaffold, then apply the exact hash. Apply first runs the
+   filesystem probe in the vault folder (its nearest existing parent while the
+   vault does not exist yet), creates the state folder and marker, and only then
+   writes pages:
+
+   ```sh
+   VAULT="$HOME/Library/CloudStorage/GoogleDrive-<account>/My Drive/<vault>"
+   obsidian-second-brain setup --vault "$VAULT" --sync-owner external
+   obsidian-second-brain setup --vault "$VAULT" --sync-owner external --apply --confirm 'PASTE_SCAFFOLD_HASH_HERE'
+   ```
+
+3. Preview and apply the configuration. The new config records
+   `"sync": {"owner": "external"}`; no Obsidian Git profile and no `.gitignore`
+   are involved:
+
+   ```sh
+   obsidian-second-brain setup --vault "$VAULT" --configure --sync-owner external
+   obsidian-second-brain setup --vault "$VAULT" --configure --sync-owner external --apply --confirm 'PASTE_CONFIGURE_HASH_HERE'
+   ```
+
+4. Run `obsidian-second-brain doctor` and confirm the `Sync owner` line and that
+   the `workflow` stage is not blocked. Optionally re-check the folder with
+   [`doctor --probe-filesystem DIR`](#read-only-cli-search-and-diagnostics).
+
+Operating rules for Drive:
+
+- Use ONE writing machine. Other devices should only read or edit occasionally:
+  package state is per machine and Drive does not merge a page that changed in
+  two places, it keeps both files.
+- Reconcile conflict copies. Drive names the second file `page (1).md` beside
+  `page.md`; merge it into the base page and delete the copy. Doctor lists them as
+  `conflict-copies` (see below) and never deletes anything.
+- The package has no backup feature. To recover from a bad write, use Drive's
+  version history for the file.
+- Verified: the filesystem probe passes on macOS Drive for desktop (a File Provider
+  folder on the APFS system volume). This is not CI-tested. Other sync tools and
+  filesystems are unverified; run the probe on the folder first.
+
+### Checking a folder: `doctor --probe-filesystem DIR`
+
+`doctor --probe-filesystem DIR` is a CLI-only opt-in for a vault that lives on a
+File Provider folder such as Google Drive for desktop
+(`~/Library/CloudStorage/GoogleDrive-*/My Drive/...`). It measures whether `DIR`
+supports exclusive create, hard links, atomic replace, stable inode identity,
+`O_NOFOLLOW` with `dir_fd`, cross-process `flock`, directory `fsync` and readable
+`st_flags`, and reports them under `filesystemProbe` (`checks`, `allOk`). It writes
+only one temporary `.osb-fs-probe-*` subfolder of `DIR` and removes it; `DIR` must
+be a real directory, not a symlink. Run it on the intended vault folder before
+choosing `sync.owner: "external"`. `python3 scripts/fs_probe.py --dir DIR` prints
+the same JSON. Default `doctor`, Pi `wiki_doctor` and the MCP tool never run it.
+
+### Flags and what apply does
+
+`setup` (scaffold and `--configure`) accepts
+`--sync-owner {obsidian-git,external,none}`, recorded as `sync.owner`.
+
+- `--configure` on an existing config with a different `--sync-owner` shows
+  `sync.owner` in the preview, covered by the plan hash. The same value changes
+  nothing. Scaffold-only setup never writes the config; without the flag it keeps
+  the stored owner of a config that selects this same vault (canonical real path),
+  and such a config naming `external` or `none` gets the external scaffold (no
+  `.obsidian` directory). A config that selects another vault is never consulted
+  for the owner. A scaffold-only `--sync-owner` that differs from the stored owner
+  of this vault's config is refused with `sync-owner-config-mismatch` (preview with
+  `--configure` to change the owner).
+- For `external` and `none`, `--apply` first runs the filesystem probe of
+  `scripts/fs_probe.py` on the vault (its nearest existing ancestor while the vault
+  does not exist yet). The preview says so, because the probe creates and removes
+  one temporary `.osb-fs-probe-*` folder there. A failed check refuses with
+  `filesystem-probe-failed`, lists the checks and writes nothing. The result is
+  part of the apply output (`filesystemProbe`). Then the marker is created, then the
+  config and scaffold, so no `.vault-meta` is created in the vault. If a later write
+  fails, setup removes the journal copy and the marker that this run created (or puts
+  back the previous marker's owner), then the vault's state folder only if it is empty.
+  It does not remove the parent folders `obsidian-second-brain/vaults` it may have
+  created, and the removal is best effort.
+- A repeated run after apply previews no changes.
+
+### Switching an existing vault
+
+- `obsidian-git` to `external` or `none`: run `--configure --sync-owner external`
+  (or `none`) on the existing config. Setup also copies the generated-index
+  ownership journal byte for byte into the state folder (atomic, no replace) from
+  where `ownership.py` keeps it for the vault: `.git/okf-index-ownership.json` for
+  a Git worktree root, else `<vault>/.vault-meta/okf-index-ownership.json`. The
+  preview lists source, destination and SHA-256. The original, `.vault-meta` and
+  `.git` are never moved, changed or deleted. A different journal already in the
+  state folder refuses with `ownership-journal-conflict`. Without a journal,
+  nothing is copied. Afterwards the old caches under `.vault-meta` are unused;
+  doctor reports them as `legacy-vault-meta-present` and the owner may delete them.
+- `external` and `none` can be switched in either direction; the marker's
+  `syncOwner` is replaced atomically.
+- Switching back to `obsidian-git` is not supported; it is refused with
+  `sync-owner-downgrade-unsupported` and nothing is changed.
+
+### Moving or renaming the vault
+
+The state folder is keyed by the vault's real path, so a moved or renamed vault
+gets a new, empty one. The old folder stays untouched and doctor reports it as
+`orphaned-state`; it is never deleted by the package.
+
+1. Update `vaultPath` in the config by the reviewed repair (a config that selects
+   another vault is never retargeted automatically).
+2. Preview and apply `setup --vault "$NEW_VAULT" --sync-owner external`: this
+   creates the new marker (until then every write is refused with
+   `state-layout-missing`). Caches rebuild on their own.
+3. The ownership record is not carried over. A generated index whose bytes match
+   what the package would generate is adopted by the next sync; any other index
+   needs the reviewed [`index-adopt`](#recover-generated-index-ownership-on-a-second-device)
+   command, otherwise sync refuses it as unowned. The old journal stays in the old
+   state folder.
+
+Then the owner may delete the old state folder once its vault is gone.
+
+### Doctor in each mode
+
+`doctor` adds a `sync` section (`owner`, `stateLayout` with `kind`, `directory`,
+`marker` and `agreement`, and `advisories`). For `external` and `none` the
+`workflow` stage reports `syncOwner` with `appState: not-applicable` and skips the
+Obsidian Git, Git and cache-exclusion checks; for `obsidian-git` it is unchanged.
+The human report prints the `Sync owner` line only for these modes or a layout
+problem. The advisories are read-only and never repair or delete anything:
+
+- `orphaned-state` (every mode): state folders whose recorded vault path was not
+  found (moved, renamed, or on an unmounted drive; at most 200 folders are inspected;
+  symlinked entries are listed, not followed). Delete one only after you confirm its
+  vault is gone.
+- `state-root-unsafe` (`obsidian-git`): the state root
+  (`${XDG_STATE_HOME:-~/.local/state}/obsidian-second-brain`) is symlinked, not a
+  directory or unreadable. `obsidian-git` keeps its state in the vault and does not
+  use that root, so nothing is refused; `external` and `none` refuse writes with
+  `state-layout-unsafe`.
+- `legacy-vault-meta-present` (`external` and `none`): package-derived state
+  (`retrieval`, `lifecycle`, `okf-index-ownership.*`) still in `<vault>/.vault-meta`.
+  `lint-allowlist.*` is yours and is ignored.
+- `conflict-copies` (`external`): a page named `page (1).md` beside an existing
+  `page.md` under `wiki/`: reconcile each copy with its base page and delete the
+  copy.
+- `online-only-pages` (`external`, macOS only): pages that Drive streams and has not
+  downloaded, found with `lstat` and the `SF_DATALESS` flag without opening them,
+  before doctor's freshness check. That check reads page contents and can trigger the
+  download of an online-only file; mark the vault folder "Available offline" to avoid
+  it.
+
+Each list holds at most 200 paths and says when it is truncated. At the end of a
+run, the lifecycle finalize applies the same conflict-copy name rule to the pages
+it detected in that run (`detect`: every Pi run, and Claude runs that used `bash`)
+and reports one notice naming them; a Claude run that only used `write` or `edit`
+relies on doctor. Nothing is refused, and search, indexing and `heal` are unchanged.
+
+The session locator's last clause follows the mode: `sync is Obsidian Git-owned`,
+`sync is externally owned` or `sync is local-only`; the rest of the line is
+unchanged.
+
+### Limits
+
+- The package cannot tell that a folder is on a drive; choose the owner yourself.
+- `external` and `none` do not make concurrent writers safe. Use one writing
+  machine, and one wiki writer session at a time as in every mode.
+- One vault is active per session; keep one config per vault and switch with
+  `OBSIDIAN_AGENT_CONFIG`.
+- Going back to `obsidian-git` is not supported.
 
 ## 1. Prepare tools and select paths
 
-Install Claude Code or Pi, Python 3.14 or newer, Git, and Obsidian. Install the package's Python dependencies (PyYAML and markdown-it-py) in the Python environment used by both clients; see the [README requirements](../README.md#requirements). Ensure `python3 --version` reports the supported version. If the
+Install Claude Code or Pi and Python 3.14 or newer. In `obsidian-git` mode also install Git and Obsidian; `external` and `none` need neither (Obsidian is optional, and Git is only used to install the package from source and by `source-history`). Install the package's Python dependencies (PyYAML and markdown-it-py) in the Python environment used by both clients; see the [README requirements](../README.md#requirements). Ensure `python3 --version` reports the supported version. If the
 launcher cannot start that interpreter, activate the environment or set
 `PYTHON=/path/to/python3.14`.
 
@@ -50,8 +276,8 @@ obsidian-second-brain setup --vault "$VAULT"
 ```
 
 Review the proposed directories, file writes, prerequisite diagnostics, and
-`planHash`. The scaffold creates missing `.obsidian/`, `wiki/quickstart.md`, and
-generated navigation. When the wiki has no root `index.md` frontmatter, the root
+`planHash`. The scaffold creates missing `.obsidian/` (not for `external` or
+`none`, which never touch it), `wiki/quickstart.md`, and generated navigation. When the wiki has no root `index.md` frontmatter, the root
 `wiki/index.md` declares `okf_version: "0.3"` only if the wiki is v0.3-ready:
 the readiness check that `doctor` and `okf-upgrade` use (no blocking count; a
 new or empty wiki is trivially ready) finds nothing to fix. Otherwise it
@@ -62,8 +288,9 @@ wiki is ready. A scaffold or a later sync never changes an existing root
 frontmatter: a bundle that declares `0.2` stays on 0.2 (still validated) until
 the reviewed [`okf-upgrade` version step](#upgrade-a-vault-to-okf-v03-okf-upgrade)
 sets it. It does not create/migrate the integration config, enable
-plugins, or initialize Git. Obsidian Git can be installed after the scaffold
-exists; its absence is reported rather than preventing this first step.
+plugins, or initialize Git. In `obsidian-git` mode Obsidian Git can be installed
+after the scaffold exists; its absence is reported rather than preventing this
+first step.
 
 Apply only the reviewed plan:
 
@@ -77,6 +304,10 @@ deleting a file to force setup through.
 
 ## 3. Install and enable Obsidian Git
 
+This step and the next apply to `sync.owner: "obsidian-git"` only; for `external`
+and `none` go straight to [step 5](#5-use-the-wiki-from-the-source-workspace)
+after the configuration in [Choosing a sync owner](#choosing-a-sync-owner).
+
 Open the folder as a vault in Obsidian. Install and enable Obsidian Git from
 Settings > Community Plugins. The configuration step checks the installed
 manifest and enabled list; it does not download or enable plugin code for you.
@@ -89,10 +320,13 @@ No personal credentials, remote URL, or identity belongs in shipped templates.
 
 ## 4. Preview the configuration profile
 
-Use the explicit configuration option to select the vault and review setup:
+Use the explicit configuration option to select the vault and review setup.
+A `--configure` that creates a new config needs `--sync-owner`; this guide's
+`obsidian-git` path passes `obsidian-git`, which writes no `sync` key (it is what
+an absent key means). An existing config keeps its stored owner without the flag.
 
 ```sh
-obsidian-second-brain setup --vault "$VAULT" --configure
+obsidian-second-brain setup --vault "$VAULT" --configure --sync-owner obsidian-git
 ```
 
 Review the selected settings differences and ignore additions. Unrelated
@@ -114,8 +348,10 @@ absent. Setup never changes existing plugin schedules or push policy.
 Confirm with this plan's exact hash:
 
 ```sh
-obsidian-second-brain setup --vault "$VAULT" --configure --apply --confirm 'PASTE_CONFIGURE_HASH_HERE'
+obsidian-second-brain setup --vault "$VAULT" --configure --sync-owner obsidian-git --apply --confirm 'PASTE_CONFIGURE_HASH_HERE'
 ```
+
+(While no config exists the apply needs the same `--sync-owner`; afterwards it is optional.)
 
 Configuration apply refuses unmet plugin prerequisites and stale/concurrent
 changes. An open Obsidian instance can rewrite settings; re-preview if inputs
@@ -181,7 +417,11 @@ advisory `warnings` entry in the inspect output instead. The check cannot find
 unknown formats; do not paste secrets into prompts or notes.
 
 The lifecycle validates changed pages and finalizes a writing batch with
-navigation, logging, and optional retrieval refresh. An invalid changed page
+navigation, logging, and optional retrieval refresh. The `.vault-meta/...` paths
+and Git-ignore conditions in this and the following sections describe
+`obsidian-git` mode; with `external` or `none` the same files live in the vault's
+state folder (see [Choosing a sync owner](#choosing-a-sync-owner)) and no Git-ignore
+condition applies. An invalid changed page
 keeps its batch pending for repair; unrelated historical defects are reported
 without preventing normal repairs. Startup writes no pages, navigation, log or
 lifecycle state: its only write is the derived BM25 cache under
@@ -203,10 +443,13 @@ while captured writes are in flight. After an aborted run, Pi recovers missing
 tool callbacks at agent end without requiring a session restart; changed bytes
 still pass validation before navigation or log publication.
 
-Obsidian Git runs independently. Its enabled settings do not prove that it is
-currently loaded, unpaused, authenticated, or successfully pushing. Local wiki
-work can continue while the app is closed, but automatic backups cannot. Git
-history is recovery support, not a multi-page transaction or write sandbox.
+In `obsidian-git` mode, Obsidian Git runs independently. Its enabled settings do
+not prove that it is currently loaded, unpaused, authenticated, or successfully
+pushing. Local wiki work can continue while the app is closed, but automatic
+backups cannot. Git history is recovery support, not a multi-page transaction or
+write sandbox. With `external` or `none` the package neither knows nor checks
+whether anything syncs the vault; recovery from a bad write is up to the tool that
+syncs it (for Google Drive, its version history).
 
 ## Read-only CLI search and diagnostics
 
@@ -373,15 +616,18 @@ cache exclusions, lifecycle state, and retrieval details now live at
   `source-history`); reads and `evidence-report` do not consult it.
 - `readiness.stages` is ordered: `package` (Python, required PyYAML; optional `markdownItPy`/`git`; installed root and
   version), `vaultSelected` (with `source`: `config` or `override`),
-  `scaffold` (`wiki/` and `wiki/index.md`), `workflow` (in setup order:
-  Obsidian Git manifest/enabled list, which configuration apply requires;
-  config selects this vault; Git repository
-  and derived-state exclusions), `pendingContent`
+  `scaffold` (`wiki/` and `wiki/index.md`), `workflow` (in setup order, for
+  `obsidian-git`: Obsidian Git manifest/enabled list, which configuration apply
+  requires; config selects this vault; Git repository and derived-state
+  exclusions. For `external` and `none`: config selects this vault and the config
+  agrees with the state layout, with no Obsidian Git, Git or exclusion check),
+  `pendingContent`
   (lifecycle captures), and `pendingRetrieval` (index missing, stale, or
   awaiting refresh). Each stage has `status` `ok`, `blocked`, `pending`,
   `unknown`, or `skipped`. `readiness.stage`/`reason` name the first stage
   that is not `ok`, or `ready`. Workflow reports `syncOwner: obsidian-git`
-  and `appState: not-probed`: enabled settings are not proof that Obsidian is
+  and `appState: not-probed` (for `external` and `none`, the configured owner and
+  `appState: not-applicable`): enabled settings are not proof that Obsidian is
   open or syncing, and pending content or a stale cache is not a sync failure.
 - `readiness.nextActions` holds at most three suggestions with a fixed
   `code`, `summary`, `doc`, and `argv` (or `null` for manual steps), plus
@@ -389,7 +635,10 @@ cache exclusions, lifecycle state, and retrieval details now live at
   `OBSIDIAN_AGENT_CONFIG` for setup previews. Commands use the running
   interpreter and this package's absolute root, never a bin on `PATH`.
   Suggestions are limited to scaffold/configuration previews (`setup` and
-  `setup --configure`), the explicit BM25
+  `setup --configure`; for a missing config the preview carries
+  `--sync-owner obsidian-git` only when the vault is a Git worktree root with a ready
+  Obsidian Git plugin, otherwise it is a `manual` action whose argv ends at
+  `--sync-owner` with the options in `choices`), the explicit BM25
   `build`, and a manual `requirements.txt` install. When the selected config
   is invalid or selects another vault, or the config path, `wiki`, or `.obsidian`
   is a symlink or not a directory, or Git is not installed, setup previews
@@ -401,8 +650,8 @@ cache exclusions, lifecycle state, and retrieval details now live at
   plugin or model installs, semantic builds, config resets, or lifecycle
   finalization.
 
-Discovery reads the existing doctor facts plus a few static files (Obsidian Git
-manifest and enabled list, cache presence). Apart from the
+Discovery reads the existing doctor facts plus a few static files (in
+`obsidian-git` mode the Obsidian Git manifest and enabled list; cache presence). Apart from the
 [OKF v0.3 upgrade readiness](#okf-v03-upgrade-readiness) scan it adds no vault walk beyond the
 existing retrieval freshness check and the semantic coverage count (which lists the eligible
 pages and hashes those the semantic cache names), and it does not write vault/config/cache
@@ -576,8 +825,10 @@ node "$PLUGIN_DIR/scripts/obsidian-second-brain.mjs" build --vault "$VAULT"
 node "$PLUGIN_DIR/scripts/obsidian-second-brain.mjs" search "query terms" --vault "$VAULT"
 ```
 
-Keep `.vault-meta/retrieval/` and `.vault-meta/lifecycle/` effectively ignored.
-Later negations or already-tracked files require review; neither runtime nor
+In `obsidian-git` mode, keep `.vault-meta/retrieval/` and `.vault-meta/lifecycle/`
+effectively ignored. With `external` or `none` these directories are the state
+folder's `retrieval/` and `lifecycle/`, outside the vault, and there is nothing to
+ignore. Later negations or already-tracked files require review; neither runtime nor
 setup silently stages/untracks them. Existing helper copies and ownership
 journals remain untouched. The helper-copy provisioner is retired; use the
 package-owned commands above.
@@ -602,7 +853,9 @@ lifecycle capture (shell commands, Obsidian, Git sync):
   state when that build succeeds); never pages, navigation or the log. It writes
   nothing while the setup diagnostic reports that `.vault-meta/retrieval/` is not
   Git-ignored (or contains tracked state), because the rebuilt cache would show up
-  as a change for Obsidian Git; fix the ignore rule and the next start heals. It
+  as a change for Obsidian Git; fix the ignore rule and the next start heals. This
+  gate applies to `obsidian-git` only: with `external` or `none` the cache is
+  outside the vault and the gate is skipped. It
   leaves the cache alone while lifecycle work is pending, and a failure is silent
   (the index stays stale, which `doctor` reports).
 - **Run-scoped detection of shell writes.** Before the first `bash` command of an
@@ -1131,13 +1384,14 @@ Keep one wiki writer; multiple read-only agents can consult the vault concurrent
 | Symptom | Check |
 | --- | --- |
 | Missing/ambiguous vault | Inspect the selected config and invocation override; do not create a wiki in caller cwd. |
-| Configuration apply refuses plugin readiness | Install/enable the supported Obsidian Git version, then preview again. Scaffold creation can precede this. |
+| Configuration apply refuses plugin readiness | `obsidian-git` mode: install/enable the supported Obsidian Git version, then preview again. Scaffold creation can precede this. |
+| `sync-owner-required`, `filesystem-probe-failed`, `state-layout-*` | `sync.owner` setup and agreement problems; see [Choosing a sync owner](#choosing-a-sync-owner). |
 | Existing index/log conflict | Preserve the reported file; review ownership/content before any migration. |
 | Invalid integration config | Use the exact, approved selected-config repair; unrelated repository work remains independent. |
 | Pending batch does not finalize | Repair/remove its invalid changed pages and retry; do not edit the log/index directly. |
-| Exclusion diagnostic | Check effective ignores and already-tracked state; review fixes before applying. |
+| Exclusion diagnostic | `obsidian-git` mode: check effective ignores and already-tracked state; review fixes before applying. |
 | Search misses a recent page | Ensure its batch finalized; explicitly rebuild if needed, or use generated navigation. |
-| No automatic backup/push | Check the running app, paused automation, credentials, and plugin status; configuration alone is not proof of sync. |
+| No automatic backup/push | `obsidian-git` mode: check the running app, paused automation, credentials, and plugin status; configuration alone is not proof of sync. For `external`, check the sync tool itself. |
 
 Package verification commands are in the [README](../README.md#verify-the-package).
 Other optional Obsidian plugins and appearance choices remain owner-controlled;
@@ -1151,7 +1405,8 @@ command for other eligible indexes; bootstrap retains its existing collision che
 ### Recover generated-index ownership on a second device
 
 The index ownership journal is local to each device (Git metadata in a vault
-repository, otherwise `.vault-meta`); it is not a cache to discard casually.
+repository, otherwise `.vault-meta`; the vault's state folder for `external` and
+`none`); it is not a cache to discard casually.
 For example, Obsidian Sync can copy the wiki to a second device without this
 journal. Sync automatically adopts a marked index only when its bytes are
 identical to the index it would generate. If the bytes differ, it refuses to

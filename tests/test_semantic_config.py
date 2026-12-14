@@ -19,7 +19,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
-HOOK = ROOT / "hooks/obsidian-session.sh"
+HOOK = ROOT / "hooks/wiki-session.sh"
 CLI = SCRIPTS / "obsidian-second-brain.py"
 REFRESH = SCRIPTS / "semantic_refresh.py"
 sys.path.insert(0, str(SCRIPTS))

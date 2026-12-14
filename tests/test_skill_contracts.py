@@ -503,7 +503,7 @@ for skill in PORTABLE:
 # The hook is the only source of the locator phrase. The MCP server instructions (both profiles, with and
 # without a resolved vault) must never contain it, or an MCP-only client could classify itself as guarded.
 LOCATOR_PHRASE = 'writes are guarded and validated'
-assert LOCATOR_PHRASE in (ROOT / 'hooks/obsidian-session.sh').read_text()
+assert LOCATOR_PHRASE in (ROOT / 'hooks/wiki-session.sh').read_text()
 assert 'guarded and validated' not in (ROOT / 'scripts/obsidian-second-brain.mjs').read_text()
 # Neither does the rules block `connect` writes for MCP-only agents (it is session context for them).
 sys.path.insert(0, str(ROOT / 'scripts'))

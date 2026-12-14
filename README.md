@@ -5,10 +5,13 @@ Obsidian vault from Claude Code or Pi, without moving the agent out of its
 current repository. The package supplies a wiki skill, destination-based file
 protection, lifecycle maintenance, and local retrieval tools.
 
-**Obsidian Git owns commits, pulls, and pushes.** Install and enable it for the
-configured workflow; the agent integration never performs those operations.
-Markdown, local retrieval, and page maintenance remain usable while Obsidian
-is closed. Automatic sync requires the running app and plugin.
+**The package never commits, pulls, pushes, or syncs.** Who does is the vault's
+`sync.owner`: `obsidian-git` (the default; Obsidian Git owns commits, pulls, and
+pushes, so install and enable it), `external` (another tool, such as Google Drive
+for desktop, syncs the vault files), or `none` (local disk only). See
+[Sync modes](#sync-modes). Markdown, local retrieval, and page maintenance remain
+usable while Obsidian is closed; with `obsidian-git`, automatic sync requires the
+running app and plugin.
 
 The vault remains yours. Setup previews proposed changes before confirmation,
 preserves existing notes and unrelated settings, and refuses conflicts. See
@@ -22,11 +25,14 @@ Supported platforms: macOS and Linux.
 - Node.js 18 or newer for the package CLI launcher. Use a supported Node.js LTS
   release; Node 18 is end-of-life. Pi has its own Node.js requirement, which can
   be higher than this package minimum.
-- Obsidian with the owner-installed Obsidian Git plugin for version control.
-  Setup validates its installed manifest and enabled-plugin list before applying
-  the configuration profile; it does not download plugin binaries.
-- Git for the vault repository and package installation. Repository creation,
-  remote selection, identity, and authentication remain owner-controlled.
+- For `sync.owner: "obsidian-git"` (the default): Obsidian with the
+  owner-installed Obsidian Git plugin for version control. Setup validates its
+  installed manifest and enabled-plugin list before applying the configuration
+  profile; it does not download plugin binaries. `external` and `none` need
+  neither; Obsidian is optional there.
+- Git for package installation and, in `obsidian-git` mode, the vault repository.
+  Repository creation, remote selection, identity, and authentication remain
+  owner-controlled.
 - A repository checkout or installed package directory when the
   `obsidian-second-brain` bin is not on the shell path. Installing the agent
   package does not necessarily add that bin to the path.
@@ -112,33 +118,40 @@ obsidian-second-brain setup --vault "$VAULT" --apply --confirm 'PASTE_SCAFFOLD_H
 This creates missing `.obsidian/`, `wiki/quickstart.md`, and generated navigation.
 It preserves existing notes, logs, and settings. Scaffolding can precede plugin
 installation; it does not yet create or migrate the agent integration config.
+The steps below are for the default `obsidian-git` owner; for a vault synced by
+another tool or kept local, pass `--sync-owner external` or `none` (see
+[Sync modes](#sync-modes)).
 
 Open the directory as an Obsidian vault, deliberately create/use its Git
 repository, and install/enable Obsidian Git. Review
 [Git setup](skills/wiki/references/git-setup.md) before the first backup. Then
-preview the supported configuration profile:
+preview the supported configuration profile. A new config needs an explicit
+owner (`sync-owner-required` otherwise); `obsidian-git` is the default and adds no
+`sync` key:
 
 ```sh
-obsidian-second-brain setup --vault "$VAULT" --configure
+obsidian-second-brain setup --vault "$VAULT" --configure --sync-owner obsidian-git
 ```
 
 Review the selected configuration/plugin differences and ignore additions,
 then confirm this separate plan:
 
 ```sh
-obsidian-second-brain setup --vault "$VAULT" --configure --apply --confirm 'PASTE_CONFIGURE_HASH_HERE'
+obsidian-second-brain setup --vault "$VAULT" --configure --sync-owner obsidian-git --apply --confirm 'PASTE_CONFIGURE_HASH_HERE'
 ```
 
 The reviewed configuration selects the vault and adds derived-state exclusions.
 It proposes defaults only when the Obsidian Git profile is missing; existing
 profiles, including schedules and push policy, are left unchanged. Private
-settings and preimages are bound to the plan hash but not printed.
+settings and preimages are bound to the plan hash but not printed. An existing
+config keeps its stored owner when `--sync-owner` is omitted.
 
 **Upgrading from 3.x:** [finish pending work first](docs/setup.md#selected-config-and-repair).
 Then remove `features.autoCommit` and `features.toc` from the selected
 integration config after reviewing the edit and before upgrading.
 They are rejected by name. Preserve all unrelated fields, including any active
-`pi` settings. Obsidian Git remains the sole version-control owner.
+`pi` settings. In `obsidian-git` mode Obsidian Git remains the sole
+version-control owner.
 
 The default config is `~/.config/obsidian-second-brain/properties.json`.
 `OBSIDIAN_AGENT_CONFIG` selects another file; `OBSIDIAN_VAULT_PATH` selects a
@@ -148,6 +161,38 @@ config pointing to a different vault. Re-preview when inspected files change.
 Add `--json` for machine-readable plans; each result also reports the
 readiness stage and next safe step without running it. See
 [the setup guide](docs/setup.md) for migration and prerequisite diagnostics.
+
+## Sync modes
+
+`sync.owner` in the integration config says who syncs the vault. The package never
+syncs in any mode; the value only decides where its own state lives and which checks
+run.
+
+| `sync.owner` | Vault synced by | Package state | Git and Obsidian checks |
+| --- | --- | --- | --- |
+| `obsidian-git` (default when absent) | Obsidian Git | `<vault>/.vault-meta/` | Git-ignore and plugin checks apply |
+| `external` | Another tool, such as Google Drive for desktop | `${XDG_STATE_HOME:-~/.local/state}/obsidian-second-brain/vaults/<id>/`, outside the vault | None; Obsidian optional |
+| `none` | Nothing (local disk only) | Same as `external` | None; Obsidian optional |
+
+For `external` and `none`, setup runs a filesystem probe in the vault first,
+records a state marker, and never writes `.vault-meta`, `.gitignore` or
+`.obsidian`. `doctor` adds a `sync` section and advisories (orphaned state,
+Drive conflict copies, online-only pages). Switching from `obsidian-git` is
+supported; going back is not supported. Use one config per vault, selected
+with `OBSIDIAN_AGENT_CONFIG`. The walkthrough, recovery and limitations are in
+[Choosing a sync owner](docs/setup.md#choosing-a-sync-owner).
+
+| Environment | Status |
+| --- | --- |
+| `obsidian-git` on macOS or Linux | fixture-tested in CI (the plugin itself is not run) |
+| `external` or `none` on a local macOS or Linux filesystem | fixture-tested in CI |
+| `external` with Google Drive for desktop on macOS | probe-verified (not CI-tested) |
+| `external` with other sync tools or filesystems | unverified; run `doctor --probe-filesystem DIR` first |
+
+"Probe-verified" means the filesystem probe passes on a macOS Drive for desktop
+folder (a File Provider folder on the APFS system volume); no CI job runs there.
+Use one writing machine for a Drive vault. The package has no backup feature:
+recover a bad write with Drive's version history.
 
 ## Work from any folder
 
@@ -235,14 +280,14 @@ command changes during an agent run (one that used `bash`) are detected at its e
 comparing source hashes with a snapshot taken before its first `bash` command, then
 finalized (navigation, log, index) and secret-scanned; a bash command that writes
 under `wiki/` gets a non-blocking warning pointing to `write`/`edit`. Edits made
-between sessions (Obsidian, Git sync) are not logged: session start rebuilds a missing
-or stale BM25 index (derived cache only, and only when Git ignores it), and navigation
+between sessions (Obsidian, Git sync, a cloud drive) are not logged: session start rebuilds a missing
+or stale BM25 index (derived cache only; in `obsidian-git` mode only when Git ignores it), and navigation
 catches up at the next finalize. With `features.autoRecall` on but not ready, session
 start says why once. With the opt-in `features.autoRecall.hybrid`, recall also reorders
 its BM25 candidates with the semantic cache inside the same deadline. See [docs/setup.md](docs/setup.md#local-retrieval).
 Failed changed pages are retained for repair; an unrelated historical defect is not a vault-wide veto.
-Unrelated startup/read-only shutdown does not regenerate navigation, the log or pages. Obsidian
-Git handles version control independently. The integration never commits,
+Unrelated startup/read-only shutdown does not regenerate navigation, the log or pages. Whatever
+syncs the vault (Obsidian Git by default) does so independently. The integration never commits,
 pulls, or pushes.
 
 ## Query and diagnose
@@ -356,7 +401,8 @@ node "$PLUGIN_DIR/scripts/obsidian-second-brain.mjs" build --vault "$VAULT"
 node "$PLUGIN_DIR/scripts/obsidian-second-brain.mjs" search "query terms" --vault "$VAULT"
 ```
 
-The derived cache lives under `.vault-meta/retrieval/`. Keep it and
+The derived cache lives under `.vault-meta/retrieval/` (in the state folder outside
+the vault for `external` and `none`). In `obsidian-git` mode keep it and
 `.vault-meta/lifecycle/` effectively ignored in Git. Lifecycle refresh uses
 package-owned scripts; a missing/corrupt cache falls back to generated index
 navigation. Vault-local helper copying is no longer supported; use the active package's
@@ -461,7 +507,7 @@ npm run test:package
 npm run test:pi-runtime -- --require-runtime
 claude plugin validate .
 bash tests/install-smoke.sh
-bash -n hooks/obsidian-session.sh tests/install-smoke.sh
+bash -n hooks/wiki-session.sh tests/install-smoke.sh
 shellcheck tests/install-smoke.sh
 ```
 

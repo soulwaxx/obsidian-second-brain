@@ -182,10 +182,10 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
   // Tool names, descriptions and input schemas match the Pi registrations.
   const { Type } = await import("typebox");
   globalThis.__mcpType = Type;
-  const extensionSource = fs.readFileSync(path.join(root, "extensions/obsidian.ts"), "utf8")
+  const extensionSource = fs.readFileSync(path.join(root, "extensions/wiki.ts"), "utf8")
     .replace('import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";', "type ExtensionAPI = unknown;")
     .replace('import { Type } from "typebox";', "const Type = (globalThis as any).__mcpType;");
-  const extensionFile = path.join(tmp, "extensions/obsidian.ts");
+  const extensionFile = path.join(tmp, "extensions/wiki.ts");
   fs.mkdirSync(path.dirname(extensionFile));
   fs.writeFileSync(extensionFile, extensionSource);
   const piTools = [];

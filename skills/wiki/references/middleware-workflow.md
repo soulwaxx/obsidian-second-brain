@@ -37,6 +37,17 @@ python3 <package-root>/scripts/wiki_lifecycle.py record --vault <vault-root> --c
 
 This retains changed pages for batch finalization and repair. Do not duplicate
 these calls for file tools whose integration already performs them.
+
+These helpers, `finalize`, the index build and `okf_mw/sync.py` first compare the
+selected integration config's `sync.owner` with where the vault keeps its state.
+They read that config as the hook does (`--config <path>` when given, else
+`OBSIDIAN_AGENT_CONFIG`, else the standard user config; nothing is compared when
+no config file exists). On a disagreement (`state-layout-missing`, `-unexpected`,
+`-mismatch`, `-unsafe`, `-invalid`) they refuse and write nothing. Do not edit or
+remove `sync.owner` to clear it: run the package `doctor` and follow the reviewed
+setup action it names.
+A middleware copy that sits outside the package cannot read the config, so it
+refuses (`state-layout-unavailable`) whenever a selected config file exists.
 `<package-root>` is the directory containing this package's `scripts/` and
 `hooks/`; `<skill-dir>` is its `skills/wiki/` directory.
 

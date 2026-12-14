@@ -39,5 +39,5 @@ Let the lifecycle finalize validated writes, generated navigation, and the
 update log. Follow the manual middleware workflow in `../SKILL.md` if the
 integration is unavailable. An MCP-only agent files only through the reviewed
 batch flow in [tool-surface.md](tool-surface.md); its server runs the same
-checks. Never write `wiki/log.md`; Obsidian Git owns
+checks. Never write `wiki/log.md`; the vault's sync owner (Obsidian Git by default) owns
 commits and synchronization.

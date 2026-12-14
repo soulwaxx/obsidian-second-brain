@@ -742,7 +742,7 @@ import module_loading
 real_load = module_loading.load_source
 def hooked_load(name, path):
     module = real_load(name, path)
-    if name == "obsidian_cli_source_drift":
+    if name == "wiki_cli_source_drift":
         real_read = module._read_page
         fired = False
         def read_and_remap(vault, relative):
@@ -1135,7 +1135,7 @@ import module_loading
 real_load = module_loading.load_source
 def hooked_load(name, path):
     module = real_load(name, path)
-    if name == "obsidian_cli_source_drift":
+    if name == "wiki_cli_source_drift":
         baseline = module.BASELINES
         real_stat = baseline.os.stat
         fired = False
@@ -1175,7 +1175,7 @@ import module_loading
 real_load = module_loading.load_source
 def hooked_load(name, path):
     module = real_load(name, path)
-    if name == "obsidian_cli_source_drift":
+    if name == "wiki_cli_source_drift":
         baseline = module.BASELINES
         real_open = baseline.os.open
         fired = False
@@ -1220,7 +1220,7 @@ import module_loading
 real_load = module_loading.load_source
 def hooked_load(name, path):
     module = real_load(name, path)
-    if name == "obsidian_cli_source_drift":
+    if name == "wiki_cli_source_drift":
         baseline = module.BASELINES
         real_sha256 = baseline.hashlib.sha256
         fired = False

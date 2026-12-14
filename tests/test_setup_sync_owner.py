@@ -1,0 +1,467 @@
+#!/usr/bin/env python3
+"""`setup --sync-owner`: external/none owners keep every package-written file outside the vault.
+
+Everything runs under a temporary HOME, XDG_STATE_HOME and OBSIDIAN_AGENT_CONFIG.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+CLI = SCRIPTS / "obsidian-second-brain.py"
+BOOTSTRAP = SCRIPTS / "bootstrap-vault.py"
+sys.path.insert(0, str(SCRIPTS))
+from module_loading import load_source  # noqa: E402
+
+JOURNAL = b'{"schema":1,"entries":{"wiki/index.md":{"post":"abc"}}}\n'
+
+
+def snapshot(*roots: Path) -> dict:
+    result = {}
+    for root in roots:
+        if not root.exists():
+            continue
+        for path in sorted([root, *root.rglob("*")]):
+            digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() and not path.is_symlink() else "dir"
+            result[str(path)] = digest
+    return result
+
+
+class SyncOwnerSetupTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name).resolve()
+        self.vault = self.root / "vault"
+        self.config = self.root / "cfg" / "properties.json"
+        self.state = self.root / "state"
+        self.env = {**os.environ, "HOME": str(self.root / "home"), "XDG_STATE_HOME": str(self.state),
+                    "OBSIDIAN_AGENT_CONFIG": str(self.config), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        self.env.pop("OBSIDIAN_VAULT_PATH", None)
+        patcher = mock.patch.dict(os.environ, self.env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.temp.cleanup)
+        self.bootstrap = load_source("osb_sync_owner_bootstrap", str(BOOTSTRAP))
+        self.layout = self.bootstrap.state_layout
+
+    # -- helpers -------------------------------------------------------------
+    def cli(self, *args):
+        result = subprocess.run([sys.executable, str(CLI), "setup", "--vault", str(self.vault), *args, "--json"],
+                                env=self.env, text=True, capture_output=True, cwd=self.root)
+        return result, json.loads(result.stdout)
+
+    def direct(self, *args):
+        return subprocess.run([sys.executable, str(BOOTSTRAP), "--vault", str(self.vault), *args],
+                              env=self.env, text=True, capture_output=True, cwd=self.root)
+
+    def preview(self, *args):
+        result, output = self.cli(*args)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return output
+
+    def apply(self, *args):
+        output = self.preview(*args)
+        result, applied = self.cli(*args, "--apply", "--confirm", output["planHash"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return output, applied
+
+    def write_config(self, value):
+        self.config.parent.mkdir(parents=True, exist_ok=True)
+        self.config.write_text(json.dumps(value), encoding="utf-8")
+
+    def state_dir(self) -> Path:
+        return self.layout.external_root(self.vault)
+
+    def marker_owner(self):
+        return json.loads((self.state_dir() / "vault.json").read_text())["syncOwner"]
+
+    def git_vault_with_journal(self):
+        self.vault.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(self.vault)], check=True, env=self.env)
+        (self.vault / ".git" / "okf-index-ownership.json").write_bytes(JOURNAL)
+        meta = self.vault / ".vault-meta" / "retrieval"
+        meta.mkdir(parents=True)
+        (meta / "bm25.json").write_text("{}")
+        self.write_config({"vaultPath": str(self.vault), "custom": 1})
+
+    # -- rule 1 and 2: new versus existing config ----------------------------
+    def test_new_config_requires_an_owner_and_names_the_choices(self):
+        self.vault.mkdir()
+        before = snapshot(self.vault, self.config.parent, self.state)
+        result, error = self.cli("--configure")
+        self.assertEqual((result.returncode, error["code"]), (1, "sync-owner-required"))
+        for owner in ("obsidian-git", "external", "none"):
+            self.assertIn(owner, error["error"])
+        direct = self.direct("--configure")
+        self.assertEqual(direct.returncode, 1)
+        self.assertIn("sync-owner-required", direct.stderr)
+        self.assertEqual(snapshot(self.vault, self.config.parent, self.state), before)
+        # Scaffold-only never creates a config, so it needs no owner.
+        self.assertEqual(self.cli()[0].returncode, 0)
+
+    def test_existing_config_keeps_its_value_and_never_gains_the_key(self):
+        self.vault.mkdir()
+        plugin = self.vault / ".obsidian/plugins/obsidian-git"
+        plugin.mkdir(parents=True)
+        (plugin / "manifest.json").write_text('{"id":"obsidian-git","version":"2.39.0"}')
+        (plugin / "data.json").write_text("{}")
+        (self.vault / ".obsidian/community-plugins.json").write_text('["obsidian-git"]')
+        self.write_config({"vaultPath": None})
+        plan = self.bootstrap.plan_for(self.vault, self.config, configure=True)
+        self.assertNotIn("sync.owner", plan["configDifferences"])
+        self.assertNotIn("syncOwner", plan)
+        self.assertNotIn("sync", json.loads(plan["writes"][0]["content"]))
+        # The flag equal to the stored (default) value changes nothing, not even the plan hash.
+        same = self.bootstrap.plan_for(self.vault, self.config, configure=True, sync_owner="obsidian-git")
+        self.assertEqual(self.bootstrap.digest(same), self.bootstrap.digest(plan))
+
+    def test_stored_external_owner_is_kept_without_the_flag(self):
+        self.apply("--configure", "--sync-owner", "none")
+        self.assertEqual(self.preview("--configure")["plan"]["syncOwner"]["owner"], "none")
+        self.assertEqual(self.marker_owner(), "none")
+
+    # -- rule 3: explicit change and plan hash --------------------------------
+    def test_plan_hash_covers_the_resulting_owner(self):
+        self.vault.mkdir()
+        self.write_config({"vaultPath": str(self.vault), "sync": {"owner": "obsidian-git", "other": 1}})
+        plans = {owner: self.bootstrap.plan_for(self.vault, self.config, configure=True, sync_owner=owner)
+                 for owner in ("external", "none")}
+        self.assertNotEqual(self.bootstrap.digest(plans["external"]), self.bootstrap.digest(plans["none"]))
+        self.assertEqual(plans["none"]["configDifferences"]["sync.owner"], {"from": "obsidian-git", "to": "none"})
+        written = json.loads(plans["none"]["writes"][0]["content"])
+        self.assertEqual(written["sync"], {"owner": "none", "other": 1})
+        # Scaffold-only changes the marker, never the config, and still binds the owner.
+        scaffold = {owner: self.bootstrap.digest(self.bootstrap.plan_for(self.vault, self.config, sync_owner=owner))
+                    for owner in ("external", "none")}
+        self.assertNotEqual(scaffold["external"], scaffold["none"])
+
+    # -- rule 4: external never touches .obsidian, .gitignore, Git, .vault-meta
+    def test_external_apply_on_a_non_git_vault_without_obsidian(self):
+        preview, applied = self.apply("--configure", "--sync-owner", "external")
+        probe = preview["plan"]["filesystemProbe"]
+        self.assertIn("temporary", probe["note"])
+        self.assertTrue(applied["filesystemProbe"]["allOk"])
+        self.apply("--sync-owner", "external")
+        self.assertEqual(self.marker_owner(), "external")
+        self.assertEqual(json.loads(self.config.read_text()), {"vaultPath": str(self.vault), "sync": {"owner": "external"}})
+        self.assertTrue((self.vault / "wiki/index.md").is_file() and (self.vault / "wiki/quickstart.md").is_file())
+        for name in (".obsidian", ".gitignore", ".vault-meta", ".git"):
+            self.assertFalse((self.vault / name).exists(), name)
+        self.assertEqual(sorted(path.name for path in self.vault.iterdir()), ["wiki"], "the probe directory is removed")
+        self.assertTrue((self.state_dir() / "okf-index-ownership.json").is_file())
+        # Repeat run: nothing to do, and nothing to probe.
+        for args in (("--configure",), ()):
+            repeat = self.preview(*args)["plan"]
+            self.assertEqual((repeat["directories"], repeat["writes"]), ([], []))
+            self.assertNotIn("filesystemProbe", repeat)
+            self.assertEqual(repeat["syncOwner"]["markerAction"], "none")
+
+    def test_external_configure_runs_no_git_and_reads_no_obsidian(self):
+        self.git_vault_with_journal()
+        (self.vault / ".obsidian").mkdir()
+        (self.vault / ".obsidian" / "community-plugins.json").write_text("not json")
+        ignore = self.vault / ".gitignore"
+        ignore.write_text("keep\n")
+        real_run = subprocess.run
+        calls = []
+
+        def spy(argv, *args, **kwargs):
+            calls.append(list(argv))
+            return real_run(argv, *args, **kwargs)
+
+        reads = []
+        real_read_text = Path.read_text
+
+        def spy_read(path, *args, **kwargs):
+            reads.append(str(path))
+            return real_read_text(path, *args, **kwargs)
+
+        with mock.patch.object(subprocess, "run", spy), mock.patch.object(Path, "read_text", spy_read):
+            plan = self.bootstrap.plan_for(self.vault, self.config, configure=True, sync_owner="external")
+        self.assertFalse(plan["ignoreDiffs"] or plan["ignoreDiagnostics"] or plan["profileDiffs"])
+        self.assertFalse([item for item in plan["writes"] if item["path"] != str(self.config)])
+        # Only the read-only rev-parse that locates the journal to copy; no ignore or tracked-file probe.
+        self.assertEqual([argv[3] for argv in calls if argv[0] == "git" and argv[3] != "rev-parse"], [], calls)
+        self.assertFalse([path for path in reads if "/.obsidian/" in path or path.endswith(".gitignore")], reads)
+        self.apply("--configure", "--sync-owner", "external")
+        self.assertEqual(ignore.read_text(), "keep\n")
+        self.assertEqual((self.vault / ".obsidian" / "community-plugins.json").read_text(), "not json")
+
+    def test_probe_failure_writes_nothing_and_runs_before_every_write(self):
+        self.vault.mkdir()
+        output = self.bootstrap.plan_for(self.vault, self.config, sync_owner="external")
+        before = snapshot(self.root)
+        seen = {}
+
+        def failing(directory):
+            seen["state"] = self.state.exists()
+            seen["config"] = self.config.exists()
+            seen["wiki"] = (self.vault / "wiki").exists()
+            return {"allOk": False, "checks": {"hardLink": {"ok": False, "detail": "EPERM: no links"},
+                                               "flockExclusive": {"ok": True, "detail": "fine"}}}
+
+        with mock.patch.object(self.bootstrap.fs_probe, "probe", failing):
+            with self.assertRaises(self.bootstrap.NamedError) as caught:
+                self.bootstrap.apply_plan(output)
+        self.assertEqual(caught.exception.code, "filesystem-probe-failed")
+        self.assertIn("hardLink: EPERM: no links", str(caught.exception))
+        self.assertNotIn("flockExclusive", str(caught.exception))
+        self.assertEqual(seen, {"state": False, "config": False, "wiki": False})
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_probe_refusal_through_the_cli_names_the_code(self):
+        self.vault.mkdir()
+        output = self.preview("--sync-owner", "none")
+        module = load_source("osb_sync_owner_cli", str(CLI))
+        failing = {"allOk": False, "checks": {"atomicReplace": {"ok": False, "detail": "boom"}}}
+        bootstrap = module.load_source("wiki_cli_bootstrap", str(BOOTSTRAP))
+        with mock.patch.object(bootstrap.fs_probe, "probe", return_value=failing):
+            with self.assertRaises(module.SetupError) as caught:
+                module.setup(str(self.vault), False, True, output["planHash"], "none")
+        self.assertEqual(caught.exception.code, "filesystem-probe-failed")
+        self.assertFalse(self.state.exists())
+
+    def test_failure_after_the_state_layout_removes_what_this_run_created(self):
+        self.vault.mkdir()
+        plan = self.bootstrap.plan_for(self.vault, self.config, configure=True, sync_owner="external")
+        with mock.patch.object(self.bootstrap, "_directory_fd", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.bootstrap.apply_plan(plan)
+        self.assertFalse((self.state_dir() / "vault.json").exists())
+        self.assertFalse(self.state_dir().exists())
+        self.assertFalse(self.config.exists())
+
+    def test_external_scaffold_without_the_flag_keeps_todays_obsidian_directory(self):
+        self.vault.mkdir()
+        plan = self.bootstrap.plan_for(self.vault, self.config)
+        self.assertIn(str(self.vault / ".obsidian"), plan["directories"])
+        self.assertNotIn("syncOwner", plan)
+        self.assertNotIn("filesystemProbe", plan)
+
+    # -- rule 5: switching an existing Git vault -------------------------------
+    def test_switch_copies_the_git_journal_byte_for_byte(self):
+        self.git_vault_with_journal()
+        original = self.vault / ".git" / "okf-index-ownership.json"
+        guarded = (snapshot(self.vault / ".vault-meta"), original.read_bytes())
+        preview, applied = self.apply("--configure", "--sync-owner", "external")
+        copy = preview["plan"]["ownershipJournalCopy"]
+        self.assertEqual((copy["source"], copy["destination"], copy["sha256"]),
+                         (str(original), str(self.state_dir() / "okf-index-ownership.json"), hashlib.sha256(JOURNAL).hexdigest()))
+        self.assertEqual((self.state_dir() / "okf-index-ownership.json").read_bytes(), JOURNAL)
+        self.assertEqual((snapshot(self.vault / ".vault-meta"), original.read_bytes()), guarded)
+        self.assertEqual(json.loads(self.config.read_text())["sync"], {"owner": "external"})
+        self.assertEqual(json.loads(self.config.read_text())["custom"], 1)
+        self.assertFalse((self.vault / ".gitignore").exists())
+        self.assertEqual(self.marker_owner(), "external")
+        repeat = self.preview("--configure")["plan"]
+        self.assertEqual((repeat["directories"], repeat["writes"]), ([], []))
+        self.assertNotIn("ownershipJournalCopy", repeat)
+
+    def test_switch_copies_the_vault_meta_journal_of_a_non_git_vault(self):
+        self.vault.mkdir()
+        meta = self.vault / ".vault-meta"
+        meta.mkdir()
+        (meta / "okf-index-ownership.json").write_bytes(JOURNAL)
+        (meta / "okf-index-ownership.lock").write_bytes(b"")
+        self.write_config({"vaultPath": str(self.vault)})
+        guarded = snapshot(meta)
+        self.apply("--configure", "--sync-owner", "none")
+        self.assertEqual((self.state_dir() / "okf-index-ownership.json").read_bytes(), JOURNAL)
+        self.assertEqual(snapshot(meta), guarded)
+
+    def test_switch_without_a_journal_copies_nothing(self):
+        self.vault.mkdir()
+        self.write_config({"vaultPath": str(self.vault)})
+        preview, _ = self.apply("--configure", "--sync-owner", "external")
+        self.assertNotIn("ownershipJournalCopy", preview["plan"])
+        self.assertFalse((self.state_dir() / "okf-index-ownership.json").exists())
+
+    def test_a_different_journal_in_the_state_directory_is_a_conflict(self):
+        self.git_vault_with_journal()
+        self.state_dir().mkdir(parents=True)
+        (self.state_dir() / "okf-index-ownership.json").write_bytes(b"other\n")
+        before = snapshot(self.root)
+        result, error = self.cli("--configure", "--sync-owner", "external")
+        self.assertEqual((result.returncode, error["code"]), (1, "ownership-journal-conflict"))
+        self.assertEqual(snapshot(self.root), before)
+        # An identical journal is accepted and nothing is copied.
+        (self.state_dir() / "okf-index-ownership.json").write_bytes(JOURNAL)
+        self.assertNotIn("ownershipJournalCopy", self.preview("--configure", "--sync-owner", "external")["plan"])
+
+    def test_journal_changing_after_the_preview_is_refused_without_writes(self):
+        self.git_vault_with_journal()
+        plan = self.bootstrap.plan_for(self.vault, self.config, configure=True, sync_owner="external")
+        (self.vault / ".git" / "okf-index-ownership.json").write_bytes(JOURNAL + b"x")
+        before = snapshot(self.root)
+        with self.assertRaises(ValueError):
+            self.bootstrap.apply_plan(plan)
+        self.assertEqual(snapshot(self.root), before)
+
+    # -- rule 6: downgrade and external <-> none -------------------------------
+    def test_back_to_obsidian_git_is_refused(self):
+        self.apply("--configure", "--sync-owner", "external")
+        before = snapshot(self.root)
+        for args in (("--configure", "--sync-owner", "obsidian-git"), ("--sync-owner", "obsidian-git")):
+            result, error = self.cli(*args)
+            self.assertEqual((result.returncode, error["code"]), (1, "sync-owner-downgrade-unsupported"))
+            self.assertIn("is not supported", error["error"])
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_external_and_none_can_switch_and_the_marker_follows(self):
+        self.apply("--configure", "--sync-owner", "external")
+        preview, _ = self.apply("--configure", "--sync-owner", "none")
+        self.assertEqual(preview["plan"]["syncOwner"]["markerAction"], "update")
+        self.assertEqual(self.marker_owner(), "none")
+        self.assertEqual(json.loads(self.config.read_text())["sync"]["owner"], "none")
+        self.assertEqual(self.preview("--configure", "--sync-owner", "none")["plan"]["writes"], [])
+
+    def test_a_marker_without_config_is_repaired_by_the_stored_owner(self):
+        # What doctor's state-layout-missing action runs: configure with the stored owner.
+        self.vault.mkdir()
+        self.write_config({"vaultPath": str(self.vault), "sync": {"owner": "external"}})
+        preview, _ = self.apply("--configure", "--sync-owner", "external")
+        self.assertEqual((preview["plan"]["writes"], preview["plan"]["syncOwner"]["markerAction"]), ([], "create"))
+        self.assertEqual(self.marker_owner(), "external")
+
+    # -- rule 8: obsidian-git is untouched ---------------------------------------
+    def test_obsidian_git_scaffold_plan_is_unchanged_by_the_new_code(self):
+        self.vault.mkdir()
+        plan = self.bootstrap.plan_for(self.vault, self.config)
+        self.assertFalse({"syncOwner", "filesystemProbe", "ownershipJournalCopy"} & plan.keys())
+        self.assertIs(plan["pluginReady"], False)
+
+    def test_human_preview_states_the_probe_and_the_copy(self):
+        self.git_vault_with_journal()
+        result = subprocess.run([sys.executable, str(CLI), "setup", "--vault", str(self.vault), "--configure",
+                                 "--sync-owner", "external"], env=self.env, text=True, capture_output=True, cwd=self.root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Filesystem probe:", result.stdout)
+        self.assertIn("Copy ownership journal (original kept)", result.stdout)
+        self.assertIn("--configure --sync-owner external --apply --confirm", result.stdout)
+
+    # -- the stored owner belongs to the vault its config selects ----------------
+    def other_vault_config(self, owner="external"):
+        other = self.root / "other vault"
+        other.mkdir(exist_ok=True)
+        self.vault.mkdir(exist_ok=True)
+        self.write_config({"vaultPath": str(other), "sync": {"owner": owner}})
+        return other
+
+    def test_an_owner_is_not_inherited_from_another_vaults_config(self):
+        self.other_vault_config()
+        plan = self.bootstrap._owner_plan(self.vault, self.config, False, None)
+        self.assertEqual((plan["effective"], plan["stored"]), ("obsidian-git", None))
+        configured = self.bootstrap._owner_plan(self.vault, self.config, True, None)
+        self.assertEqual((configured["effective"], configured["stored"]), ("obsidian-git", None))
+        # Today's refusal of a config that selects another vault is unchanged, and nothing was written.
+        before = snapshot(self.root)
+        result, error = self.cli()
+        self.assertEqual((result.returncode, "points elsewhere" in error["error"]), (1, True))
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_the_flag_is_not_checked_against_another_vaults_config_or_marker(self):
+        other = self.other_vault_config()
+        self.layout.create_external(other, "external")
+        plan = self.bootstrap._owner_plan(self.vault, self.config, False, "obsidian-git")  # no downgrade refusal: not this vault's
+        self.assertEqual(plan["effective"], "obsidian-git")
+        self.bootstrap.require_sync_owner(self.config, False, "none", self.vault)  # no mismatch against the other vault
+        self.layout.create_external(self.vault, "external")
+        with self.assertRaises(self.bootstrap.NamedError) as caught:
+            self.bootstrap._owner_plan(self.vault, self.config, False, "obsidian-git")
+        self.assertEqual(caught.exception.code, "sync-owner-downgrade-unsupported")
+
+    def test_an_unsafe_state_root_refuses_obsidian_git_when_the_owner_is_unknown(self):
+        self.vault.mkdir()
+        self.layout.create_external(self.vault, "external")
+        app = self.state / "obsidian-second-brain"
+        moved = self.root / "moved-app"
+        app.rename(moved)
+        app.symlink_to(moved, target_is_directory=True)
+        # No config for this vault: its marker cannot be read safely, so the owner is unknown and setup refuses.
+        with self.assertRaises(self.bootstrap.NamedError) as caught:
+            self.bootstrap._owner_plan(self.vault, self.config, False, "obsidian-git")
+        self.assertEqual(caught.exception.code, "state-layout-unsafe")
+        self.assertFalse((self.vault / ".vault-meta").exists())
+        # This vault's own obsidian-git config keeps tolerating the unsafe root, as for every obsidian-git write.
+        self.write_config({"vaultPath": str(self.vault)})
+        plan = self.bootstrap._owner_plan(self.vault, self.config, False, "obsidian-git")
+        self.assertEqual(plan["effective"], "obsidian-git")
+
+    def test_the_same_vault_is_compared_by_canonical_real_path(self):
+        self.vault.mkdir()
+        link = self.root / "link to vault"
+        link.symlink_to(self.vault, target_is_directory=True)
+        self.write_config({"vaultPath": str(link) + "/", "sync": {"owner": "external"}})
+        plan = self.bootstrap._owner_plan(self.vault, self.config, False, None)
+        self.assertEqual((plan["effective"], plan["stored"]), ("external", "external"))
+        # A config that selects no vault yet is inherited only by --configure, which retargets it and keeps its sync block.
+        self.write_config({"vaultPath": None, "sync": {"owner": "none"}})
+        self.assertEqual(self.bootstrap._owner_plan(self.vault, self.config, False, None)["effective"], "obsidian-git")
+        self.assertEqual(self.bootstrap._owner_plan(self.vault, self.config, True, None)["effective"], "none")
+
+    def test_a_scaffold_flag_that_differs_from_this_vaults_stored_owner_is_refused(self):
+        self.vault.mkdir()
+        for stored, flag in ((None, "external"), ("obsidian-git", "none"), ("external", "none"), ("none", "external")):
+            with self.subTest(stored=stored, flag=flag):
+                value = {"vaultPath": str(self.vault)}
+                if stored is not None:
+                    value["sync"] = {"owner": stored}
+                self.write_config(value)
+                before = snapshot(self.root)
+                for run in (lambda: self.cli("--sync-owner", flag), lambda: (self.direct("--sync-owner", flag), None)):
+                    outcome = run()
+                    if outcome[1] is not None:
+                        self.assertEqual((outcome[0].returncode, outcome[1]["code"]), (1, "sync-owner-config-mismatch"))
+                        self.assertIn("--configure", outcome[1]["error"])
+                    else:
+                        self.assertEqual(outcome[0].returncode, 1)
+                        self.assertIn("sync-owner-config-mismatch", outcome[0].stderr)
+                self.assertEqual(snapshot(self.root), before, "refusal wrote nothing, not even a marker")
+                self.assertFalse(self.state.exists())
+        # --configure is the way to change it, and the same value stays accepted.
+        self.write_config({"vaultPath": str(self.vault), "sync": {"owner": "external"}})
+        self.apply("--sync-owner", "external")
+        self.assertEqual(self.marker_owner(), "external")
+        self.apply("--configure", "--sync-owner", "none")
+        self.assertEqual((self.marker_owner(), json.loads(self.config.read_text())["sync"]["owner"]), ("none", "none"))
+
+    def test_vault_collisions_are_reported_before_a_symlinked_config_path(self):
+        self.vault.mkdir()
+        (self.vault / "wiki").write_text("a file where the wiki directory belongs")
+        real = self.root / "real cfg"
+        real.mkdir()
+        (real / "properties.json").write_text("{}")
+        linked = self.root / "linked cfg"
+        linked.symlink_to(real, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "collision: .*wiki exists and is not a directory"):
+            self.bootstrap.plan_for(self.vault, linked / "properties.json")
+        (self.vault / "wiki").unlink()
+        with self.assertRaisesRegex(ValueError, "refusing symlinked agent config path"):
+            self.bootstrap.plan_for(self.vault, linked / "properties.json")
+
+    # -- a probe folder that cannot be removed is a failed probe -------------------
+    def test_a_probe_folder_that_cannot_be_removed_refuses_apply_and_names_it(self):
+        self.vault.mkdir()
+        plan = self.bootstrap.plan_for(self.vault, self.config, configure=True, sync_owner="external")
+        before = snapshot(self.config.parent, self.state)
+        with mock.patch.object(self.bootstrap.fs_probe.shutil, "rmtree", side_effect=OSError(13, "Permission denied")):
+            with self.assertRaises(self.bootstrap.NamedError) as caught:
+                self.bootstrap.apply_plan(plan)
+        self.assertEqual(caught.exception.code, "filesystem-probe-failed")
+        leftovers = [path.name for path in self.vault.iterdir() if path.name.startswith(".osb-fs-probe-")]
+        self.assertEqual(len(leftovers), 1)
+        self.assertIn(leftovers[0], caught.exception.detail)
+        self.assertIn("cleanup", caught.exception.detail)
+        self.assertEqual(snapshot(self.config.parent, self.state), before, "no marker, config or scaffold was written")
+        self.assertFalse((self.vault / "wiki").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -25,7 +25,7 @@ CLI_MODULE = load_source("doctor_readiness_cli", str(CLI))
 
 LEGACY_KEYS = {"config", "dependencies", "vault"}
 VAULT_KEYS = {"batches"}
-NEW_KEYS = {"schemaVersion", "capabilities", "readiness", "autoRecall", "semantic", "connect", "pi", "okfUpgrade"}
+NEW_KEYS = {"schemaVersion", "capabilities", "readiness", "autoRecall", "semantic", "connect", "pi", "okfUpgrade", "sync"}
 OKF_UPGRADE_KEYS = {"declared", "target", "skipped", "ready", "complete", "reason", "pagesScanned", "counts", "informational", "nextActions"}
 OKF_BLOCKING = {"statusOutOfVocabulary", "legacySources", "sourcesWithoutResource", "naiveTimestamps", "verifiedMissingByAt", "fallbackOnlyPaths"}
 DEPENDENCY_KEYS = {"python", "pythonMinimum", "pythonSupported", "pythonError", "pyyaml", "git"}
@@ -183,7 +183,7 @@ class DoctorReadinessTests(unittest.TestCase):
             else:
                 # Setup suggestions are previews only: never --apply/--confirm.
                 self.assertEqual(argv[2:4], ["setup", "--vault"])
-                self.assertIn(argv[5:], ([], ["--configure"]))
+                self.assertIn(argv[5:], ([], ["--configure"], ["--configure", "--sync-owner"], ["--configure", "--sync-owner", "obsidian-git"]))
                 self.assertEqual(action["code"], "preview-configure" if argv[5:] else "preview-scaffold")
                 self.assertFalse(action["mutates"])
                 self.assertEqual(action["env"], {"OBSIDIAN_AGENT_CONFIG": str(self.config)})
@@ -362,7 +362,10 @@ class DoctorReadinessTests(unittest.TestCase):
         report = self.doctor("--vault", str(self.vault))
         self.assertEqual((report["readiness"]["stage"], report["readiness"]["reason"]), ("workflow", "config-missing"))
         self.assertEqual(self.codes(report), ["preview-configure"])
-        self.assertEqual(report["readiness"]["nextActions"][0]["argv"][2:], ["setup", "--vault", str(self.vault), "--configure"])
+        # Not a Git worktree: a new config needs the user's explicit sync owner, so the preview is a manual step.
+        configure = report["readiness"]["nextActions"][0]
+        self.assertEqual(configure["argv"][2:], ["setup", "--vault", str(self.vault), "--configure", "--sync-owner"])
+        self.assertEqual((configure["manual"], configure["choices"]), (True, ["obsidian-git", "external", "none"]))
         states = self.states(report)
         self.assertEqual(states["spanReads"], ("ready", None))
         self.assertEqual(states["lexicalSearch"], ("unavailable", "index-missing"))

@@ -23,7 +23,7 @@ fs.mkdirSync(caller, { recursive: true });
 fs.mkdirSync(home, { recursive: true });
 const config = path.join(tmp, "properties.json");
 fs.writeFileSync(config, JSON.stringify({ vaultPath: vault, features: { guard: true } }));
-const hook = path.resolve("hooks/obsidian-session.sh");
+const hook = path.resolve("hooks/wiki-session.sh");
 const settings = path.join(tmp, "settings.json");
 fs.writeFileSync(settings, JSON.stringify({ hooks: {
   PreToolUse: [{ matcher: "Write", hooks: [{ type: "command", command: `bash "${hook}" prewrite`, timeout: 15 }] }],

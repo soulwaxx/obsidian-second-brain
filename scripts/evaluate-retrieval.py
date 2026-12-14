@@ -396,7 +396,7 @@ def evaluate(vault, gold, *, live=False, model=None, endpoint="http://127.0.0.1:
             lexical = [(r["path"], r["score"]) for r in response["results"]]
             # CLI exposes up to 100. Fixed comparisons use at most that many;
             # full RRF uses all lexical matches, just as shipped retrieval does.
-            data = CLI.INDEX_MODULE.load_index(vault / CLI.DEFAULT_INDEX, historical=bool(R.projection.date_match(query)))
+            data = CLI.INDEX_MODULE.load_index(CLI.INDEX_MODULE.state_file(vault, CLI.DEFAULT_INDEX), historical=bool(R.projection.date_match(query)))
             full_lexical = [(p, s) for p, s in CLI.INDEX_MODULE.query(data, query)
                             if CLI.INDEX_MODULE.eligible(vault / p, vault)]
             result_depth = max(cutoff, *ks)

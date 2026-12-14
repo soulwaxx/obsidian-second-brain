@@ -63,6 +63,15 @@ def require_valid_config(config: Path) -> None:
         raise BatchError("invalid selected integration config: " + error)
 
 
+def require_state_agreement(vault: Path, config: Path) -> None:
+    """Refuse when the config's sync.owner disagrees with the vault's state layout, before any state is written."""
+    value, error = CONFIG.load_config(Path(config).expanduser().absolute())
+    if error:
+        raise BatchError("invalid selected integration config: " + error)
+    if message := CONFIG.state_agreement(value, vault):
+        raise BatchError(message)
+
+
 def config_identity(config: Path) -> dict[str, str | None]:
     config = config.expanduser().absolute()
     require_valid_config(config)
@@ -517,8 +526,14 @@ def _validate_ledger_operations(vault: Path, operations: list[dict], *, publicat
         records[record["id"]] = record
 
 
+def _batches_path(vault: Path) -> Path:
+    """Batch journals live in the lifecycle directory of the vault's state layout (``.vault-meta`` or external)."""
+    resolved = LIFECYCLE.state_layout(vault)
+    return (resolved.lifecycle if resolved is not None else vault / ".vault-meta/lifecycle") / "batches"
+
+
 def _journal_dir(vault: Path, create: bool) -> Path:
-    path = vault / ".vault-meta/lifecycle/batches"
+    path = _batches_path(vault)
     fd = LIFECYCLE.secure_dir(path, create=create)
     os.close(fd)
     return path
@@ -621,7 +636,7 @@ def _load_journal(vault: Path, batch_id: str) -> dict:
 def completed_cli_replay(vault: Path, cli_plan_hash: str, stable_binding: dict,
                          config: Path) -> dict | None:
     vault = Path(vault).resolve(strict=True)
-    directory = vault / ".vault-meta/lifecycle/batches"
+    directory = _batches_path(vault)
     try:
         dir_fd = LIFECYCLE.secure_dir(directory, create=False)
     except FileNotFoundError:
@@ -697,7 +712,7 @@ def ensure_no_unfinished_ledger_publication(vault: Path, record_ids: set[str],
                                             operations: list[dict] | None = None) -> None:
     vault = Path(vault).resolve(strict=True)
     record_ids = _ledger_dependency_ids(vault, operations or [], record_ids)
-    directory = vault / ".vault-meta/lifecycle/batches"
+    directory = _batches_path(vault)
     try:
         dir_fd = LIFECYCLE.secure_dir(directory, create=False)
     except FileNotFoundError:
@@ -733,7 +748,7 @@ def source_capture_history(vault: Path) -> list[dict[str, Any]]:
     namespace is an empty history, not an instruction to create one.
     """
     vault = Path(vault).resolve(strict=True)
-    directory = vault / ".vault-meta/lifecycle/batches"
+    directory = _batches_path(vault)
     try:
         dir_fd = LIFECYCLE.secure_dir(directory, create=False)
     except FileNotFoundError:
@@ -787,6 +802,7 @@ def source_capture_history(vault: Path) -> list[dict[str, Any]]:
 
 def _approval_plan(vault: Path, bundle: dict, config: Path, authority: str) -> dict:
     require_valid_config(config)
+    require_state_agreement(vault, config)
     vault = Path(vault).resolve(strict=True)
     bundle = validate_bundle(bundle)
     if authority not in AUTHORITIES:
@@ -860,7 +876,7 @@ def batch_status(vault: Path, limit: int = 20) -> dict:
     """Read-only list of unfinished journals for doctor; never creates state or takes the writer lock."""
     vault = Path(vault).resolve(strict=True)
     try:
-        dir_fd = LIFECYCLE.secure_dir(vault / ".vault-meta/lifecycle/batches", create=False)
+        dir_fd = LIFECYCLE.secure_dir(_batches_path(vault), create=False)
     except FileNotFoundError:
         return {"unfinished": [], "unfinishedCount": 0, "unreadable": 0}
     try:
@@ -891,7 +907,7 @@ def batch_for_plan(vault: Path, plan_hash: str, *, field: str = "planHash", auth
     """
     vault = Path(vault).resolve(strict=True)
     try:
-        dir_fd = LIFECYCLE.secure_dir(vault / ".vault-meta/lifecycle/batches", create=False)
+        dir_fd = LIFECYCLE.secure_dir(_batches_path(vault), create=False)
     except OSError as exc:
         raise BatchError("no batch journal exists for this plan hash") from exc
     try:
@@ -1050,7 +1066,7 @@ def _call_lifecycle(vault: Path, path: Path, batch_id: str, action: str,
                 (LIFECYCLE.capture if action == "capture" else LIFECYCLE.record)(args)
         except (LIFECYCLE.LifecycleError, OSError, subprocess.SubprocessError) as exc:
             raise BatchError("lifecycle " + action + " failed: "
-                             + (out.getvalue() + err.getvalue() + f"obsidian lifecycle: {exc}").strip()) from exc
+                             + (out.getvalue() + err.getvalue() + f"wiki lifecycle: {exc}").strip()) from exc
         return
     command = ["finalize", "--vault", str(vault), "--middleware", str(MIDDLEWARE), "--owner", owner]
     if config is not None:
@@ -1376,6 +1392,7 @@ def recover(vault: Path, batch_id: str, config: Path | None = None, *, on_locked
     vault = Path(vault).resolve(strict=True)
     initial = _load_journal(vault, batch_id)
     require_valid_config(config or Path(initial["config"]["path"]))
+    require_state_agreement(vault, config or Path(initial["config"]["path"]))
     _require_approved_config(initial, config)
     with _locked(vault):
         if on_locked is not None:
@@ -1420,6 +1437,7 @@ def rollback(vault: Path, batch_id: str, config: Path | None = None) -> dict:
     vault = Path(vault).resolve(strict=True)
     initial = _load_journal(vault, batch_id)
     require_valid_config(config or Path(initial["config"]["path"]))
+    require_state_agreement(vault, config or Path(initial["config"]["path"]))
     with _locked(vault):
         journal = _load_journal(vault, batch_id)
         require_valid_config(config or Path(journal["config"]["path"]))

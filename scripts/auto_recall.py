@@ -99,7 +99,7 @@ def _hybrid_order(cli, vault: Path, query: str, config: dict[str, Any], pool: li
         outcome["hybrid"] = "skipped: no time left"
         return None
     try:
-        cache_bytes = (vault / cli.RETRIEVAL_MODULE.DEFAULT_CHUNKS).lstat().st_size
+        cache_bytes = cli.INDEX_MODULE.state_file(vault, cli.RETRIEVAL_MODULE.DEFAULT_CHUNKS).lstat().st_size
     except OSError:
         cache_bytes = 0  # missing or unreadable: the search reports it as a fallback
     allowed = int(budget * HYBRID_CACHE_BYTES_PER_SECOND)

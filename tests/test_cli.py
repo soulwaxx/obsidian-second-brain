@@ -100,7 +100,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(selected["vault"], str(self.vault.resolve()))
         self.assertEqual(selected["config"]["path"], str(self.config))
         hook = subprocess.run(
-            ["bash", str(ROOT / "hooks/obsidian-session.sh"), "start"],
+            ["bash", str(ROOT / "hooks/wiki-session.sh"), "start"],
             cwd=self.root, env=self.env, text=True, capture_output=True,
         )
         self.assertEqual(hook.returncode, 0, hook.stderr)
@@ -133,7 +133,7 @@ class CliTests(unittest.TestCase):
                     expected = expected.parent.resolve() / expected.name
                 self.assertEqual(selected, str(expected))
                 hook = subprocess.run(
-                    ["bash", str(ROOT / "hooks/obsidian-session.sh"), "start"],
+                    ["bash", str(ROOT / "hooks/wiki-session.sh"), "start"],
                     cwd=self.root, env=self.env, text=True, capture_output=True,
                 )
                 self.assertEqual(hook.returncode, 0, hook.stderr)
@@ -301,7 +301,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(search.returncode, 0, search.stderr)
         self.assertEqual(json.loads(search.stdout)["vault"], str(self.vault.resolve()))
         hook = subprocess.run(
-            ["bash", str(ROOT / "hooks/obsidian-session.sh"), "start"], cwd=self.root,
+            ["bash", str(ROOT / "hooks/wiki-session.sh"), "start"], cwd=self.root,
             env=self.env, text=True, capture_output=True,
         )
         self.assertEqual(hook.returncode, 0, hook.stderr)

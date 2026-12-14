@@ -951,7 +951,7 @@ class Surface(Fixture):
         import pi_wiki_tools  # noqa: PLC0415
 
         self.assertFalse([name for name in pi_wiki_tools.BATCH_OPERATIONS if "okf" in name])
-        self.assertNotIn("okf-upgrade", (ROOT / "extensions/obsidian.ts").read_text(encoding="utf-8"))
+        self.assertNotIn("okf-upgrade", (ROOT / "extensions/wiki.ts").read_text(encoding="utf-8"))
         self.assertNotIn("okf-upgrade", (ROOT / "scripts/obsidian-second-brain.mjs").read_text(encoding="utf-8"))
         vault = self.make_vault()
         refused = subprocess.run([sys.executable, str(CLI), "batch-inspect", "--vault", str(vault), "--bundle", "x.json", "--authority", "okf-upgrade"],

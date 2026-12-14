@@ -30,7 +30,7 @@ from pathlib import Path
 # Files to exclude from listings (hidden from generated indexes). Shared with
 # guard.py and validate.py so the three agree on what "generated" means.
 from okf_paths import LISTING_SKIP_FILES as SKIP_FILES, in_set
-from ownership import (adopt_unchanged, ensure_git_metadata_safe, record_sync,
+from ownership import (adopt_unchanged, ensure_git_metadata_safe, record_sync, state_layout_refusal,
                        validate_before_sync, verified_entries)
 
 
@@ -694,6 +694,8 @@ def main():
         sys.exit(1)
 
     try:
+        if refusal := state_layout_refusal(wiki_root):
+            raise OSError(refusal)
         ensure_git_metadata_safe(wiki_root)
     except OSError as exc:
         if args.json:

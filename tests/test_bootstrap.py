@@ -70,6 +70,9 @@ with tempfile.TemporaryDirectory() as contract_temp:
 def invoke(vault, config, *args, ok=True):
     env = os.environ.copy()
     env["OBSIDIAN_AGENT_CONFIG"] = str(config)
+    if "--configure" in args and "--sync-owner" not in args and not Path(config).exists():
+        # A reviewed configure that creates a new config needs an explicit owner (obsidian-git changes nothing).
+        args = (*args, "--sync-owner", "obsidian-git")
     result = subprocess.run([sys.executable, str(SCRIPT), "--vault", str(vault), *args],
                             text=True, capture_output=True, env=env)
     assert (result.returncode == 0) == ok, result.stderr

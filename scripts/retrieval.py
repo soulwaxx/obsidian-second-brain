@@ -104,8 +104,8 @@ def embeddings(inputs, endpoint, model, timeout):
 
 
 def _safe_cache_path(vault):
-    path = vault / DEFAULT_CHUNKS
-    if any((vault / part).is_symlink() for part in (".vault-meta", ".vault-meta/retrieval")) or path.is_symlink():
+    path = _index_module.state_file(vault, DEFAULT_CHUNKS)
+    if any(part.is_symlink() for part in _index_module.state_chain(vault, "retrieval")) or path.is_symlink():
         raise ValueError("semantic cache path contains a symlink")
     return path
 

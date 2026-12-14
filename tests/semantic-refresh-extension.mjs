@@ -1,5 +1,5 @@
 // The Pi extension starts the opt-in background semantic refresh without awaiting it (features.semantic.refresh).
-// Usage: node tests/semantic-refresh-extension.mjs extensions/obsidian.ts hooks/obsidian-session.sh skills/wiki/scripts/okf_mw
+// Usage: node tests/semantic-refresh-extension.mjs extensions/wiki.ts hooks/wiki-session.sh skills/wiki/scripts/okf_mw
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as http from "node:http";
@@ -51,7 +51,7 @@ try {
   fs.mkdirSync(path.join(tmp, "hooks"), { recursive: true });
   fs.cpSync(path.join(repo, "scripts"), path.join(tmp, "scripts"), { recursive: true });
   fs.cpSync(path.join(repo, "package.json"), path.join(tmp, "package.json"));
-  fs.copyFileSync(hook, path.join(tmp, "hooks", "obsidian-session.sh"));
+  fs.copyFileSync(hook, path.join(tmp, "hooks", "wiki-session.sh"));
   execFileSync("python3", [path.join(tmp, "scripts/bm25-index.py"), "build", "--vault", vault]);
   const configFile = path.join(tmp, "properties.json");
   const writeConfig = (refresh) => fs.writeFileSync(configFile, JSON.stringify({ vaultPath: vault, features: { retrievalRefresh: true, semantic: { enabled: true, refresh, model: "model-a", ollamaUrl: url, promptProfile: "none" } } }));
@@ -70,8 +70,8 @@ try {
   const typeStub = "const Type = new Proxy({}, { get: () => (...args) => ({ args }) });";
   const text = fs.readFileSync(source, "utf8");
   assert.ok(text.includes(importLine) && text.includes(typeImport));
-  fs.writeFileSync(path.join(tmp, "extensions", "obsidian.ts"), text.replace(importLine, "type ExtensionAPI = unknown;").replace(typeImport, typeStub));
-  const { default: extension } = await import(pathToFileURL(path.join(tmp, "extensions", "obsidian.ts")));
+  fs.writeFileSync(path.join(tmp, "extensions", "wiki.ts"), text.replace(importLine, "type ExtensionAPI = unknown;").replace(typeImport, typeStub));
+  const { default: extension } = await import(pathToFileURL(path.join(tmp, "extensions", "wiki.ts")));
   const load = async () => {
     const handlers = new Map();
     await extension({ on: (event, handler) => handlers.set(event, handler), registerTool: () => {}, getAllTools: () => [], getActiveTools: () => [] });

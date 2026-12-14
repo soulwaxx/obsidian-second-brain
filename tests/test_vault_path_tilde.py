@@ -13,7 +13,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-HOOK = ROOT / "hooks/obsidian-session.sh"
+HOOK = ROOT / "hooks/wiki-session.sh"
 CONTRACT = ROOT / "scripts/config_contract.py"
 CLI = ROOT / "scripts/obsidian-second-brain.py"
 

@@ -134,7 +134,7 @@ function failure(code, message, processCode) {
 const MCP_VERSIONS = ["2025-11-25", "2025-06-18", "2024-11-05"]; // newest first; tested in tests/mcp-server.mjs
 const MCP_MAX_MESSAGE = 256 * 1024;
 const MCP_LOCATOR_DEADLINE = 3000;
-const MCP_CONFIG_HELPER = fileURLToPath(new URL("./config_contract.py", import.meta.url)); // the helper extensions/obsidian.ts uses
+const MCP_CONFIG_HELPER = fileURLToPath(new URL("./config_contract.py", import.meta.url)); // the helper extensions/wiki.ts uses
 // Per-profile opening and write policy. The `read` tools cannot change the vault, so it does not forbid the
 // client's own file tools: Claude's only wiki write path is its hook-guarded file tools. The `all` profile is for
 // agents without hooks (decision 5 of tracker #73): its batch tools are their only write path, and these
@@ -174,7 +174,7 @@ const toolOutput = (operations) => ({
 const vaultInput = { type: "string", minLength: 1, maxLength: 4096 };
 const hashPattern = "^[0-9a-f]{64}$";
 // Tool registry. Names, titles, descriptions and schemas mirror the Pi registrations in
-// extensions/obsidian.ts (tests/mcp-server.mjs compares them). `operation` is the
+// extensions/wiki.ts (tests/mcp-server.mjs compares them). `operation` is the
 // `--pi-tool` operation a call runs. Profiles select tools. Each entry carries its own annotations; `stdin: true`
 // passes the arguments to the bridge on stdin (never argv), and `resumable: true` marks the calls whose publication
 // is not killed by the 30 s deadline once the batch journal is saved (the launcher enforces the deadline before that).

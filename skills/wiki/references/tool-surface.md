@@ -42,7 +42,11 @@ client's name, or your model's identity:
 
 - **Locator present.** Context injected by the client integration contains the
   vault hook's line `Configured Obsidian wiki: <path> (OKF v0.3; writes are
-  guarded and validated; sync is Obsidian Git-owned).` The Claude plugin's hook
+  guarded and validated; sync is Obsidian Git-owned).` The tail follows the
+  vault's configured sync owner: `sync is Obsidian Git-owned` (the default),
+  `sync is externally owned` (a vault synced by something else, such as a cloud
+  drive) or `sync is local-only` (a vault that is not synced); the rest of the
+  line is identical and it is the same locator. The Claude plugin's hook
   injects it at session start; the Pi/omp extension injects it as a hidden
   "Obsidian wiki locator" message. That message is delivered to the model with
   the user role and may be sent again after compaction or when the vault

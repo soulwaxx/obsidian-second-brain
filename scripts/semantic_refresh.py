@@ -7,7 +7,8 @@ block a turn or a hook. ``run`` is the low-priority worker:
 
 1. Gate: ``features.semantic`` valid, ``enabled`` and ``refresh`` (the config is read through
    ``config_contract.py`` only).
-2. It writes only the derived cache under ``.vault-meta/retrieval/``, and only while the existing
+2. It writes only the derived cache under ``.vault-meta/retrieval/`` (the external state directory's ``retrieval/``
+   when ``sync.owner`` is ``external`` or ``none``, where no Git gate applies), and only while the existing
    exclusion diagnostic (``wiki_lifecycle.scope_not_ignored``) reports that scope as Git-ignored.
 3. One worker per vault: a non-blocking ``flock`` on ``semantic-refresh.lock``; a second worker exits
    ``already-running``.
@@ -22,8 +23,8 @@ block a turn or a hook. ``run`` is the low-priority worker:
    no further request and stops cleanly (``stopped``). Progress already published stays in the cache file
    (``chunks.next.json`` during a migration) and a later run resumes from it.
 
-Everything the worker prints goes to ``.vault-meta/retrieval/semantic-refresh.log`` (one JSON line per
-event; truncated when it exceeds 256 KiB). Nothing here touches pages, navigation, the log or Git.
+Everything the worker prints goes to ``retrieval/semantic-refresh.log`` in the same state directory (one JSON line
+per event; truncated when it exceeds 256 KiB). Nothing here touches pages, navigation, the log or Git.
 """
 from __future__ import annotations
 
@@ -37,7 +38,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from config_contract import load_config, semantic_settings
+from config_contract import load_config, load_state_layout, semantic_settings, state_agreement
 from module_loading import load_source
 import semantic_profiles
 
@@ -50,9 +51,14 @@ NICE_INCREMENT = 10
 
 def retrieval_dir(vault: Path) -> Path | None:
     """The existing derived-cache directory, or None when it is missing or reached through a symlink."""
-    meta = vault / ".vault-meta"
-    directory = meta / "retrieval"
-    if meta.is_symlink() or directory.is_symlink() or not directory.is_dir():
+    module = load_state_layout()
+    try:
+        layout = module.resolve(vault, tolerate_unsafe_root=True) if module is not None else None
+    except module.StateLayoutError:
+        return None
+    chain = layout.chain("retrieval") if layout is not None else (vault / ".vault-meta", vault / ".vault-meta" / "retrieval")
+    directory = chain[-1]
+    if any(path.is_symlink() for path in chain) or not directory.is_dir():
         return None
     return directory
 
@@ -61,7 +67,7 @@ def build_needed(vault: Path, options: dict[str, Any], chunks, retrieve) -> str 
     """Why a build is needed, or None when the cache is current for the configured model and profile.
 
     Reads a bounded cache prefix and page hashes only; never parses vectors."""
-    cache = vault / chunks.DEFAULT_CACHE
+    cache = chunks._INDEX.state_file(vault, chunks.DEFAULT_CACHE)
     if not cache.is_file():
         return "no-cache"
     held = chunks.read_identity(cache)
@@ -81,6 +87,8 @@ def run(vault: Path, config_path: Path) -> dict[str, Any]:
     settings = semantic_settings(None if error else config)
     if not (settings["valid"] and settings["enabled"] and settings["refresh"]):
         return {"status": "disabled", "reason": settings["error"] or "features.semantic.refresh is off"}
+    if disagreement := state_agreement(None if error else config, vault):
+        return {"status": disagreement.partition(":")[0], "reason": disagreement}
     lifecycle = load_source("refresh_lifecycle", str(Path(__file__).with_name("wiki_lifecycle.py")))
     if lifecycle.scope_not_ignored(vault, "retrieval"):
         return {"status": "not-ignored", "reason": "the retrieval cache scope is not Git-ignored; nothing is written"}
