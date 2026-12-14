@@ -230,9 +230,9 @@ class AutoRecallTests(unittest.TestCase):
         cli = load_source("recall_freshness_test_cli", str(CLI))
         indexer = cli.INDEX_MODULE
         with mock.patch.object(indexer, "load_index", wraps=indexer.load_index) as load, \
-             mock.patch.object(indexer, "query", wraps=indexer.query) as rank:
+             mock.patch.object(indexer, "query_groups", wraps=indexer.query_groups) as rank:
             fresh = cli.search(self.vault, QUERY, 3, hybrid=False, fresh_only=True)
-            self.assertEqual(fresh["freshness"], "current-by-hash")
+            self.assertEqual(fresh["freshness"], "current-by-stat")
             self.assertEqual(load.call_count, 1)
             self.assertEqual(rank.call_count, 1)
             page = self.vault / "wiki/gateway-0.md"
@@ -271,7 +271,7 @@ class AutoRecallTests(unittest.TestCase):
     def test_concurrent_changes_invalidate_late_snapshot(self):
         cli = load_source("recall_race_cli", str(CLI))
         indexer = cli.INDEX_MODULE
-        original_load, original_query = indexer.load_index, indexer.query
+        original_load, original_query = indexer.load_index, indexer.query_groups
         state = self.vault / ".vault-meta/lifecycle/state.json"
         index = self.vault / cli.DEFAULT_INDEX
 
@@ -295,7 +295,7 @@ class AutoRecallTests(unittest.TestCase):
             page.write_text(page.read_text().replace("quarterly", "biannually"))
             return result
 
-        with mock.patch.object(indexer, "query", side_effect=edit_page), \
+        with mock.patch.object(indexer, "query_groups", side_effect=edit_page), \
              mock.patch.object(auto_recall, "load_source", return_value=cli):
             self.assertIsNone(auto_recall.recall(self.vault, QUERY, 3, 800))
             found = cli.search(self.vault, QUERY, 3, hybrid=False, fresh_only=True)
@@ -308,14 +308,14 @@ class AutoRecallTests(unittest.TestCase):
             index.unlink()
             return result
 
-        with mock.patch.object(indexer, "query", side_effect=delete_index):
+        with mock.patch.object(indexer, "query_groups", side_effect=delete_index):
             self.assertEqual(cli.search(self.vault, QUERY, 3, hybrid=False)["freshness"], "unknown")
 
     def test_reverted_excerpt_is_not_recalled_from_hash_index(self):
         cli = load_source("recall_reverted_excerpt_cli", str(CLI))
         page = self.vault / "wiki/gateway-0.md"
         original = page.read_bytes()
-        original_query = cli.INDEX_MODULE.query
+        original_query = cli.INDEX_MODULE.query_groups
         original_reference = cli.read_reference
 
         def edit_after_ranking(data, query):
@@ -329,19 +329,19 @@ class AutoRecallTests(unittest.TestCase):
                 page.write_bytes(original)
             return ref
 
-        with mock.patch.object(cli.INDEX_MODULE, "query", side_effect=edit_after_ranking), \
+        with mock.patch.object(cli.INDEX_MODULE, "query_groups", side_effect=edit_after_ranking), \
              mock.patch.object(cli, "read_reference", side_effect=restore_after_reference):
             found = cli.search(self.vault, QUERY, 5, hybrid=False, fresh_only=True)
             self.assertEqual(found["freshness"], "stale")
             self.assertEqual(found["results"], [])
             ordinary = cli.search(self.vault, QUERY, 5, hybrid=False)
-            self.assertEqual(ordinary["freshness"], "current-by-hash")
+            self.assertEqual(ordinary["freshness"], "current-by-stat")
             self.assertTrue(any("temporary" in item["excerpt"] for item in ordinary["results"]))
 
     def test_same_size_index_rewrite_with_restored_mtime_invalidates_search(self):
         cli = load_source("recall_index_ctime_cli", str(CLI))
         index = self.vault / cli.DEFAULT_INDEX
-        original_query = cli.INDEX_MODULE.query
+        original_query = cli.INDEX_MODULE.query_groups
 
         def rewrite_index(data, query):
             result = original_query(data, query)
@@ -354,7 +354,7 @@ class AutoRecallTests(unittest.TestCase):
             self.assertNotEqual(after.st_ctime_ns, before.st_ctime_ns)
             return result
 
-        with mock.patch.object(cli.INDEX_MODULE, "query", side_effect=rewrite_index):
+        with mock.patch.object(cli.INDEX_MODULE, "query_groups", side_effect=rewrite_index):
             found = cli.search(self.vault, QUERY, 3, hybrid=False, fresh_only=True)
             self.assertEqual(found["freshness"], "unknown")
             self.assertEqual(found["results"], [])
@@ -381,7 +381,7 @@ class AutoRecallTests(unittest.TestCase):
     def test_hybrid_explicit_invalidation_discards_bm25(self):
         cli = load_source("recall_hybrid_race_cli", str(CLI))
         indexer = cli.INDEX_MODULE
-        original_query = indexer.query
+        original_query = indexer.query_groups
         calls = 0
         def edit_during_hybrid(data, query):
             nonlocal calls
@@ -392,7 +392,7 @@ class AutoRecallTests(unittest.TestCase):
                 page.write_text(page.read_text().replace("quarterly", "biannually"))
             return result
         with mock.patch.object(auto_recall, "load_source", return_value=cli), \
-             mock.patch.object(indexer, "query", side_effect=edit_during_hybrid), \
+             mock.patch.object(indexer, "query_groups", side_effect=edit_during_hybrid), \
              mock.patch.object(cli.RETRIEVAL_MODULE, "semantic_candidates", return_value=[]):
             outcome = {}
             self.assertIsNone(auto_recall.recall(self.vault, QUERY, 3, 800, hybrid_config={"features": {}}, outcome=outcome))

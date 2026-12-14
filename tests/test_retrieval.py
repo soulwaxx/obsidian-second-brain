@@ -35,6 +35,154 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def test_exact_first_alias_backfill_and_primary_scores(self):
+        from module_loading import load_source
+        indexer = load_source("tier_indexer", str(ROOT / "scripts/bm25-index.py"))
+        (self.vault / "wiki/exact.md").write_text("# User\nuser", encoding="utf-8")
+        (self.vault / "wiki/alias.md").write_text("getUserName " * 30 + "東京大学院", encoding="utf-8")
+        (self.vault / "wiki/ordinary.md").write_text("get user name", encoding="utf-8")
+        self.build()
+        data = indexer.load_index(self.index)
+        self.assertEqual(data["lengths"]["wiki/alias.md"], 31)
+        self.assertNotIn("wiki/alias.md", data["terms"]["user"])
+        self.assertEqual(data["aliasTerms"]["user"]["wiki/alias.md"], 30)
+        primary, extra = indexer.query_groups(data, "user")
+        self.assertIn("wiki/exact.md", [p for p, _ in primary])
+        self.assertIn("wiki/alias.md", [p for p, _ in extra])
+        before = dict(primary)
+        data["aliasTerms"] = {}
+        self.assertEqual(dict(indexer.query_groups(data, "user")[0]), before)
+        self.assertEqual(self.retrieve("user")["results"][0]["path"], "wiki/exact.md")
+        self.assertIn("wiki/ordinary.md", [x["path"] for x in self.retrieve("getUserName")["results"]])
+        self.assertIn("wiki/alias.md", [x["path"] for x in self.retrieve("大学")["results"]])
+
+    def test_dotted_i_title_preserves_canonical_date_precedence(self):
+        (self.vault / 'wiki/istanbul.md').write_text('# İstanbul\n\n## 2026-05-01\nDated evidence.\n', encoding='utf-8')
+        self.build()
+        found = next(x for x in self.retrieve('İstanbul 2026-05-01')['results'] if x['path'] == 'wiki/istanbul.md')
+        self.assertEqual(found['match'], 'canonical-date-section')
+
+    def test_dated_promotion_and_result_limit_skip_missing_indexed_pages(self):
+        for name in ('user-2026-05-01', 'user-session-2026-05-01', 'background'):
+            (self.vault / f'wiki/{name}.md').write_text('user session 2026-05-01', encoding='utf-8')
+        missing = self.vault / 'wiki/user-session-2026-05-01.md'
+        self.build()
+        missing.unlink()
+        result = self.retrieve('user session 2026-05-01', '--limit', '1')
+        self.assertEqual(len(result['results']), 1)
+        self.assertEqual(result['results'][0]['path'], 'wiki/user-2026-05-01.md')
+        self.assertEqual(result['results'][0]['match'], 'exact-date')
+        self.assertEqual(result['freshness'], 'stale')
+
+    def test_alias_only_date_filename_cannot_jump_primary(self):
+        (self.vault / "wiki/exact.md").write_text("user", encoding="utf-8")
+        (self.vault / "wiki/user-2026-05-01.md").write_text("getUserName", encoding="utf-8")
+        self.build()
+        results = self.retrieve("user 2026-05-01")["results"]
+        self.assertEqual([x["path"] for x in results], ["wiki/exact.md", "wiki/user-2026-05-01.md"])
+        self.assertEqual(results[1]["match"], "bm25")
+
+    def test_alias_index_validation(self):
+        from module_loading import load_source
+        indexer = load_source("alias_validation_indexer", str(ROOT / "scripts/bm25-index.py"))
+        from bm25_history import encode, encode_primary, pointer, sidecar_name
+        data = json.loads(self.index.read_text())
+        slot = data["history"]["slot"]
+        sidecar = self.index.with_name(sidecar_name(self.index.name, slot))
+        historical = json.loads(sidecar.read_bytes())
+        for history, valid in ((False, data), (True, historical)):
+            for invalid in (None, {"directory": {"word": [0, 1]}, "records": ""},
+                            {"directory": {}, "records": "*"}):
+                with self.subTest(history=history, invalid=invalid):
+                    forged = dict(valid)
+                    if invalid is None:
+                        forged.pop("aliasTerms")
+                    else:
+                        forged["aliasTerms"] = invalid
+                    if history:
+                        payload = encode(forged)
+                        sidecar.write_bytes(payload)
+                        self.index.write_bytes(encode_primary(data, pointer(slot, payload)))
+                    else:
+                        self.index.write_bytes(encode_primary(forged, data["history"]))
+                    with self.assertRaisesRegex(ValueError, "posting"):
+                        indexer.load_index(self.index, historical=history)
+
+    def test_unicode_lexical_keys_and_original_refs(self):
+        import hashlib
+        import retrieval_reads
+        page = self.vault / "wiki/unicode.md"
+        source = "# Mixed Notes\nUnrelated lead.\n\nCafe\u0301 at 東京大学院 uses getUserName and snake_case.\n"
+        page.write_text(source, encoding="utf-8")
+        (self.vault / "wiki/composed.md").write_text("Café Ｆｏｏ", encoding="utf-8")
+        self.build()
+        for query in ("Café", "Cafe\u0301", "大学", "getUserName", "user", "name", "snake", "case", "snake_case"):
+            with self.subTest(query=query):
+                item = next(item for item in self.retrieve(query)["results"] if item["path"] == "wiki/unicode.md")
+                ref = item["readRef"]
+                self.assertEqual(ref["expectedHash"], hashlib.sha256(source.encode()).hexdigest())
+                result = retrieval_reads.read_page(self.vault, ref["page"], ref["expectedHash"],
+                                                   start=ref["start"], end=ref["end"], view=ref["view"])
+                self.assertIn("Cafe\u0301 at 東京大学院", result["text"])
+                self.assertEqual(source[ref["start"]:ref["end"]], result["text"])
+        self.assertIn("wiki/composed.md", [item["path"] for item in self.retrieve("Cafe\u0301")["results"]])
+        self.assertIn("wiki/composed.md", [item["path"] for item in self.retrieve("foo")["results"]])
+
+    def test_normalized_title_and_dated_ranking(self):
+        (self.vault / "wiki/cafe-2026-05-01.md").write_text("# Café session\nA dated note.\n", encoding="utf-8")
+        (self.vault / "wiki/cafe.md").write_text("# Café\nCurrent note.\n## 2026-05-01\n大学 evidence.\n", encoding="utf-8")
+        self.build()
+        self.assertEqual(self.retrieve("Cafe\u0301")["results"][0]["path"], "wiki/cafe.md")
+        results = self.retrieve("Cafe\u0301 大学 2026-05-01")["results"]
+        canonical = next(item for item in results if item["path"] == "wiki/cafe.md")
+        self.assertEqual(canonical["match"], "canonical-date-section")
+        self.assertIn("大学 evidence", canonical["excerpt"])
+
+    def test_compatibility_date_routes_history_without_semantics(self):
+        import hashlib
+        from module_loading import load_source
+        import retrieval_reads
+        source = "# Café\nCurrent.\n## ２０２６－０５－１２\n~~historic evidence~~\n"
+        (self.vault / "wiki/cafe.md").write_text(source, encoding="utf-8")
+        (self.vault / "wiki/café-２０２６－０５－１２.md").write_text("# Snapshot\nHistoric evidence.\n", encoding="utf-8")
+        self.build()
+        cli = load_source("compat_date_cli", str(ROOT / "scripts/obsidian-second-brain.py"))
+        for date in ("2026-05-12", "２０２６－０５－１２"):
+            with self.subTest(date=date), patch.object(cli.RETRIEVAL_MODULE, "semantic_candidates") as semantic:
+                response = cli.search(self.vault.resolve(), "café historic " + date, 10, hybrid=True)
+                semantic.assert_not_called()
+                self.assertEqual(response["view"], "historical")
+                self.assertEqual(response["fallbackReason"], "date-query")
+                self.assertEqual(response["results"][0]["match"], "exact-date")
+                item = next(item for item in response["results"] if item["path"] == "wiki/cafe.md")
+                self.assertEqual(item["match"], "canonical-date-section")
+                ref = item["readRef"]
+                self.assertEqual(ref["view"], "raw")
+                self.assertEqual(ref["expectedHash"], hashlib.sha256(source.encode()).hexdigest())
+                read = retrieval_reads.read_page(self.vault, ref["page"], ref["expectedHash"],
+                                                 start=ref["start"], end=ref["end"], view=ref["view"])
+                self.assertEqual(read["text"], source[ref["start"]:ref["end"]])
+                self.assertIn("~~historic evidence~~", read["text"])
+
+    def test_unicode_camel_aliases(self):
+        from retrieval_tokenizer import split_tokens, whole_tokens
+        text = "caféPrice HTTPServer snake_case 東京大学"
+        self.assertEqual(whole_tokens(text), ["caféprice", "httpserver", "snake_case", "東京大学"])
+        self.assertEqual(split_tokens(text), (whole_tokens(text), ["café", "price", "http", "server", "snake", "case", "東京", "京大", "大学"]))
+        (self.vault / "wiki/camel.md").write_text("caféPrice", encoding="utf-8")
+        self.build()
+        for query in ("caféPrice", "price", "café"):
+            self.assertIn("wiki/camel.md", [item["path"] for item in self.retrieve(query)["results"]])
+
+    def test_old_lexical_index_rejected_then_rebuilt(self):
+        data = json.loads(self.index.read_text())
+        data["version"] = 1
+        self.index.write_text(json.dumps(data))
+        self.assertEqual(self.retrieve("espresso")["fallback"], "navigation")
+        self.build()
+        self.assertNotEqual(json.loads(self.index.read_text())["version"], 1)
+        self.assertEqual(self.retrieve("espresso")["results"][0]["path"], "wiki/coffee.md")
+
     def test_search_read_refs_use_commonmark_physical_lines(self):
         import retrieval_reads
         page = self.vault / "wiki/coffee.md"
@@ -191,6 +339,7 @@ class RetrievalTests(unittest.TestCase):
         self.assertIn("4000", oversized["reason"])
 
     def test_missing_and_corrupt_index_fall_back(self):
+        valid = json.loads(self.index.read_text())
         self.index.unlink()
         result = self.retrieve()
         self.assertEqual(result["fallback"], "navigation")
@@ -200,12 +349,13 @@ class RetrievalTests(unittest.TestCase):
         result = self.retrieve()
         self.assertEqual(result["fallback"], "navigation")
         self.assertIn("wiki/index.md navigation", result["reason"])
-        huge = {"version": 1, "documents": 1, "lengths": {"wiki/coffee.md": 10**200},
-                "terms": {"espresso": {"wiki/coffee.md": 1}}}
+        huge = valid
+        huge["lengths"]["wiki/coffee.md"] = 10**200
         self.index.write_text(json.dumps(huge), encoding="utf-8")
         result = self.retrieve()
         self.assertEqual(result["fallback"], "navigation")
         self.assertIn("wiki/index.md navigation", result["reason"])
+        self.assertIn("malformed document lengths", result["reason"])
         self.assertNotIn("Traceback", result["reason"])
 
     def test_index_excludes_reserved_and_hidden_pages(self):

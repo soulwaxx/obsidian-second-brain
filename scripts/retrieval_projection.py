@@ -6,11 +6,18 @@ Ambiguous Markdown is left intact for human temporal judgment, not guessed.
 """
 import re
 
+from retrieval_tokenizer import normalize, tokens
+
 from retrieval_reads import _lines
 
 SCHEME = "current-strike-mask-v2"
 ISO_DATE = re.compile(r"(?<!\d)\d{4}-\d{2}(?:-\d{2})?(?!\d)")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+def date_match(text):
+    """Match ISO syntax on normalized text, never for source coordinates."""
+    return ISO_DATE.search(normalize(text))
 
 
 def _escaped(text, offset):
@@ -106,7 +113,7 @@ def current(source):
 
 
 def view(source, query):
-    return source if ISO_DATE.search(query) else current(source)
+    return source if date_match(query) else current(source)
 
 
 def read_source(path):
@@ -138,12 +145,12 @@ def excerpt(source, terms, *, historical=False, iso_date=None, max_chars=360):
     text = source if historical else current(source)
     line_spans = _lines(text)
     lines = [text[start:end] for start, end in line_spans]
-    folded = [term.casefold() for term in terms if term]
+    folded = [normalize(term) for term in terms if term]
     body_start = 0
     if lines and lines[0].strip() == "---":
         body_start = next((i + 1 for i, line in enumerate(lines[1:], 1) if line.strip() in {"---", "..."}), len(lines))
     body = [i for i in range(body_start, len(lines)) if lines[i].strip() and not lines[i].lstrip().startswith("#")]
-    selected = next((i for i in body if any(term in lines[i].casefold() for term in folded)),
+    selected = next((i for i in body if any(term in normalize(lines[i]) for term in folded)),
                     body[0] if body else min(body_start, len(lines) - 1))
     section_end = len(lines)
     if historical and iso_date:
@@ -153,15 +160,15 @@ def excerpt(source, terms, *, historical=False, iso_date=None, max_chars=360):
         date_sections = []
         title = next((match.group(1) for line in lines
                       if (match := re.match(r"^#\s+(.+?)\s*#*\s*$", line))), "")
-        title_terms = {term.casefold() for term in re.findall(r"[\w]+", title)}
-        date_terms = {term.casefold() for term in re.findall(r"[\w]+", iso_date)}
+        title_terms = set(tokens(title))
+        date_terms = set(tokens(iso_date))
         query_terms = set(folded) - title_terms - date_terms
         for index, (line_no, level, title) in enumerate(headings):
-            if iso_date not in title:
+            if normalize(iso_date) not in normalize(title):
                 continue
             end_line = next((following for following, next_level, _ in headings[index + 1:]
                              if next_level <= level), len(lines))
-            section_text = " ".join(lines[line_no:end_line]).casefold()
+            section_text = normalize(" ".join(lines[line_no:end_line]))
             score = sum(term in section_text for term in query_terms)
             date_sections.append((score, level, line_no, end_line))
         if date_sections:
@@ -170,7 +177,7 @@ def excerpt(source, terms, *, historical=False, iso_date=None, max_chars=360):
                             if i >= body_start and lines[i].strip()
                             and not lines[i].lstrip().startswith("#")]
             selected = next((i for i in section_body
-                             if any(term in lines[i].casefold() for term in query_terms)),
+                             if any(term in normalize(lines[i]) for term in query_terms)),
                             section_body[0] if section_body else heading_line)
     start = line_spans[selected][0]
     end = line_spans[min(selected + 3, section_end) - 1][1]

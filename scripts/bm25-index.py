@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Explicitly build current/historical BM25 views with original source hashes."""
 import argparse
+import fcntl
 import hashlib
 import json
 import math
@@ -12,13 +13,17 @@ import time
 from pathlib import Path
 
 from config_contract import SEMANTIC_DEFAULTS
+import bm25_history
+import bm25_postings
+import bm25_sources
 import retrieval_projection as projection
+from retrieval_tokenizer import tokens, whole_tokens, split_tokens
 
-TOKEN = re.compile(r"[\w]+", re.UNICODE)
 HEADING = re.compile(r"(?m)^#\s+(.+?)\s*#*\s*$")
 DEFAULT_INDEX = Path(".vault-meta/retrieval/bm25.json")
 RESERVED = {"index.md", "log.md", "_plan.md"}
 MAX_COUNT = 2**31 - 1
+INDEX_VERSION = 2
 
 
 def eligible(path, root, *, discovery=False):
@@ -38,8 +43,7 @@ def eligible(path, root, *, discovery=False):
         return False
     return (not path.is_symlink()
             and path.is_file()
-            and path.name.casefold() not in RESERVED
-            and not any(part.startswith(".") for part in rel.parts))
+            and all(bm25_sources.visible(part, RESERVED) for part in rel.parts))
 
 
 def safe_output(root, output):
@@ -89,38 +93,41 @@ def open_output_parent(root, output):
         raise
 
 
-def tokens(text):
-    return [word.casefold() for word in TOKEN.findall(text)]
-
-
 def markdown_sources(root):
-    """Walk visible wiki directories without suppressing traversal errors."""
-    wiki = Path(root) / "wiki"
-    if wiki.is_symlink() or not wiki.is_dir():
-        raise FileNotFoundError(f"wiki directory is missing or symlinked: {wiki}")
-    found = []
-
-    def walk(directory):
-        with os.scandir(directory) as entries:
-            for entry in entries:
-                if entry.name.startswith("."):
-                    continue
-                path = Path(entry.path)
-                if entry.is_dir(follow_symlinks=False):
-                    walk(path)
-                elif entry.is_file(follow_symlinks=False) and entry.name.casefold().endswith(".md"):
-                    if eligible(path, root, discovery=True):
-                        found.append(path)
-
-    walk(wiki)
-    return sorted(found)
+    """Return eligible source paths, preserving the original caller contract."""
+    root = Path(root).resolve()
+    return [root / page for page in bm25_sources.scan(root, RESERVED)]
 
 
 def source_manifest(root):
-    """Hashes of all eligible original Markdown sources, including empty pages."""
+    """Deep hashes of all eligible original sources, including empty pages."""
     root = Path(root).resolve()
-    return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in markdown_sources(root)}
+    scanned = bm25_sources.scan(root, RESERVED)
+    hashes = {}
+    for page, expected in scanned.items():
+        raw, actual = bm25_sources.read_source(root, page, RESERVED)
+        if actual != expected:
+            raise ValueError("index source changed while reading")
+        hashes[page] = hashlib.sha256(raw).hexdigest()
+    if bm25_sources.scan(root, RESERVED) != scanned:
+        raise ValueError("index sources changed while reading")
+    return hashes
+
+
+def source_freshness(root, data, deep=False):
+    root = Path(root).resolve()
+    scanned = bm25_sources.scan(root, RESERVED)
+    hashes, stats = data["sourceHashes"], data["sourceStats"]
+    if scanned.keys() != hashes.keys() or scanned.keys() != stats.keys():
+        return "stale"
+    for page, expected in scanned.items():
+        if deep or expected != stats[page]:
+            raw, actual = bm25_sources.read_source(root, page, RESERVED)
+            if actual != expected or hashlib.sha256(raw).hexdigest() != hashes[page]:
+                return "stale"
+    if bm25_sources.scan(root, RESERVED) != scanned:
+        return "stale"
+    return "current-by-hash" if deep else "current-by-stat"
 
 
 def output_identity(output):
@@ -135,36 +142,50 @@ def build(root=Path("."), output=None):
     root = Path(root).resolve()
     output = safe_output(root, output if output is not None else DEFAULT_INDEX)
     initial_identity = output_identity(output)
-    source_hashes = source_manifest(root)
+    source_stats = bm25_sources.scan(root, RESERVED)
+    source_hashes = {}
     documents = {}
     history = {}
+    aliases = {}
+    historical_aliases = {}
     titles = {}
     historical_titles = {}
-    for path in markdown_sources(root):
-        rel = path.relative_to(root).as_posix()
-        raw = path.read_bytes()
-        if hashlib.sha256(raw).hexdigest() != source_hashes.get(rel):
+    for rel, expected in source_stats.items():
+        raw, actual = bm25_sources.read_source(root, rel, RESERVED)
+        if actual != expected:
             raise ValueError("index source changed while reading")
+        source_hashes[rel] = hashlib.sha256(raw).hexdigest()
         text = raw.decode("utf-8", errors="replace")
-        historical_words = tokens(text)
+        historical_words, historical_parts = split_tokens(text)
         if historical_words:
             history[rel] = historical_words
+            historical_aliases[rel] = historical_parts
             heading = HEADING.search(text)
             if heading:
-                historical_titles[rel] = tokens(heading.group(1))
+                historical_titles[rel] = whole_tokens(heading.group(1))
         projected = projection.current(text)
-        words = tokens(projected)
+        words, parts = split_tokens(projected)
         if words:
             documents[rel] = words
+            aliases[rel] = parts
             heading = HEADING.search(projected)
             if heading:
-                titles[rel] = tokens(heading.group(1))
+                titles[rel] = whole_tokens(heading.group(1))
+    if bm25_sources.scan(root, RESERVED) != source_stats:
+        raise ValueError("index sources changed while reading")
+    pages = sorted(source_hashes)
     lengths, postings = document_postings(documents)
     historical_lengths, historical_postings = document_postings(history)
-    data = {"version": 1, "documents": len(documents), "lengths": lengths, "terms": postings, "titles": titles,
-            "sourceHashes": source_hashes, "projectionScheme": projection.SCHEME,
-            "historicalLengths": historical_lengths, "historicalTerms": historical_postings, "historicalTitles": historical_titles}
-    return publish_index(root, output, data, source_hashes, initial_identity)
+    common = {"version": INDEX_VERSION, "titles": titles, "sourceHashes": source_hashes,
+              "sourceStats": source_stats, "projectionScheme": projection.SCHEME}
+    data = {**common, "documents": len(lengths), "lengths": lengths,
+            "terms": bm25_postings.pack(postings, pages),
+            "aliasTerms": bm25_postings.pack(document_postings(aliases)[1], pages)}
+    historical_data = {**common, "documents": len(historical_lengths), "lengths": historical_lengths,
+                       "terms": bm25_postings.pack(historical_postings, pages),
+                       "aliasTerms": bm25_postings.pack(document_postings(historical_aliases)[1], pages),
+                       "rankingTitles": historical_titles}
+    return publish_index(root, output, data, source_hashes, initial_identity, historical_data=historical_data)
 
 
 def document_postings(documents):
@@ -238,121 +259,202 @@ def remove_stale_temps(parent_fd, output_name):
             pass
 
 
-def publish_index(root, output, data, source_hashes, initial_identity):
+def publish_index(root, output, data, source_hashes, initial_identity, *, historical_data):
     output_name = output.name
-    temp_name = unique_temp_name(output_name)
     if output.is_symlink():
         raise ValueError("refusing symlinked index output")
-    payload = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
     parent_fd, parent_path = open_output_parent(root, output)
-    temp_created = False
-    temp_identity = None
-    try:
-        # Recheck through the pinned directory, then ensure the path still names it.
-        actual = os.stat(parent_path, follow_symlinks=False)
-        opened = os.fstat(parent_fd)
-        if (actual.st_dev, actual.st_ino) != (opened.st_dev, opened.st_ino):
-            raise ValueError(f"index parent changed during build: {parent_path}")
-        remove_stale_temps(parent_fd, output_name)
-        fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o666, dir_fd=parent_fd)
-        temp_created = True
-        temp_stat = os.fstat(fd)
-        temp_identity = (temp_stat.st_dev, temp_stat.st_ino)
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
+    owned = {}
+
+    def recheck():
         actual = os.stat(parent_path, follow_symlinks=False)
         opened = os.fstat(parent_fd)
         if (actual.st_dev, actual.st_ino) != (opened.st_dev, opened.st_ino):
             raise ValueError(f"index parent changed during build: {parent_path}")
         try:
-            current_output = os.stat(output_name, dir_fd=parent_fd, follow_symlinks=False)
-            current_identity = (current_output.st_dev, current_output.st_ino, current_output.st_size, current_output.st_mtime_ns)
+            info = os.stat(output_name, dir_fd=parent_fd, follow_symlinks=False)
+            identity = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
         except FileNotFoundError:
-            current_identity = None
-        if current_identity != initial_identity:
+            identity = None
+        if identity != initial_identity:
             raise ValueError("index output changed during build; refusing to replace concurrent update")
+
+    def stage(name, payload):
+        temp = unique_temp_name(name)
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o666, dir_fd=parent_fd)
+        info = os.fstat(fd)
+        owned[temp] = (info.st_dev, info.st_ino)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        return temp
+
+    try:
+        fcntl.flock(parent_fd, fcntl.LOCK_EX)
+        recheck()
+        try:
+            old_pointer = bm25_history.read_pointer(parent_fd, output_name)
+        except (FileNotFoundError, ValueError):
+            old_pointer = None
+        slot = 1 - old_pointer["slot"] if old_pointer else 0
+        side_name = bm25_history.sidecar_name(output_name, slot)
+        try:
+            info = os.stat(side_name, dir_fd=parent_fd, follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("refusing non-regular history destination")
+        except FileNotFoundError:
+            pass
+        remove_stale_temps(parent_fd, output_name)
+        remove_stale_temps(parent_fd, side_name)
+        history_payload = bm25_history.encode(historical_data)
+        pointer = bm25_history.pointer(slot, history_payload)
+        side_temp = stage(side_name, history_payload)
+        primary_temp = stage(output_name, bm25_history.encode_primary(data, pointer))
+        recheck()
         if source_manifest(root) != source_hashes:
             raise ValueError("index source changed during build; refusing stale publication")
-        os.replace(temp_name, output_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        recheck()
+        # Never replace a symlink introduced while the payloads were staged.
+        try:
+            info = os.stat(side_name, dir_fd=parent_fd, follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("refusing non-regular history destination")
+        except FileNotFoundError:
+            pass
+        os.replace(side_temp, side_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        owned.pop(side_temp)
         os.fsync(parent_fd)
-    except BaseException:
-        if temp_created:
+        recheck()
+        os.replace(primary_temp, output_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        owned.pop(primary_temp)
+        os.fsync(parent_fd)
+    finally:
+        for temp, identity in owned.items():
             try:
-                current_temp = os.stat(temp_name, dir_fd=parent_fd, follow_symlinks=False)
-                if temp_identity == (current_temp.st_dev, current_temp.st_ino):
-                    os.unlink(temp_name, dir_fd=parent_fd)
+                info = os.stat(temp, dir_fd=parent_fd, follow_symlinks=False)
+                if identity == (info.st_dev, info.st_ino):
+                    os.unlink(temp, dir_fd=parent_fd)
             except FileNotFoundError:
                 pass
-        raise
-    finally:
         os.close(parent_fd)
     return data["documents"]
 
 
-def load_index(path):
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
-    lengths, terms = data["lengths"], data["terms"]
-    if data.get("version") != 1 or not isinstance(lengths, dict) or not isinstance(terms, dict):
+def _open_index_parent(path):
+    path = Path(path)
+    fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+    return fd, path.name
+
+
+def history_available(path, data):
+    """Verify the routed sidecar's checksum without parsing its postings."""
+    try:
+        fd, name = _open_index_parent(path)
+        try:
+            pointer = bm25_history.read_pointer(fd, name)
+            if data.get("history") != pointer:
+                return False
+            return bm25_history.sidecar_verified(fd, name, pointer)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def load_index(path, historical=False):
+    parent_fd, name = _open_index_parent(path)
+    try:
+        if historical:
+            pointer = bm25_history.read_pointer(parent_fd, name)
+            data = bm25_history.load_sidecar(parent_fd, name, pointer)
+        else:
+            fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), dir_fd=parent_fd)
+            with os.fdopen(fd, "rb") as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise ValueError("index must be a regular file")
+                data = json.load(stream)
+    finally:
+        os.close(parent_fd)
+    if not isinstance(data, dict) or data.get("version") != INDEX_VERSION:
         raise ValueError("unsupported or malformed index")
-    if type(data.get("documents")) is not int or data["documents"] > MAX_COUNT:
-        raise ValueError("malformed document count")
-    if data["documents"] != len(lengths) or any(type(n) is not int or n <= 0 or n > MAX_COUNT for n in lengths.values()):
-        raise ValueError("malformed document lengths")
-    for word, entries in terms.items():
-        if not isinstance(word, str) or not isinstance(entries, dict) or any(p not in lengths or type(n) is not int or n <= 0 or n > MAX_COUNT for p, n in entries.items()):
-            raise ValueError("malformed postings")
     if data.get("projectionScheme") != projection.SCHEME:
         raise ValueError("unsupported retrieval projection; rebuild with build")
-    history_lengths, history_terms = data.get("historicalLengths"), data.get("historicalTerms")
-    history_titles = data.get("historicalTitles", {})
-    if (not isinstance(history_lengths, dict) or not isinstance(history_titles, dict) or any(page not in history_lengths or not isinstance(words, list)
-            or any(not isinstance(word, str) for word in words) for page, words in history_titles.items())):
-        raise ValueError("malformed historical titles")
-    if (not isinstance(history_lengths, dict) or not isinstance(history_terms, dict)
-            or any(type(n) is not int or not 0 < n <= MAX_COUNT for n in history_lengths.values())
-            or any(not isinstance(word, str) or not isinstance(entries, dict)
-                   or any(p not in history_lengths or type(n) is not int or not 0 < n <= MAX_COUNT for p, n in entries.items())
-                   for word, entries in history_terms.items())):
-        raise ValueError("malformed historical postings")
-    source_hashes = data.get("sourceHashes")
-    if source_hashes is not None and (not isinstance(source_hashes, dict)
+    hashes, stats = data.get("sourceHashes"), data.get("sourceStats")
+    if (not isinstance(hashes, dict) or not isinstance(stats, dict) or hashes.keys() != stats.keys()
             or any(not isinstance(page, str) or not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
-                   for page, value in source_hashes.items())
-            or not set(lengths) <= set(source_hashes)):
-        raise ValueError("malformed source hashes")
-    titles = data.get("titles", {})
-    if not isinstance(titles, dict) or any(page not in lengths or not isinstance(words, list) or any(not isinstance(word, str) for word in words) for page, words in titles.items()):
-        raise ValueError("malformed titles")
+                   for page, value in hashes.items())
+            or any(not isinstance(value, list) or len(value) != 4
+                   or any(type(n) is not int or n < 0 for n in value) for value in stats.values())):
+        raise ValueError("malformed source manifest")
+    lengths = data.get("lengths")
+    if (not isinstance(lengths, dict) or type(data.get("documents")) is not int
+            or data["documents"] != len(lengths) or data["documents"] > MAX_COUNT
+            or not lengths.keys() <= hashes.keys()
+            or any(type(n) is not int or not 0 < n <= MAX_COUNT for n in lengths.values())):
+        raise ValueError("malformed document lengths")
+    for key in ("titles", "rankingTitles") if historical else ("titles",):
+        titles = data.get(key)
+        allowed = hashes if historical and key == "titles" else lengths
+        if (not isinstance(titles, dict) or any(page not in allowed or not isinstance(words, list)
+                or any(not isinstance(word, str) for word in words) for page, words in titles.items())):
+            raise ValueError("malformed titles")
+    if not historical:
+        bm25_history.validate_pointer(data.get("history"))
+    pages = sorted(hashes)
+    data["terms"] = bm25_postings.load(data.get("terms"), pages)
+    data["aliasTerms"] = bm25_postings.load(data.get("aliasTerms"), pages)
     return data
 
 
-def query(data, text):
-    terms = tokens(text)
+def query_groups(data, text):
+    """Rank exact whole-word matches first, then expansion-only backfill."""
+    terms, query_aliases = split_tokens(text)
     if not terms:
-        return []
-    historical = bool(projection.ISO_DATE.search(text)) and "historicalLengths" in data
-    lengths = data["historicalLengths"] if historical else data["lengths"]
-    postings = data["historicalTerms"] if historical else data["terms"]
-    titles = data.get("historicalTitles", {}) if historical else data.get("titles", {})
+        return [], []
+    lengths = data["lengths"]
+    postings = data["terms"]
+    aliases = data["aliasTerms"]
+    titles = data.get("rankingTitles", data.get("titles", {}))
     avg = sum(lengths.values()) / max(len(lengths), 1)
-    scores = {}
     k1, b = 1.5, 0.75
-    for term in terms:
-        found = postings.get(term, {})
-        df = len(found)
-        if not df:
-            continue
-        idf = math.log(1 + (len(lengths) - df + 0.5) / (df + 0.5))
-        for page, freq in found.items():
-            norm = freq + k1 * (1 - b + b * lengths[page] / avg)
-            scores[page] = scores.get(page, 0.0) + idf * freq * (k1 + 1) / norm
-    title_bonus = max(scores.values(), default=0.0)
+
+    def score(keys, expanded=False):
+        scores = {}
+        for term in keys:
+            found = postings.get(term, {})
+            if expanded and term in aliases:
+                found = dict(found)
+                for page, freq in aliases[term].items():
+                    found[page] = found.get(page, 0) + freq
+            if any(page not in lengths for page in found):
+                raise ValueError("posting references a missing document")
+            df = len(found)
+            if not df:
+                continue
+            idf = math.log(1 + (len(lengths) - df + 0.5) / (df + 0.5))
+            for page, freq in found.items():
+                if expanded and page in primary:
+                    continue
+                norm = freq + k1 * (1 - b + b * lengths[page] / avg)
+                scores[page] = scores.get(page, 0.0) + idf * freq * (k1 + 1) / norm
+        return scores
+
+    primary = score(terms)
+    title_bonus = max(primary.values(), default=0.0)
     for page, title in titles.items():
-        if title == terms and page in scores:
-            scores[page] += title_bonus
-    return sorted(scores.items(), key=lambda item: (-item[1], item[0]))
+        if title == terms and page in primary:
+            primary[page] += title_bonus
+    # Whole-only postings for primary query terms cannot add a backfill candidate.
+    expanded_keys = dict.fromkeys(term for term in terms if term in aliases) | dict.fromkeys(query_aliases)
+    expanded = score(expanded_keys, expanded=True)
+    sort = lambda scores: sorted(scores.items(), key=lambda item: (-item[1], item[0]))
+    return sort(primary), sort(expanded)
+
+
+def query(data, text):
+    primary, expanded = query_groups(data, text)
+    return primary + expanded
 
 
 def main():

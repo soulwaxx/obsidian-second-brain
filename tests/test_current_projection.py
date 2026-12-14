@@ -151,19 +151,21 @@ class ProjectionTests(unittest.TestCase):
             B.build(vault)
             index = vault / B.DEFAULT_INDEX
             before = index.read_bytes()
-            original = Path.resolve
+            data = B.load_index(index)
+            page.write_text("updated distinctive evidence")
+            original = B.bm25_sources.read_source
 
-            def failing_resolve(path, *args, **kwargs):
-                if path == page:
-                    raise PermissionError("fixture cannot resolve discovered page")
-                return original(path, *args, **kwargs)
+            def failing_read(root, name, reserved):
+                if name == "wiki/blocked.md":
+                    raise PermissionError("fixture cannot read discovered page")
+                return original(root, name, reserved)
 
-            with patch.object(Path, "resolve", failing_resolve):
-                with self.assertRaisesRegex(PermissionError, "fixture cannot resolve discovered page"):
+            with patch.object(B.bm25_sources, "read_source", failing_read):
+                with self.assertRaisesRegex(PermissionError, "fixture cannot read discovered page"):
                     B.build(vault)
-                freshness = CLI.freshness(index, ["wiki/blocked.md"], vault)
+                freshness = CLI.freshness(data, vault)
             self.assertEqual(index.read_bytes(), before)
-            self.assertNotEqual(freshness, "current-by-hash")
+            self.assertEqual(freshness, "unknown")
 
     def test_traversal_error_preserves_previous_manifest_and_freshness_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -174,12 +176,14 @@ class ProjectionTests(unittest.TestCase):
             B.build(vault)
             index = vault / B.DEFAULT_INDEX
             before = index.read_bytes()
-            original = B.os.scandir
-            def failing_scandir(path):
-                if Path(path) == vault / "wiki/restricted":
+            original = B.bm25_sources._open_directory
+
+            def failing_open(parent, name, expected=None):
+                if name == "restricted":
                     raise PermissionError("fixture unreadable subtree")
-                return original(path)
-            with patch.object(B.os, "scandir", side_effect=failing_scandir):
+                return original(parent, name, expected)
+
+            with patch.object(B.bm25_sources, "_open_directory", side_effect=failing_open):
                 with self.assertRaisesRegex(PermissionError, "fixture unreadable subtree"):
                     B.build(vault)
                 with self.assertRaisesRegex(PermissionError, "fixture unreadable subtree"):

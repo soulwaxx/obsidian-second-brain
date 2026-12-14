@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 
+from bm25_history import GIT_PROBES as HISTORY_GIT_PROBES
 from config_contract import (OBSIDIAN_GIT_ID, load_config, obsidian_git_diagnostics,
                              symlinked_config_component, system_path_alias as _system_path_alias)
 
@@ -192,6 +193,7 @@ def plan_for(vault: Path, config: Path, configure: bool = False) -> dict:
                  (".vault-meta/retrieval/bm25.json",
                   ".vault-meta/retrieval/bm25.json.tmp",
                   ".vault-meta/retrieval/bm25.json.123-0123456789abcdef.tmp",
+                  *HISTORY_GIT_PROBES,
                   ".vault-meta/retrieval/chunks.json.123-0123456789abcdef.tmp",
                   ".vault-meta/retrieval/index.json")),
                 ("/.vault-meta/lifecycle/", ".vault-meta/lifecycle/",
