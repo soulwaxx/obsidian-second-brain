@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 
+import bm25_history
 from config_contract import SEMANTIC_DEFAULTS
 from module_loading import load_source
 import semantic_profiles as PROFILES
@@ -274,13 +275,21 @@ def revision():
         return {"commit": None, "tree": None, "dirty": None}
 
 
-def cache_provenance(vault):
+def cache_provenance(vault, *, historical=False):
     result = {}
     for name in ["bm25.json", "chunks.json"]:
         path = CLI.INDEX_MODULE.safe_output(vault, Path(".vault-meta/retrieval") / name)
         if path.is_file():
             raw = path.read_bytes()
             result[name] = {"hash": digest(raw), "bytes": len(raw)}
+            if name == "bm25.json" and historical:
+                fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    pointer = bm25_history.read_pointer(fd, path.name)
+                    bm25_history.load_sidecar(fd, path.name, pointer)
+                finally:
+                    os.close(fd)
+                result["bm25History"] = pointer
             if name == "chunks.json":
                 try:
                     data = json.loads(raw)
@@ -355,7 +364,8 @@ def evaluate(vault, gold, *, live=False, model=None, endpoint="http://127.0.0.1:
     prompt = PROFILES.prompt_of(prompt)
     validate_gold(gold, vault)
     manifest = corpus_manifest(vault)
-    caches = cache_provenance(vault)
+    historical = any(R.projection.date_match(query) for case in gold["intents"] for query in case["queries"].values())
+    caches = cache_provenance(vault, historical=historical)
     if "bm25.json" not in caches:
         raise ValueError("prepared BM25 cache is required; evaluation never builds it")
     source_revision = revision()
@@ -386,7 +396,7 @@ def evaluate(vault, gold, *, live=False, model=None, endpoint="http://127.0.0.1:
             lexical = [(r["path"], r["score"]) for r in response["results"]]
             # CLI exposes up to 100. Fixed comparisons use at most that many;
             # full RRF uses all lexical matches, just as shipped retrieval does.
-            data = CLI.INDEX_MODULE.load_index(vault / CLI.DEFAULT_INDEX)
+            data = CLI.INDEX_MODULE.load_index(vault / CLI.DEFAULT_INDEX, historical=bool(R.projection.date_match(query)))
             full_lexical = [(p, s) for p, s in CLI.INDEX_MODULE.query(data, query)
                             if CLI.INDEX_MODULE.eligible(vault / p, vault)]
             result_depth = max(cutoff, *ks)
@@ -447,17 +457,21 @@ def evaluate(vault, gold, *, live=False, model=None, endpoint="http://127.0.0.1:
                              "canonicalMetrics": page_metrics(result, case.get("canonicalPages") or acceptable, ks, cutoff),
                              "requiredMetrics": required_metrics(result, case.get("requiredPages"), ks),
                              "evidence": evidence_metrics(result[:cutoff], case, vault)} for name, result in methods.items()}
+            freshness = response["freshness"]
+            # This evaluator already hashes the entire frozen corpus at both ends.
+            if freshness == "current-by-stat" and data["sourceHashes"] == manifest:
+                freshness = "current-by-hash"
             rows.append({"id": case["id"], "language": language, "category": case["category"], "split": case["split"],
                          "intent": case["intent"], "query": query, "methods": scored,
                          "candidateCoverage": page_metrics(response["results"], acceptable, candidate_sizes, cutoff),
-                         "semanticStatus": semantic_status, "error": query_error, "freshness": response["freshness"],
+                         "semanticStatus": semantic_status, "error": query_error, "freshness": freshness,
                          "latencySeconds": latencies, "bm25LatencySeconds": lexical_latencies,
                          "fixedSemanticCoverage": fixed_coverage,
                          "compatibleSemanticPages": compatible_pages,
                          "latencyDistributions": {"bm25": latency_distribution(lexical_latencies),
                              "queryEmbeddingAndCandidateScoring": latency_distribution(latencies)},
                          "condition": condition})
-    if corpus_manifest(vault) != manifest or cache_provenance(vault) != caches:
+    if corpus_manifest(vault) != manifest or cache_provenance(vault, historical=historical) != caches:
         raise ValueError("corpus/cache drift during evaluation; results are not comparable")
     if digest(json.dumps(gold, sort_keys=True).encode()) != gold_hash or revision().get("scriptHashes") != source_revision.get("scriptHashes"):
         raise ValueError("gold/source-code drift during evaluation; results are not comparable")

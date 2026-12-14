@@ -232,7 +232,7 @@ class AutoRecallTests(unittest.TestCase):
         with mock.patch.object(indexer, "load_index", wraps=indexer.load_index) as load, \
              mock.patch.object(indexer, "query_groups", wraps=indexer.query_groups) as rank:
             fresh = cli.search(self.vault, QUERY, 3, hybrid=False, fresh_only=True)
-            self.assertEqual(fresh["freshness"], "current-by-hash")
+            self.assertEqual(fresh["freshness"], "current-by-stat")
             self.assertEqual(load.call_count, 1)
             self.assertEqual(rank.call_count, 1)
             page = self.vault / "wiki/gateway-0.md"
@@ -335,7 +335,7 @@ class AutoRecallTests(unittest.TestCase):
             self.assertEqual(found["freshness"], "stale")
             self.assertEqual(found["results"], [])
             ordinary = cli.search(self.vault, QUERY, 5, hybrid=False)
-            self.assertEqual(ordinary["freshness"], "current-by-hash")
+            self.assertEqual(ordinary["freshness"], "current-by-stat")
             self.assertTrue(any("temporary" in item["excerpt"] for item in ordinary["results"]))
 
     def test_same_size_index_rewrite_with_restored_mtime_invalidates_search(self):

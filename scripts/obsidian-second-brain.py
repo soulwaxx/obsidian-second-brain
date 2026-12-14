@@ -18,6 +18,7 @@ import sys
 import shutil
 from typing import Any
 
+from bm25_history import GIT_PROBES as HISTORY_GIT_PROBES
 from config_contract import (SEMANTIC_DEFAULTS, auto_recall_settings, load_config, obsidian_git_diagnostics,
                              pi_tool_settings, semantic_settings, symlinked_config_component)
 from module_loading import load_source
@@ -70,6 +71,7 @@ def exclusion_status(vault: Path) -> dict[str, Any]:
                                           ".vault-meta/lifecycle/oob-claude_00000000-0000-0000-0000-000000000000.json")),
             (".vault-meta/retrieval/", (".vault-meta/retrieval/bm25.json", ".vault-meta/retrieval/bm25.json.tmp",
                                          ".vault-meta/retrieval/bm25.json.123-0123456789abcdef.tmp",
+                                         *HISTORY_GIT_PROBES,
                                          ".vault-meta/retrieval/chunks.json.123-0123456789abcdef.tmp")),
         )
         checks = []
@@ -157,8 +159,10 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
     retrieval = {"ready": index_valid, "indexExists": index.is_file() and not index.is_symlink(),
                  "index": str(index), "reason": reason}
     if index_valid:
-        retrieval["freshness"] = freshness(index, list(data["lengths"]), vault, data=data)
-        if retrieval["freshness"] in {"stale", "stale-projection", "pending-content", "pending-refresh", "unknown"}:
+        retrieval["freshness"] = freshness(data, vault, deep=True)
+        if not INDEX_MODULE.history_available(index, data):
+            retrieval.update({"ready": False, "reason": "historical index missing or invalid; rebuild with build"})
+        elif retrieval["freshness"] in {"stale", "stale-projection", "pending-content", "pending-refresh", "unknown"}:
             retrieval.update({"ready": False, "reason": "index is stale; use the reviewed index-build workflow"})
     retry = LIFECYCLE_MODULE.retrieval_status(vault)
     retrieval["retry"] = retry
@@ -760,40 +764,15 @@ def lifecycle_freshness(vault: Path, retry: dict[str, Any] | None = None) -> str
         return "unknown"
 
 
-def freshness(index: Path, pages: list[str], vault: Path, *, data: dict[str, Any] | None = None,
-              lifecycle_state: str | None = None, lifecycle_checked: bool = False) -> str:
-    """Prefer source hashes; retain conservative mtime checks for old caches."""
+def freshness(data: dict[str, Any], vault: Path, *, deep: bool = False) -> str:
+    """Doctor verifies every hash; prompt-time reads hash changed fingerprints only."""
     try:
-        state = lifecycle_state if lifecycle_checked else lifecycle_freshness(vault)
+        state = lifecycle_freshness(vault)
         if state:
             return state
-        if data is None:
-            data = INDEX_MODULE.load_index(index)
         if data.get("projectionScheme") != INDEX_MODULE.projection.SCHEME:
             return "stale-projection"
-        if "sourceHashes" in data:
-            return "current-by-hash" if data["sourceHashes"] == INDEX_MODULE.source_manifest(vault) else "stale"
-        wiki = vault / "wiki"
-        indexed = set(pages)
-        current = set()
-        latest_page = 0
-        candidates = sorted(
-            candidate for candidate in wiki.rglob("*")
-            if candidate.is_file() and candidate.name.casefold().endswith(".md")
-        )
-        for candidate in candidates:
-            if not INDEX_MODULE.eligible(candidate, vault):
-                continue
-            text = candidate.read_text(encoding="utf-8", errors="replace")
-            if not INDEX_MODULE.tokens(text):
-                continue
-            relative = candidate.relative_to(vault).as_posix()
-            current.add(relative)
-            latest_page = max(latest_page, candidate.stat(follow_symlinks=False).st_mtime_ns)
-        if current != indexed:
-            return "stale"
-        index_time = index.stat(follow_symlinks=False).st_mtime_ns
-        return "stale" if latest_page > index_time else "current-by-mtime"
+        return INDEX_MODULE.source_freshness(vault, data, deep=deep)
     except (OSError, ValueError, KeyError, TypeError, LIFECYCLE_MODULE.LifecycleError):
         return "unknown"
 
@@ -880,16 +859,22 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
         if any((vault / part).is_symlink() for part in (".vault-meta", ".vault-meta/retrieval")) or index.is_symlink():
             raise ValueError("retrieval cache path contains a symlink")
         index_identity = _search_index_identity(index)
-        data = INDEX_MODULE.load_index(index)
+        date_match = INDEX_MODULE.projection.date_match(query)
+        data = INDEX_MODULE.load_index(index, historical=True) if date_match else INDEX_MODULE.load_index(index)
         groups = [[], []]
+        lexical_limit = max(0, min(limit, 100)) if not date_match and not wants_hybrid else None
+        remaining = lexical_limit
         for group, ranked in zip(groups, INDEX_MODULE.query_groups(data, query)):
             for page, score in ranked:
+                if remaining == 0:
+                    break
                 relative = Path(page)
                 if relative.is_absolute() or ".." in relative.parts or not relative.parts or relative.parts[0] != "wiki":
                     continue
                 if INDEX_MODULE.eligible(vault / relative, vault):
                     group.append((page, score))
-        date_match = INDEX_MODULE.projection.date_match(query)
+                    if remaining is not None:
+                        remaining -= 1
         exact: set[str] = set()
         canonical: set[str] = set()
         if date_match:
@@ -1001,7 +986,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
             safe.append(item)
         # Validate the parsed snapshot only after ranking and reading excerpts. A cache
         # replacement/deletion makes reusing that snapshot unsafe even if sources match.
-        freshness_state = freshness(index, list(data["lengths"]), vault, data=data)
+        freshness_state = freshness(data, vault)
         late_lifecycle = lifecycle_freshness(vault)
         if late_lifecycle:
             freshness_state = late_lifecycle
@@ -1012,7 +997,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
             for item in safe
         ):
             freshness_state = "stale"
-        if fresh_only and freshness_state not in {"current-by-hash", "current-by-mtime"}:
+        if fresh_only and freshness_state not in {"current-by-hash", "current-by-stat"}:
             response["freshness"] = freshness_state
             return response
         response.update({"results": safe, "fallback": ("hybrid" if use_hybrid else "bm25") if safe else "navigation",

@@ -388,7 +388,7 @@ with tempfile.TemporaryDirectory() as temp:
     linked_vault = root / "ignore-linked-worktree"
     subprocess.run(["git", "-C", str(main_repo), "worktree", "add", "-q", "-b", "setup-ignore-linked", str(linked_vault)], check=True)
     (linked_vault / ".gitignore").write_text(
-        "/.vault-meta/retrieval/\n!/.vault-meta/retrieval/\n/.vault-meta/retrieval/*\n!/.vault-meta/retrieval/bm25.json\n"
+        "/.vault-meta/retrieval/\n!/.vault-meta/retrieval/\n/.vault-meta/retrieval/*\n!/.vault-meta/retrieval/bm25.json.history-1\n"
         "/.vault-meta/lifecycle/\n!/.vault-meta/lifecycle/\n/.vault-meta/lifecycle/*\n!/.vault-meta/lifecycle/finalize.lock\n!/.vault-meta/lifecycle/.state-*\n")
     linked_plugin = linked_vault / ".obsidian/plugins/obsidian-git"
     linked_plugin.mkdir(parents=True)
@@ -402,7 +402,10 @@ with tempfile.TemporaryDirectory() as temp:
     assert "/.vault-meta/lifecycle/" in linked_plan["ignoreDiffs"]
     invoke(linked_vault, linked_config, "--configure", "--apply", "--confirm", linked_plan["planHash"])
     for probe in (".vault-meta/retrieval/", ".vault-meta/retrieval/bm25.json",
-                  ".vault-meta/retrieval/bm25.json.tmp", ".vault-meta/retrieval/bm25.json.123-0123456789abcdef.tmp", ".vault-meta/retrieval/chunks.json.123-0123456789abcdef.tmp", ".vault-meta/lifecycle/",
+                  ".vault-meta/retrieval/bm25.json.tmp", ".vault-meta/retrieval/bm25.json.123-0123456789abcdef.tmp",
+                  ".vault-meta/retrieval/bm25.json.history-0", ".vault-meta/retrieval/bm25.json.history-1",
+                  ".vault-meta/retrieval/bm25.json.history-1.123-0123456789abcdef.tmp",
+                  ".vault-meta/retrieval/chunks.json.123-0123456789abcdef.tmp", ".vault-meta/lifecycle/",
                   ".vault-meta/lifecycle/finalize.lock", ".vault-meta/lifecycle/.state-123-abcd",
                   ".vault-meta/lifecycle/state.json"):
         assert subprocess.run(["git", "-C", str(linked_vault), "check-ignore", "--no-index", "-q", "--", probe]).returncode == 0, probe

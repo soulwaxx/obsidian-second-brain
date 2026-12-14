@@ -667,11 +667,21 @@ and prioritize matching dated notes, then relevant dated sections. Additional
 qualifiers refine dated-section relevance. Read a pending new page by path
 rather than assuming search has already indexed it.
 
-Fresh BM25 caches bind all eligible source hashes, so preserved-mtime edits are
-also diagnosed. Structured freshness includes `current-by-hash`, `stale`,
-`stale-projection`, `pending-content`, `pending-refresh`, and `unknown`; old
-unprojected caches require an explicit build, never an implicit search migration.
-A current file hash proves byte freshness, not factual currency.
+BM25 v2 binds original source hashes and stat fingerprints for all eligible pages.
+Search and recall stat the sources and hash only files whose modification time,
+size, inode or change time differs (`current-by-stat`). Doctor and an explicit
+build check all source hashes (`current-by-hash` for a successful doctor check).
+Other freshness states include `stale`, `stale-projection`, `pending-content`,
+`pending-refresh`, and `unknown`. A current file hash proves byte freshness, not
+factual currency.
+
+The current index and a pair of alternating historical sidecars are derived
+local files under `.vault-meta/retrieval/`. Only date queries decode historical
+postings; doctor and startup verify the active sidecar's checksum. A build
+publishes the inactive sidecar before switching the current
+index to that generation, so a failed publication does not replace the active
+pair. Keep both sidecars and their temporary files Git-ignored. Old-format caches
+require a rebuild, not an implicit search migration.
 
 Current lexical/semantic inputs and excerpts mask only clear single-line
 strikethrough, leaving code fences, inline/indented code, quotes, frontmatter,

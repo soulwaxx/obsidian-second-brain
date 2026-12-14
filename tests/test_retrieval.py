@@ -56,6 +56,12 @@ class RetrievalTests(unittest.TestCase):
         self.assertIn("wiki/ordinary.md", [x["path"] for x in self.retrieve("getUserName")["results"]])
         self.assertIn("wiki/alias.md", [x["path"] for x in self.retrieve("大学")["results"]])
 
+    def test_dotted_i_title_preserves_canonical_date_precedence(self):
+        (self.vault / 'wiki/istanbul.md').write_text('# İstanbul\n\n## 2026-05-01\nDated evidence.\n', encoding='utf-8')
+        self.build()
+        found = next(x for x in self.retrieve('İstanbul 2026-05-01')['results'] if x['path'] == 'wiki/istanbul.md')
+        self.assertEqual(found['match'], 'canonical-date-section')
+
     def test_alias_only_date_filename_cannot_jump_primary(self):
         (self.vault / "wiki/exact.md").write_text("user", encoding="utf-8")
         (self.vault / "wiki/user-2026-05-01.md").write_text("getUserName", encoding="utf-8")
@@ -67,18 +73,28 @@ class RetrievalTests(unittest.TestCase):
     def test_alias_index_validation(self):
         from module_loading import load_source
         indexer = load_source("alias_validation_indexer", str(ROOT / "scripts/bm25-index.py"))
+        from bm25_history import encode, encode_primary, pointer, sidecar_name
         data = json.loads(self.index.read_text())
-        for key in ("aliasTerms", "historicalAliasTerms"):
-            for invalid in (None, {"word": {"wiki/coffee.md": 0}}, {"word": {"wiki/missing.md": 1}}):
-                with self.subTest(key=key, invalid=invalid):
-                    forged = dict(data)
+        slot = data["history"]["slot"]
+        sidecar = self.index.with_name(sidecar_name(self.index.name, slot))
+        historical = json.loads(sidecar.read_bytes())
+        for history, valid in ((False, data), (True, historical)):
+            for invalid in (None, {"directory": {"word": [0, 1]}, "records": ""},
+                            {"directory": {}, "records": "*"}):
+                with self.subTest(history=history, invalid=invalid):
+                    forged = dict(valid)
                     if invalid is None:
-                        forged.pop(key, None)
+                        forged.pop("aliasTerms")
                     else:
-                        forged[key] = invalid
-                    self.index.write_text(json.dumps(forged))
-                    with self.assertRaises((ValueError, KeyError)):
-                        indexer.load_index(self.index)
+                        forged["aliasTerms"] = invalid
+                    if history:
+                        payload = encode(forged)
+                        sidecar.write_bytes(payload)
+                        self.index.write_bytes(encode_primary(data, pointer(slot, payload)))
+                    else:
+                        self.index.write_bytes(encode_primary(forged, data["history"]))
+                    with self.assertRaisesRegex(ValueError, "posting"):
+                        indexer.load_index(self.index, historical=history)
 
     def test_unicode_lexical_keys_and_original_refs(self):
         import hashlib

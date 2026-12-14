@@ -765,7 +765,7 @@ wiki_batch.apply(__import__('pathlib').Path(sys.argv[2]), json.loads(sys.argv[4]
                                               cwd=temp, env=env, text=True, capture_output=True)
                     self.assertEqual(searched.returncode, 0, searched.stderr)
                     response = json.loads(searched.stdout)
-                    self.assertEqual(response["freshness"], "current-by-hash")
+                    self.assertEqual(response["freshness"], "current-by-stat")
                     self.assertTrue(any(item["path"] == "wiki/new.md" for item in response["results"]))
                 else:
                     self.assertEqual(refreshed, before)

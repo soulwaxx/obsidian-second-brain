@@ -19,6 +19,8 @@ import stat
 import string
 import time
 
+from bm25_history import GIT_PROBES as HISTORY_GIT_PROBES
+
 
 class LifecycleError(RuntimeError):
     pass
@@ -476,7 +478,7 @@ def acknowledge_retrieval(vault: Path, token: str) -> bool:
         try:
             index_path = indexer.safe_output(vault, indexer.DEFAULT_INDEX)
             data = indexer.load_index(index_path)
-            if (data.get("projectionScheme") != indexer.projection.SCHEME
+            if (not indexer.history_available(index_path, data)
                     or data.get("sourceHashes") != indexer.source_manifest(vault)):
                 return False
         except (OSError, ValueError, KeyError, TypeError):
@@ -489,13 +491,16 @@ def acknowledge_retrieval(vault: Path, token: str) -> bool:
 def refresh_retrieval(vault: Path, script: str, token: str) -> bool:
     error = None
     try:
-        retrieval = Path(script).resolve(strict=True)
-        result = subprocess.run([sys.executable, str(retrieval), "build", "--vault", str(vault)],
-                                text=True, capture_output=True, timeout=10)
-        if result.returncode:
-            error = "build failed"
+        if scope_not_ignored(vault, "retrieval"):
+            error = "retrieval outputs are not effectively Git-ignored"
         else:
-            acknowledge_retrieval(vault, token)
+            retrieval = Path(script).resolve(strict=True)
+            result = subprocess.run([sys.executable, str(retrieval), "build", "--vault", str(vault)],
+                                    text=True, capture_output=True, timeout=10)
+            if result.returncode:
+                error = "build failed"
+            else:
+                acknowledge_retrieval(vault, token)
     except (OSError, ValueError, subprocess.TimeoutExpired, LifecycleError) as exc:
         error = str(exc)
     _, state_path, lock_path = layout(vault, False)
@@ -513,7 +518,10 @@ def refresh_retrieval(vault: Path, script: str, token: str) -> bool:
 def index_baseline(vault: Path, indexer) -> dict[str, str] | None:
     """Source hashes recorded by the current-scheme BM25 index, or None without a usable baseline."""
     try:
-        data = indexer.load_index(indexer.safe_output(vault, indexer.DEFAULT_INDEX))
+        path = indexer.safe_output(vault, indexer.DEFAULT_INDEX)
+        data = indexer.load_index(path)
+        if not indexer.history_available(path, data):
+            return None
     except (OSError, ValueError, KeyError, TypeError):
         return None
     hashes = data.get("sourceHashes")
@@ -1014,7 +1022,9 @@ def exclusion_diagnostic(vault: Path, labels: tuple[str, ...] | None = None) -> 
             (
                 "retrieval",
                 ".vault-meta/retrieval/",
-                (".vault-meta/retrieval/bm25.json", ".vault-meta/retrieval/bm25.json.tmp", ".vault-meta/retrieval/bm25.json.123-0123456789abcdef.tmp", ".vault-meta/retrieval/chunks.json.123-0123456789abcdef.tmp"),
+                (".vault-meta/retrieval/bm25.json", ".vault-meta/retrieval/bm25.json.tmp",
+                 ".vault-meta/retrieval/bm25.json.123-0123456789abcdef.tmp", *HISTORY_GIT_PROBES,
+                 ".vault-meta/retrieval/chunks.json.123-0123456789abcdef.tmp"),
             ),
         )
         for label, suffix, outputs in scopes:

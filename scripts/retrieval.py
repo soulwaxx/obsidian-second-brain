@@ -5,6 +5,7 @@ import json
 import math
 import re
 import time
+import unicodedata
 from pathlib import Path
 import urllib.error
 import urllib.request
@@ -26,12 +27,12 @@ HEADING = re.compile(r"(?m)^(#{2,6})\s+([^\n]+)$")
 
 def dated_matches(data, results, query, date, vault):
     """Return exact dated notes and canonical pages with relevant dated sections."""
-    query_terms = _index_module.whole_tokens(projection.ISO_DATE.sub(" ", projection.normalize(query)))
+    query_terms = _index_module.whole_tokens(projection.ISO_DATE.sub(" ", unicodedata.normalize("NFKC", query)))
     terms = set(query_terms)
     titles = data.get("titles", {})
     matching_stems = {}
     for page, _ in results:
-        stem = projection.normalize(Path(page).stem)
+        stem = unicodedata.normalize("NFKC", Path(page).stem)
         if stem.endswith("-" + date.group()):
             stem_terms = _index_module.whole_tokens(stem[:-len(date.group()) - 1])
             if stem_terms:

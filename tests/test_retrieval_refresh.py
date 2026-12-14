@@ -71,6 +71,21 @@ class RefreshTests(unittest.TestCase):
         subprocess.run([sys.executable, str(ROOT / "scripts/bm25-index.py"), "build", "--vault", str(self.vault)], check=True, capture_output=True)
         self.assertNotIn("retrieval", self.state())
 
+    def test_unignored_history_blocks_automatic_refresh_but_retains_retry(self):
+        subprocess.run(['git', 'init', '-q', str(self.vault)], check=True)
+        ignore = self.vault / '.gitignore'
+        ignored = '/.vault-meta/lifecycle/\n/.vault-meta/retrieval/\n'
+        ignore.write_text(ignored + '!/.vault-meta/retrieval/\n/.vault-meta/retrieval/*\n'
+                          '!/.vault-meta/retrieval/bm25.json.history-1\n')
+        self.write()
+        self.assertEqual(self.finalize(), 'synced-retrieval-pending')
+        self.assertIn('not effectively Git-ignored', self.state()['retrieval']['lastError'])
+        self.assertFalse((self.vault / B.DEFAULT_INDEX).exists())
+        self.assertFalse((self.vault / B.DEFAULT_INDEX.parent).exists())
+        ignore.write_text(ignored)
+        self.assertEqual(self.finalize(), 'synced')
+        self.assertNotIn('retrieval', self.state())
+
     def test_obligation_persisted_before_build_and_noop_coalesced(self):
         self.write("First")
         self.write("Second", "two")

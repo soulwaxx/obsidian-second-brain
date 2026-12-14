@@ -546,7 +546,7 @@ class Check:
         def search_finds(word, relative):
             def judge(result, found):
                 paths = [item["path"] for item in found["results"]]
-                return (result.code == 0 and relative in paths and found["freshness"] == "current-by-hash",
+                return (result.code == 0 and relative in paths and found["freshness"] in {"current-by-hash", "current-by-stat"},
                         {"results": len(paths), "freshness": safe_code(found["freshness"])})
             return judge
 

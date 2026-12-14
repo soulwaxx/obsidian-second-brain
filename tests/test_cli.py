@@ -205,7 +205,7 @@ class CliTests(unittest.TestCase):
         self.assertAlmostEqual(legacy["score"], 0.28768207245178085)
         self.assertGreaterEqual(response["results"][0]["lineStart"], 1)
         self.assertIn("Espresso", response["results"][0]["excerpt"])
-        self.assertEqual(response["freshness"], "current-by-hash")
+        self.assertEqual(response["freshness"], "current-by-stat")
         reference = response["results"][0]["readRef"]
         self.assertEqual(reference["page"], "wiki/coffee.md")
         self.assertEqual(reference["expectedHash"], response["results"][0]["sourceHash"])
@@ -336,7 +336,7 @@ class CliTests(unittest.TestCase):
         search = self.run_cli("search", "espresso", "--json")
         self.assertEqual(search.returncode, 0, search.stderr)
         search_data = json.loads(search.stdout)
-        self.assertEqual(search_data["freshness"], "current-by-hash")
+        self.assertEqual(search_data["freshness"], "current-by-stat")
         self.assertEqual(search_data["results"][0]["path"], "wiki/Valid.MD")
 
     def test_freshness_matches_nonempty_tokenized_bm25_documents_read_only(self):
@@ -377,7 +377,7 @@ class CliTests(unittest.TestCase):
         doctor, search = freshness_reports()
         self.assertTrue(doctor["readiness"]["diagnostics"]["retrieval"]["ready"], doctor)
         self.assertEqual(doctor["readiness"]["diagnostics"]["retrieval"]["freshness"], "current-by-hash")
-        self.assertEqual(search["freshness"], "current-by-hash")
+        self.assertEqual(search["freshness"], "current-by-stat")
         self.assertEqual(snapshot(), before, "doctor/search must not write while ignoring tokenless pages")
 
         # Empty-to-nonempty changes alter the indexer's document set and remain stale.
