@@ -58,11 +58,17 @@ class SetupTests(unittest.TestCase):
     def call(self, argv, cwd=None):
         return subprocess.run(argv, cwd=cwd or self.outside, env=self.env, text=True, capture_output=True)
 
+    def with_owner(self, args):
+        """A reviewed configure that creates a new config needs an explicit --sync-owner (obsidian-git changes nothing)."""
+        if "--configure" in args and "--sync-owner" not in args and not self.config.exists():
+            return (*args, "--sync-owner", "obsidian-git")
+        return args
+
     def direct(self, *args, vault=None):
-        return self.call([sys.executable, str(BOOTSTRAP), "--vault", str(vault or self.vault), *args])
+        return self.call([sys.executable, str(BOOTSTRAP), "--vault", str(vault or self.vault), *self.with_owner(args)])
 
     def setup_cli(self, *args, vault=None, json_output=True):
-        return self.call([sys.executable, str(CLI), "setup", "--vault", str(vault or self.vault), *args,
+        return self.call([sys.executable, str(CLI), "setup", "--vault", str(vault or self.vault), *self.with_owner(args),
                          *(["--json"] if json_output else [])])
 
     def write_config(self, value):
@@ -312,7 +318,7 @@ class SetupTests(unittest.TestCase):
         settings.unlink(missing_ok=True)
         config_bytes = self.config.read_bytes()
         preview = json.loads(self.setup_cli("--configure").stdout)
-        sys.modules.pop("obsidian_cli_bootstrap", None)
+        sys.modules.pop("wiki_cli_bootstrap", None)
         with mock.patch.dict(os.environ, {"OBSIDIAN_AGENT_CONFIG": str(self.config)}):
             cli = load_source("osb_setup_test_cli", str(CLI))
             bootstrap = load_source("osb_setup_test_bootstrap", str(BOOTSTRAP))
@@ -330,7 +336,7 @@ class SetupTests(unittest.TestCase):
                 return real_matches(path, identity)
 
             with mock.patch.object(bootstrap, "_public_parent_matches", side_effect=owner_edits_after_replacement), \
-                    mock.patch.object(cli, "load_source", side_effect=lambda name, path: bootstrap if name == "obsidian_cli_bootstrap" else load_source(name, path)):
+                    mock.patch.object(cli, "load_source", side_effect=lambda name, path: bootstrap if name == "wiki_cli_bootstrap" else load_source(name, path)):
                 with self.assertRaises(cli.SetupError) as raised:
                     cli.setup(str(self.vault), True, True, preview["planHash"])
         self.assertTrue(injected)

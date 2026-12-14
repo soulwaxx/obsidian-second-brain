@@ -1,8 +1,9 @@
 # Obsidian Setup
 
-Obsidian and Obsidian Git are prerequisites for the configured version-control
-workflow and are installed/enabled by the vault owner. Other plugins are
-optional. This package does not ship community plugin binaries, templates,
+Obsidian is optional. With `sync.owner: "obsidian-git"` (the default), Obsidian
+and Obsidian Git are prerequisites for the configured version-control workflow
+and are installed/enabled by the vault owner; vaults with `sync.owner` `external`
+or `none` need neither. Other plugins are optional. This package does not ship community plugin binaries, templates,
 dashboard files, or CSS snippets. Windows instructions are outside verified support for
 this workflow.
 
@@ -27,14 +28,15 @@ repository. Enable them as needed in Settings > Core Plugins:
 
 ## Community Plugins
 
-Install and enable Obsidian Git through Settings > Community Plugins > Browse
-before the reviewed configuration step. Other plugins below are optional; none
+In `obsidian-git` mode, install and enable Obsidian Git through Settings >
+Community Plugins > Browse before the reviewed configuration step. Other plugins
+below are optional; none
 are preinstalled by this repository.
 
 | Plugin | Use |
 |--------|--------------|
 | Templater | Templates you create and configure; this repository does not supply `_templates/`. |
-| Obsidian Git | Required owner of commit, pull, and push. Setup merges a reviewed profile; agents never commit. See [git-setup.md](git-setup.md). |
+| Obsidian Git | Required owner of commit, pull, and push when `sync.owner` is `obsidian-git`; not used otherwise. Setup merges a reviewed profile; agents never commit. See [git-setup.md](git-setup.md). |
 | Calendar | Calendar view; install separately if wanted. |
 | Thino | Quick memo capture; install separately if wanted. |
 | Iconize | Folder icons. |
@@ -53,9 +55,10 @@ package.
 
 ## After Installing
 
-Review the Obsidian Git configuration preview before applying it; plugin
-installation does not prove that backups are enabled or remote sync works.
+With `obsidian-git`, review the Obsidian Git configuration preview before
+applying it; plugin installation does not prove that backups are enabled or
+remote sync works.
 Configure other plugins only as needed: set Templater's folder if you create
 one and enable Bases if you have `.base` files. The initial scaffold and local
-BM25 retrieval can run before the app is open; automatic sync requires the
-running app and Obsidian Git.
+BM25 retrieval can run before the app is open; with `obsidian-git`, automatic
+sync requires the running app and Obsidian Git.

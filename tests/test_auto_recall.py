@@ -18,7 +18,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
-HOOK = ROOT / "hooks/obsidian-session.sh"
+HOOK = ROOT / "hooks/wiki-session.sh"
 CLI = SCRIPTS / "obsidian-second-brain.py"
 CASES = json.loads((ROOT / "tests/auto-recall-config-cases.json").read_text(encoding="utf-8"))
 sys.path.insert(0, str(SCRIPTS))
@@ -574,11 +574,11 @@ class AutoRecallTests(unittest.TestCase):
         entries = hooks["UserPromptSubmit"]
         self.assertEqual(len(entries), 1)
         command = entries[0]["hooks"][0]
-        self.assertTrue(command["command"].endswith('obsidian-session.sh" recall'))
+        self.assertTrue(command["command"].endswith('wiki-session.sh" recall'))
         self.assertEqual(command["timeout"], 5)
         self.assertEqual(auto_recall.DEADLINE_SECONDS, 3.0)
         # Pi uses the shared hook timeout table; the extension suite exercises the deadline.
-        extension = (ROOT / "extensions/obsidian.ts").read_text(encoding="utf-8")
+        extension = (ROOT / "extensions/wiki.ts").read_text(encoding="utf-8")
         self.assertRegex(extension, r"\brecall:\s*5_?000\b")
 
     def test_example_config_documents_the_disabled_default(self):

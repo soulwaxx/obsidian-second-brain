@@ -8,7 +8,7 @@ import stat
 import sys
 import unicodedata
 
-from config_contract import validate_config
+from config_contract import state_agreement, validate_config
 
 MW = Path(__file__).resolve().parents[1] / 'skills/wiki/scripts/okf_mw'
 sys.path.insert(0, str(MW))
@@ -195,6 +195,9 @@ def main(argv, *, config_path, resolve_vault):
             raise OSError('vault root is not a canonical path')
         plan, digest, content, text = inspect(vault, args.path, bound_config, config_file_identity)
         if args.apply:
+            # The ownership journal is package state: refuse before writing it if sync.owner and the layout disagree.
+            if message := state_agreement(settings, vault):
+                raise OSError(message)
             if digest != args.confirm:
                 raise OSError('stale-plan: preview again')
             def verify_approval():

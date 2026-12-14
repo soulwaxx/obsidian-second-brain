@@ -25,8 +25,8 @@ const CODE_PATHS = [
   "tests/knowledge-maintenance-runtime.test.mjs",
   "tests/test_knowledge_maintenance.py",
   "tests/pi-runtime-paths.mjs",
-  "extensions/obsidian.ts",
-  "hooks/obsidian-session.sh",
+  "extensions/wiki.ts",
+  "hooks/wiki-session.sh",
   "hooks/hooks.json",
   "package.json",
 ];

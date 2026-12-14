@@ -164,7 +164,7 @@ subprocess.run = run
     for (const name of BATCH_TOOLS) assert.equal((await readOnly.callTool(name, {})).error.code, -32602, `${name} is refused under --tools read`);
     await readOnly.close();
   }
-  const extension = fs.readFileSync(path.join(root, "extensions/obsidian.ts"), "utf8");
+  const extension = fs.readFileSync(path.join(root, "extensions/wiki.ts"), "utf8");
   assert.doesNotMatch(extension, /wiki_batch|batch-inspect|batch-apply|batch-recover/, "the batch tools are never Pi tools");
 
   // Inspect: bounded review summary, shared plan hash with the CLI, bridge parity, and no write.

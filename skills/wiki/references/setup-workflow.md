@@ -13,12 +13,18 @@ Apply the reviewed scaffold with `--apply --confirm 'HASH_FROM_PREVIEW'`, using
 the exact printed hash; never apply a hash the user has not reviewed. Results
 also report doctor readiness and next safe actions; do not run them
 implicitly. Setup preserves existing notes, indexes, and logs and does not
-initialize Git. After installing and enabling Obsidian Git, preview
-integration settings with the same command plus `--configure`; review its
-selected differences before applying with its own hash. Configuration selects
-the vault and adds ignore rules; it seeds only a missing Obsidian Git profile.
-It never authorizes agent commits. See the package doc `docs/setup.md` and
-[Git setup](git-setup.md).
+initialize Git. Preview integration settings with the same command plus
+`--configure` and `--sync-owner <owner>`; a new config requires the flag (an
+existing config keeps its stored owner). Review the selected differences before
+applying with its own hash. With `obsidian-git` (the default owner), install and
+enable Obsidian Git first; configuration then selects the vault and adds ignore
+rules, and seeds only a missing Obsidian Git profile ([Git setup](git-setup.md)).
+With `external` (another tool, such as a cloud drive, syncs the vault) or `none`
+(local only), apply first runs a filesystem probe in the vault, then records a
+state marker; package state lives outside the vault and no Git or Obsidian setup
+is needed. Switching back to `obsidian-git` is not supported. Configuration never
+authorizes agent commits. See the package doc `docs/setup.md`, section "Choosing a
+sync owner".
 
 If an existing config has null or missing `vaultPath`, explicitly select the
 intended vault; do not guess if ambiguous. A config pointing elsewhere is not

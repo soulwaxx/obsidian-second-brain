@@ -13,7 +13,7 @@ type Config = { vaultPath?: string | null; features?: { guard?: boolean | null; 
 type PiToolSettings = { toolExposure: "direct" | "codemode" | "deferred"; error: string | null };
 type PiDoctorSettings = PiToolSettings & { runtimeToolExposure?: PiToolSettings["toolExposure"]; runtimeFallback?: "indirect-tools-inactive" | null };
 type SemanticSettings = { enabled: boolean; refresh: boolean; valid: boolean; error: string | null };
-type ConfigResult = { config: Config | null; error: string | null; autoRecall: { enabled: boolean }; semantic?: SemanticSettings; pi: PiToolSettings };
+type ConfigResult = { config: Config | null; error: string | null; autoRecall: { enabled: boolean }; semantic?: SemanticSettings; pi: PiToolSettings; state?: { agreement: string | null } };
 let config: Config = {};
 let configError: string | null = null;
 // features.autoRecall as normalized by scripts/config_contract.py (the one shared reader).
@@ -124,7 +124,8 @@ async function runNativeTool(operation: string, params: Record<string, unknown>,
 }
 
 async function selectedConfigRepairTarget(rawPath: unknown, cwd: string): Promise<boolean> {
-	if (typeof rawPath !== "string" || !configError) return false;
+	// A state-layout disagreement is repaired by the reviewed setup that doctor names, never by editing the config.
+	if (typeof rawPath !== "string" || !configError || configError.startsWith("state-layout-")) return false;
 	try {
 		const { stdout } = await execFileAsync(process.env.PYTHON || "python3", [CONFIG_HELPER, configPath, "--repair-target", rawPath, "--cwd", cwd], { encoding: "utf8" });
 		return (JSON.parse(stdout) as { repairTarget?: boolean }).repairTarget === true;
@@ -159,13 +160,16 @@ async function refreshConfig(): Promise<void> {
 		autoRecallEnabled = !result.error && result.autoRecall?.enabled === true;
 		semanticRefresh = !result.error && result.semantic?.valid === true && result.semantic.enabled === true && result.semantic.refresh === true;
 		semanticError = result.semantic?.error ?? null;
-		if (!result.error) {
+		// A sync.owner that disagrees with the vault's state layout (scripts/config_contract.py state_report) is
+		// reported like a config error, so every write path that already refuses on an invalid config refuses on it.
+		const stateProblem = result.error ? null : (result.state?.agreement ?? null);
+		if (!result.error && !stateProblem) {
 			config = result.config ?? {};
 			const selected = invocationOverride ?? resolveHome(config.vaultPath);
 			knownVault = canonicalDirectory(selected);
 			configError = null;
 		} else {
-			configError = result.error;
+			configError = result.error ?? stateProblem;
 			const possible = result.config?.vaultPath;
 			knownVault = canonicalDirectory(invocationOverride ?? resolveHome(possible) ?? knownVault);
 		}
@@ -194,7 +198,34 @@ function canonicalDirectory(p: string | null): string | null {
 	}
 }
 
-const HOOK = path.join(REPO, "hooks/obsidian-session.sh");
+const HOOK = path.join(REPO, "hooks/wiki-session.sh");
+
+// Where the vault's run snapshots live. Mirrors skills/wiki/scripts/okf_mw/state_layout.py: the layout is external
+// exactly when <state home>/obsidian-second-brain/vaults/<id>/vault.json exists, with <id> the first 16 hex digits of
+// the SHA-256 of the vault's real path and <state home> $XDG_STATE_HOME (when absolute) or ~/.local/state; otherwise
+// it is <vault>/.vault-meta/lifecycle. tests/state-layout-ts.mjs pins vectors shared with the Python resolver.
+// Unsupported: a Linux vault path that is not valid UTF-8. Python hashes its raw bytes (surrogateescape) while Node
+// decodes the path to a string with replacement characters, so the two would pick different state ids there.
+function stateLifecycleDir(vault: string): string {
+	let real = vault;
+	try { real = fs.realpathSync(vault); } catch { /* a vault that does not exist yet has the default layout */ }
+	const id = createHash("sha256").update(Buffer.from(real, "utf8")).digest("hex").slice(0, 16);
+	const configured = process.env.XDG_STATE_HOME;
+	const base = configured && path.isAbsolute(configured) ? configured : path.join(os.homedir(), ".local", "state");
+	const root = path.join(base, "obsidian-second-brain", "vaults", id);
+	try {
+		// A symlinked or non-directory component below the state home is an unsafe state root: Python's tolerant
+		// resolver (used by the hook and the write paths) reads it as "no marker", and so does this.
+		for (const component of [path.dirname(path.dirname(root)), path.dirname(root), root]) {
+			const info = fs.lstatSync(component);
+			if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("unsafe state root");
+		}
+		fs.lstatSync(path.join(root, "vault.json"));
+		return path.join(root, "lifecycle");
+	} catch {
+		return path.join(vault, ".vault-meta", "lifecycle");
+	}
+}
 
 function canonicalPath(p: string, cwd: string): string | null {
 	try {
@@ -437,7 +468,7 @@ export default async function (pi: ExtensionAPI) {
 	let locatorVault: string | null = null;
 	const injectedLocators = new Map<string, string>();
 	// The run's page-hash snapshot (scripts/wiki_lifecycle.py snapshot_name; the hook uses the same rule).
-	const snapshotPath = (vault: string, owner: string) => path.join(vault, ".vault-meta", "lifecycle", `oob-${owner.replace(/[^A-Za-z0-9._-]/g, "_")}.json`);
+	const snapshotPath = (vault: string, owner: string) => path.join(stateLifecycleDir(vault), `oob-${owner.replace(/[^A-Za-z0-9._-]/g, "_")}.json`);
 	function reportRetrievalPending(ctx: { ui: { notify(message: string, type: "warning"): void } }, key: string) {
 		const message = "Wiki content/navigation/log were published, but BM25 refresh remains pending. A durable retrieval-only retry is retained; do not claim search freshness. Manual semantic builds remain separate.";
 		pendingModelDiagnostics.set(key, message);
@@ -516,7 +547,10 @@ export default async function (pi: ExtensionAPI) {
 			const diagnostic = configDiagnosticKey();
 			if (diagnostic === lastConfigDiagnostic) return;
 			lastConfigDiagnostic = diagnostic;
-			return { message: { customType: "obsidian-config-diagnostic", content: `Obsidian wiki integration is fail-closed: ${configError}. Do not resume wiki writes. Propose the exact minimal changes to ${configPath}, preserving unrelated fields. Ask the user to approve those exact changes before editing; after approval edit only this selected config, then revalidate it in this session. Do not reset settings.`, display: false } };
+			const repair = configError.startsWith("state-layout-")
+				? `The vault state layout and sync.owner disagree: do not edit ${configPath} or remove sync.owner to clear it. Run obsidian-second-brain doctor and follow its reviewed next action (for example the reviewed \`setup --vault <vault> --configure --sync-owner <owner>\` preview, applied only by its plan hash).`
+				: `Propose the exact minimal changes to ${configPath}, preserving unrelated fields. Ask the user to approve those exact changes before editing; after approval edit only this selected config, then revalidate it in this session. Do not reset settings.`;
+			return { message: { customType: "obsidian-config-diagnostic", content: `Obsidian wiki integration is fail-closed: ${configError}. Do not resume wiki writes. ${repair}`, display: false } };
 		}
 		if (!configError) lastConfigDiagnostic = null;
 		if (!knownVault) return;

@@ -28,7 +28,7 @@
 #    config): CLI `doctor --json`, CLI `search --json <query>`, CLI `outline`
 #    and `read` of the first pages in sorted wiki/**/*.md order, the link lint
 #    (`skills/wiki/scripts/okf_mw/lint.py`, read-only by contract), and
-#    `hooks/obsidian-session.sh recall` fed a synthetic prompt payload (it only
+#    `hooks/wiki-session.sh recall` fed a synthetic prompt payload (it only
 #    reads the existing BM25 index). `source-check` is skipped: it needs
 #    --root-id and --source-root, which are owner data. No command that builds
 #    or refreshes the index, syncs, captures or writes is run on the real
@@ -254,7 +254,7 @@ class Check:
         cli_py = str(self.repo / "scripts" / "obsidian-second-brain.py")
         cli_mjs = str(self.repo / "scripts" / "obsidian-second-brain.mjs")
         self.cli = [self.node, cli_mjs] if self.node else [self.python, "-B", cli_py]
-        self.hook = ["bash", str(self.repo / "hooks" / "obsidian-session.sh")]
+        self.hook = ["bash", str(self.repo / "hooks" / "wiki-session.sh")]
         self.lint = [self.python, "-B", str(self.repo / "skills" / "wiki" / "scripts" / "okf_mw" / "lint.py")]
         self.shim = None
         if self.python != "python3":

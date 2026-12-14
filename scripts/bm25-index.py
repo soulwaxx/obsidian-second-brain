@@ -12,7 +12,7 @@ import stat
 import time
 from pathlib import Path
 
-from config_contract import SEMANTIC_DEFAULTS
+from config_contract import SEMANTIC_DEFAULTS, load_state_layout
 import bm25_history
 import bm25_postings
 import bm25_sources
@@ -46,9 +46,44 @@ def eligible(path, root, *, discovery=False):
             and all(bm25_sources.visible(part, RESERVED) for part in rel.parts))
 
 
+def state_layout_for(root):
+    """The vault's resolved state layout (okf_mw/state_layout.py); None when that module is unavailable.
+
+    Unavailable means the unchanged ``.vault-meta`` layout. A mismatched or invalid marker raises
+    ``state_layout.StateLayoutError`` (an OSError), which every caller reports as a refusal; an unsafe state root reads
+    as no marker (obsidian-git never depends on it, and ``selected_state_agreement`` refuses it for external/none).
+    """
+    module = load_state_layout()
+    return None if module is None else module.resolve(root, tolerate_unsafe_root=True)
+
+
+def state_file(root, rel):
+    """Where this vault keeps a ``.vault-meta/...`` default such as DEFAULT_INDEX (external layout: the state directory)."""
+    module = load_state_layout()
+    return Path(root) / rel if module is None else module.state_path(root, rel)
+
+
+def state_chain(root, *subdirs):
+    """Directories to symlink-check before trusting a state path: ``.vault-meta`` and ``<subdirs>``, or the external chain."""
+    layout = state_layout_for(root)
+    if layout is None:
+        meta = Path(root) / ".vault-meta"
+        return (meta, *(meta.joinpath(*subdirs[:i + 1]) for i in range(len(subdirs))))
+    return layout.chain(*subdirs)
+
+
+def external_layout(root):
+    """The resolved external state layout of the vault, or None for the ``.vault-meta`` layout."""
+    layout = state_layout_for(root)
+    return layout if layout is not None and layout.external else None
+
+
 def safe_output(root, output):
     root = Path(root).resolve()
+    layout = external_layout(root)
     output = Path(output)
+    if layout is not None:
+        return _safe_external_output(layout, output)
     if not output.is_absolute():
         output = root / output
     try:
@@ -67,8 +102,30 @@ def safe_output(root, output):
     return output
 
 
+def _safe_external_output(layout, output):
+    """An index output of an external layout: only the resolved retrieval directory (a ``.vault-meta/...`` default maps there)."""
+    module = load_state_layout()
+    output = module.state_path(layout.vault, output) if not output.is_absolute() else output
+    if ".." in output.parts:
+        raise ValueError("index output must not traverse outside the retrieval state directory")
+    try:
+        rel = output.relative_to(layout.retrieval)
+    except ValueError as exc:
+        raise ValueError(f"index output must be inside {layout.retrieval}/") from exc
+    if not rel.parts:
+        raise ValueError(f"index output must be inside {layout.retrieval}/")
+    current = layout.retrieval
+    for path in (*layout.chain("retrieval"), *(current.joinpath(*rel.parts[:i + 1]) for i in range(len(rel.parts)))):
+        if path.is_symlink():
+            raise ValueError(f"refusing symlinked index path: {path}")
+    return output
+
+
 def open_output_parent(root, output):
     """Create/open cache parents without following a swapped directory or symlink."""
+    external = external_layout(root)
+    if external is not None:
+        root = Path(external.root)
     rel = output.relative_to(root)
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(root, flags)
@@ -77,7 +134,10 @@ def open_output_parent(root, output):
         for part in rel.parts[:-1]:
             current = current / part
             try:
-                os.mkdir(part, dir_fd=fd)
+                if external is not None:
+                    os.mkdir(part, 0o700, dir_fd=fd)
+                else:
+                    os.mkdir(part, dir_fd=fd)
             except FileExistsError:
                 pass
             child = os.open(part, flags, dir_fd=fd)
@@ -207,10 +267,10 @@ def unique_temp_name(output_name):
 
 
 def _pid_alive(pid):
-    # Liveness is judged on this host only. The cache is local (.vault-meta is never
-    # synced), so a build on another machine or container sharing the folder is not
-    # supported: its temp file could be removed, and its final replace would then fail
-    # and be retried without corrupting the published index.
+    # Liveness is judged on this host only. The cache is local (.vault-meta is never committed by
+    # Obsidian Git, and an external state layout lives outside the vault), so a build on another
+    # machine or container sharing the folder is not supported: its temp file could be removed,
+    # and its final replace would then fail and be retried without corrupting the published index.
     if pid <= 0:
         return True  # never treat a nonsensical pid as dead
     try:
@@ -263,6 +323,7 @@ def publish_index(root, output, data, source_hashes, initial_identity, *, histor
     output_name = output.name
     if output.is_symlink():
         raise ValueError("refusing symlinked index output")
+    private = external_layout(root) is not None
     parent_fd, parent_path = open_output_parent(root, output)
     owned = {}
 
@@ -281,7 +342,7 @@ def publish_index(root, output, data, source_hashes, initial_identity, *, histor
 
     def stage(name, payload):
         temp = unique_temp_name(name)
-        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o666, dir_fd=parent_fd)
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600 if private else 0o666, dir_fd=parent_fd)
         info = os.fstat(fd)
         owned[temp] = (info.st_dev, info.st_ino)
         with os.fdopen(fd, "wb") as stream:
@@ -461,7 +522,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("build", "update"), help="build or fully regenerate the local index (update is an alias)")
     parser.add_argument("--vault", type=Path, default=Path("."), help="vault root (default: current directory)")
-    parser.add_argument("--index", type=Path, help="index file under .vault-meta/retrieval/ (default: .vault-meta/retrieval/bm25.json)")
+    parser.add_argument("--index", type=Path, help="index file under .vault-meta/retrieval/, or under the external retrieval state directory when the vault uses one (default: bm25.json there)")
     parser.add_argument("--semantic-chunks", action="store_true", help="also explicitly build optional local semantic chunk cache")
     parser.add_argument("--config", type=Path, help="config JSON whose features.semantic supplies the semantic build defaults (default: OBSIDIAN_AGENT_CONFIG or the standard user config)")
     parser.add_argument("--ollama-url", help="loopback Ollama URL for explicit semantic chunk builds (default: features.semantic.ollamaUrl, http://127.0.0.1:11434)")
@@ -475,10 +536,15 @@ def main():
     args = parser.parse_args()
     try:
         root = args.vault.resolve()
+        # build/update write the derived cache: refuse before touching anything when the selected config's sync.owner
+        # and the vault's state layout disagree (--config, else the hook's config selection).
+        from config_contract import selected_state_agreement
+        if disagreement := selected_state_agreement(root, args.config):
+            raise ValueError(disagreement)
         from wiki_lifecycle import retrieval_status, acknowledge_retrieval
         token = retrieval_status(root).get("token")
         count = build(root, args.index)
-        if token and safe_output(root, args.index or DEFAULT_INDEX) == root / DEFAULT_INDEX:
+        if token and safe_output(root, args.index or DEFAULT_INDEX) == safe_output(root, DEFAULT_INDEX):
             acknowledge_retrieval(root, token)
     except (OSError, UnicodeError, ValueError) as exc:
         parser.exit(1, f"bm25-index: {exc}\n")

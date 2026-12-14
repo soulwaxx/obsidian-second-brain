@@ -243,7 +243,7 @@ class RefreshTests(unittest.TestCase):
         config.write_text(json.dumps({"vaultPath": str(self.vault)}))
         env = {**os.environ, "OBSIDIAN_AGENT_CONFIG": str(config), "OBSIDIAN_VAULT_PATH": str(self.vault),
                "WIKI_MIDDLEWARE_DIR": str(MW)}
-        stop = subprocess.run(["bash", str(ROOT / "hooks/obsidian-session.sh"), "stop"],
+        stop = subprocess.run(["bash", str(ROOT / "hooks/wiki-session.sh"), "stop"],
                               input=json.dumps({"session_id": "writer"}), text=True, capture_output=True, env=env)
         self.assertEqual(stop.returncode, 0, stop.stderr)
         message = json.loads(stop.stdout)["systemMessage"]
@@ -252,7 +252,7 @@ class RefreshTests(unittest.TestCase):
         self.assertNotIn("not finalized", message)
         before = (self.vault / "wiki/log.md").stat().st_mtime_ns
         (cache / "bm25.json").unlink()
-        stop = subprocess.run(["bash", str(ROOT / "hooks/obsidian-session.sh"), "stop"],
+        stop = subprocess.run(["bash", str(ROOT / "hooks/wiki-session.sh"), "stop"],
                               input=json.dumps({"session_id": "writer"}), text=True, capture_output=True, env=env)
         self.assertEqual(stop.stdout.strip(), "synced")
         self.assertEqual((self.vault / "wiki/log.md").stat().st_mtime_ns, before)

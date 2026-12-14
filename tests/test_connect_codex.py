@@ -16,7 +16,7 @@ import unittest
 from unittest import mock
 
 sys.path[:0] = [str(Path(__file__).resolve().parent)]
-from test_connect import ROOT, ConnectCase, connect_module, snapshot  # noqa: E402
+from test_connect import ROOT, ConnectCase, PinnedConfigMixin, connect_module, snapshot  # noqa: E402
 
 RULES_START = "<!-- obsidian-second-brain:start -->"
 RULES_END = "<!-- obsidian-second-brain:end -->"
@@ -575,6 +575,30 @@ class DoctorTests(CodexCase):
         stale = self.codex_status()
         self.assertEqual(stale["state"], "stale")
         self.assertTrue({"package-root-missing", "node-missing"} <= {reason["code"] for reason in stale["reasons"]})
+
+
+class PinnedConfigTests(PinnedConfigMixin, CodexCase):
+    """The TOML `[mcp_servers.obsidian-wiki.env]` table pins the selected config only when it is not the default."""
+
+    def test_default_config_has_an_env_table_with_only_the_interpreter(self):
+        manifest = self.use_default_config()
+        self.apply_default("codex")
+        self.assertEqual(self.entry()["env"], {"PYTHON": sys.executable})
+        self.assertNotIn("pinnedConfig", json.loads(manifest.read_text(encoding="utf-8"))["agents"]["codex"])
+
+    def test_selected_config_is_pinned_recorded_removed_and_reported_stale_when_gone(self):
+        self.apply("codex")
+        self.assertEqual(self.entry()["env"], {"PYTHON": sys.executable, "OBSIDIAN_AGENT_CONFIG": str(self.config)})
+        self.assertEqual(json.loads(self.manifest.read_text(encoding="utf-8"))["agents"]["codex"]["pinnedConfig"], str(self.config))
+        self.assertEqual(self.codex_status()["state"], "connected")
+        manifest = json.loads(self.manifest.read_text(encoding="utf-8"))
+        manifest["agents"]["codex"]["pinnedConfig"] = str(self.root / "gone/properties.json")
+        self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+        agent = self.codex_status()
+        self.assertEqual((agent["state"], [reason["code"] for reason in agent["reasons"]]), ("stale", ["pinned-config-missing"]))
+        self.apply("codex", extra=("--remove",))
+        self.assertNotIn("obsidian-wiki", self.config_toml.read_text(encoding="utf-8") if self.config_toml.exists() else "")
+        self.assertFalse(self.manifest.exists())
 
 
 class PiShadowTests(CodexCase):

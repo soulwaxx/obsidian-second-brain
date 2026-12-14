@@ -85,7 +85,7 @@ jobs:
           "$work/actionlint" -color
       - name: Shell checks
         run: |
-          bash -n hooks/obsidian-session.sh tests/install-smoke.sh
+          bash -n hooks/wiki-session.sh tests/install-smoke.sh
           shellcheck tests/install-smoke.sh
       # Static manifest/lockfile guards run first so drift fails with a readable message.
       - name: Release configuration checks

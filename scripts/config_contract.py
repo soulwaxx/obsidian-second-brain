@@ -1,10 +1,12 @@
 """Shared validation for the Obsidian agent integration config."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +30,14 @@ SEMANTIC_DEFAULTS = {"enabled": False, "model": "embeddinggemma-2:270m", "ollama
 SEMANTIC_BOUNDS = {"queryTimeout": (0.1, 30), "batchSize": (1, 128), "batchTimeout": (1, 600)}
 OBSIDIAN_GIT_ID = "obsidian-git"
 OBSIDIAN_GIT_MINIMUM = (2, 39, 0)
+# sync.owner says who syncs the vault. "obsidian-git" (the default when absent) keeps package state in
+# <vault>/.vault-meta; "external" (for example a cloud drive) and "none" keep every package-written file outside
+# the vault (okf_mw/state_layout.py). This module is the only place that reads or validates the value.
+SYNC_OWNERS = ("obsidian-git", "external", "none")
+SYNC_OWNER_DEFAULT = "obsidian-git"
+# The owners that keep package state outside the vault (okf_mw/state_layout.py: EXTERNAL_OWNERS, pinned equal by tests).
+EXTERNAL_SYNC_OWNERS = tuple(owner for owner in SYNC_OWNERS if owner != SYNC_OWNER_DEFAULT)
+SYNC_OWNER_INVALID = "sync-owner-invalid"
 
 
 def system_path_alias(path: Path) -> bool:
@@ -106,7 +116,151 @@ def validate_config(value: Any, config_path: str | Path) -> tuple[dict[str, Any]
         flag = (features or {}).get(name)
         if flag is not None and not isinstance(flag, bool):
             return value, f"invalid {config_path}: features.{name} must be a boolean or null"
+    if (message := sync_owner_error(value)) is not None:
+        return value, f"invalid {config_path}: {message}"
     return value, None
+
+
+def sync_owner_error(config: Any) -> str | None:
+    """``sync-owner-invalid: ...`` when ``sync`` or ``sync.owner`` has the wrong type or an unknown value, else None."""
+    sync = config.get("sync") if isinstance(config, dict) else None
+    if sync is None:
+        return None
+    if not isinstance(sync, dict):
+        return f"{SYNC_OWNER_INVALID}: sync must be an object or null"
+    owner = sync.get("owner")
+    if owner is not None and (not isinstance(owner, str) or owner not in SYNC_OWNERS):
+        return f"{SYNC_OWNER_INVALID}: sync.owner must be one of {', '.join(SYNC_OWNERS)}"
+    return None
+
+
+def sync_settings(config: dict[str, Any] | None) -> dict[str, Any]:
+    """Normalize ``sync.owner``; never raises. Absent or null is ``obsidian-git``.
+
+    An invalid value reports ``valid: false`` with the ``sync-owner-invalid`` message and ``owner: None``, so
+    nothing can fall back to a layout the operator did not choose (``validate_config`` refuses such a config).
+    """
+    if (message := sync_owner_error(config)) is not None:
+        return {"owner": None, "valid": False, "error": message}
+    sync = config.get("sync") if isinstance(config, dict) else None
+    owner = sync.get("owner") if isinstance(sync, dict) else None
+    return {"owner": owner or SYNC_OWNER_DEFAULT, "valid": True, "error": None}
+
+
+_STATE_LAYOUT_LOCK = threading.Lock()
+
+
+def load_state_layout():
+    """The ``okf_mw/state_layout.py`` module, or None when it is not installed next to this package.
+
+    Searched in the package's own ``skills/wiki/scripts/okf_mw`` and then in ``WIKI_MIDDLEWARE_DIR`` (the
+    override the hook, tests and relocated middleware already use). Registered as ``state_layout`` so the
+    middleware's bare ``import state_layout`` shares the same module; loading is serialized so a concurrent
+    caller never sees a half-initialized module.
+    """
+    with _STATE_LAYOUT_LOCK:
+        module = sys.modules.get("state_layout")
+        if module is not None and hasattr(module, "agreement_message"):
+            return module
+        directories = [Path(__file__).resolve().parents[1] / "skills/wiki/scripts/okf_mw"]
+        if os.environ.get("WIKI_MIDDLEWARE_DIR"):
+            directories.append(Path(os.environ["WIKI_MIDDLEWARE_DIR"]))
+        for directory in directories:
+            source = directory / "state_layout.py"
+            if not source.is_file():
+                continue
+            spec = importlib.util.spec_from_file_location("state_layout", str(source))
+            if spec is None or spec.loader is None:
+                continue
+            module = importlib.util.module_from_spec(spec)
+            sys.modules["state_layout"] = module
+            try:
+                spec.loader.exec_module(module)
+            except BaseException:
+                sys.modules.pop("state_layout", None)
+                raise
+            return module
+        return None
+
+
+def state_agreement(config: dict[str, Any] | None, vault: str | os.PathLike[str] | None) -> str | None:
+    """``"<code>: <detail>"`` when the configured ``sync.owner`` and the vault's state layout disagree, else None.
+
+    Every entry point that writes state calls this before its first write and refuses on a non-None result
+    (``state-layout-missing``, ``-unexpected``, ``-mismatch``, ``-unsafe``, ``-invalid``, or ``sync-owner-invalid``).
+    When ``state_layout.py`` cannot be found the default owner keeps the unchanged ``.vault-meta`` behaviour and an
+    external owner is refused (``state-layout-unavailable``) rather than guessed.
+    """
+    if vault is None:
+        return None
+    settings = sync_settings(config)
+    if not settings["valid"]:
+        return settings["error"]
+    layout = load_state_layout()
+    if layout is None:
+        if settings["owner"] == SYNC_OWNER_DEFAULT:
+            return None
+        return "state-layout-unavailable: the state layout module is not installed; refusing to write state into the vault"
+    return layout.agreement_message(vault, settings["owner"])
+
+
+def state_report(config: dict[str, Any] | None, override: str | None = None) -> dict[str, Any]:
+    """The state view of the selected vault (``OBSIDIAN_VAULT_PATH`` style override wins over ``vaultPath``).
+
+    ``lifecycleDir`` is where run snapshots live for that vault in the layout it resolves to; ``agreement`` is
+    ``state_agreement``; ``markerOwner`` is the owner an external marker records (None without a marker). Used by the hook and the Pi extension so they decide from the same rule as the CLI.
+    """
+    selected = (override or "").strip() or (config.get("vaultPath") if isinstance(config, dict) else None)
+    if not isinstance(selected, str) or not selected.strip():
+        return {"vault": None, "kind": None, "lifecycleDir": None, "agreement": None, "markerOwner": None}
+    vault = os.path.realpath(os.path.expanduser(selected))
+    layout_module = load_state_layout()
+    if layout_module is None:
+        return {"vault": vault, "kind": None, "lifecycleDir": os.path.join(vault, ".vault-meta", "lifecycle"),
+                "agreement": state_agreement(config, vault), "markerOwner": None}
+    try:
+        layout = layout_module.resolve(vault, tolerate_unsafe_root=True)
+        kind, lifecycle, marker_owner = layout.kind, str(layout.lifecycle), layout.sync_owner
+    except OSError:  # a marker problem (StateLayoutError); ``agreement`` below names it
+        kind, lifecycle, marker_owner = None, None, None
+    return {"vault": vault, "kind": kind, "lifecycleDir": lifecycle, "agreement": state_agreement(config, vault),
+            "markerOwner": marker_owner}
+
+
+def default_config_path() -> Path:
+    """The config the hook selects: ``OBSIDIAN_AGENT_CONFIG`` when set, else the standard user config."""
+    return Path(os.environ.get("OBSIDIAN_AGENT_CONFIG") or Path.home() / ".config/obsidian-second-brain/properties.json").expanduser().absolute()
+
+
+def selected_state_agreement(vault: str | os.PathLike[str], config: str | os.PathLike[str] | None = None) -> str | None:
+    """``state_agreement`` against a config file, for entry points that write without being handed the config's owner.
+
+    An explicit ``config`` is always compared (a missing file reads as an empty config). Without one the hook's
+    selection applies (``default_config_path``): nothing is compared when that file does not exist (today's
+    behaviour, the default ``obsidian-git`` owner) or when it selects another vault (``OBSIDIAN_VAULT_PATH`` over
+    ``vaultPath``); an unreadable or invalid config is returned as its error, like the hook's fail-closed config
+    error. The owner of a vault another config selected is unknown, so a state layout that does not resolve strictly
+    (``state-layout-unsafe`` and the other named codes) is refused for it. Callers resolve tolerantly only after
+    this returned None, which establishes ``obsidian-git`` (agreed, or no config file) or a strictly resolving root.
+    """
+    explicit = config is not None
+    path = Path(config).expanduser().absolute() if explicit else default_config_path()
+    if not explicit and not path.is_file():
+        return None
+    value, error = load_config(path)
+    if not explicit and value is not None:
+        selected = (os.environ.get("OBSIDIAN_VAULT_PATH") or "").strip() or with_expanded_vault(value).get("vaultPath")
+        if not isinstance(selected, str) or not selected.strip() or \
+                os.path.realpath(os.path.expanduser(selected)) != os.path.realpath(vault):
+            layout_module = load_state_layout()
+            if layout_module is None:
+                return None
+            try:
+                layout_module.resolve(vault)
+            except layout_module.StateLayoutError as exc:
+                return str(exc)
+            return None
+    return error or state_agreement(value, Path(vault).resolve(strict=True))
 
 
 def auto_recall_settings(config: dict[str, Any] | None) -> dict[str, Any]:
@@ -249,7 +403,8 @@ def main() -> int:
     args = parser.parse_args()
     value, error = load_config(args.config)
     usable = None if error else value
-    result = {"config": with_expanded_vault(value), "error": error, "autoRecall": auto_recall_settings(usable), "semantic": semantic_settings(usable), "pi": pi_tool_settings(usable)}
+    result = {"config": with_expanded_vault(value), "error": error, "autoRecall": auto_recall_settings(usable), "semantic": semantic_settings(usable), "pi": pi_tool_settings(usable),
+              "sync": sync_settings(usable), "state": state_report(usable, os.environ.get("OBSIDIAN_VAULT_PATH"))}
     if args.repair_target is not None:
         result["repairTarget"] = repair_target(args.config, args.repair_target, args.cwd)
     print(json.dumps(result))

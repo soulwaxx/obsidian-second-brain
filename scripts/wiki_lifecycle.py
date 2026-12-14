@@ -20,6 +20,7 @@ import string
 import time
 
 from bm25_history import GIT_PROBES as HISTORY_GIT_PROBES
+from drive_hygiene import conflict_copy_pages
 
 
 class LifecycleError(RuntimeError):
@@ -54,9 +55,38 @@ def secure_dir(path: Path, create: bool = False) -> int:
         raise
 
 
+def state_layout_module():
+    """okf_mw/state_layout.py (the one resolver of where package state lives), or None when it is not installed."""
+    try:
+        from config_contract import load_state_layout
+    except ImportError:
+        return None
+    return load_state_layout()
+
+
+def state_layout(vault: Path):
+    """The vault's resolved state layout, or None for the unchanged ``.vault-meta`` layout without the module."""
+    module = state_layout_module()
+    if module is None:
+        return None
+    try:
+        # An unsafe state root reads as "no marker": obsidian-git never depends on it, and the agreement check
+        # (config_contract.state_agreement, run before any write) refuses it for external/none.
+        return module.resolve(vault, tolerate_unsafe_root=True)
+    except module.StateLayoutError as exc:
+        raise LifecycleError(str(exc)) from exc
+
+
+def state_external(vault: Path) -> bool:
+    """True when this vault keeps its state outside the vault; every Git-based gate is then bypassed."""
+    resolved = state_layout(vault)
+    return resolved is not None and resolved.external
+
+
 def layout(vault: Path, create: bool) -> tuple[Path, Path, Path]:
     vault = vault.resolve(strict=True)
-    life = vault / ".vault-meta" / "lifecycle"
+    resolved = state_layout(vault)
+    life = resolved.lifecycle if resolved is not None else vault / ".vault-meta" / "lifecycle"
     if not create and not life.exists() and not life.is_symlink():
         return life, life / "state.json", life / "finalize.lock"
     try:
@@ -768,7 +798,8 @@ def out_of_band_report(token: str, found: dict) -> dict:
     merged = [found.get(key, []) for key in ("updated", "created", "removed")]
     invalid = found.get("invalid", {})
     secrets = found.get("secrets", {})
-    if not any(merged) and not invalid:
+    conflicts = found.get("conflictCopies", [])
+    if not any(merged) and not invalid and not conflicts:
         return result
     notes = []
     if any(merged):
@@ -781,6 +812,10 @@ def out_of_band_report(token: str, found: dict) -> dict:
     if invalid:
         notes.append("Obsidian wiki: not finalized because they fail validation (not retried; repair them with the edit tool): "
                      + "; ".join(f"{rel}: {issue}" for rel, issue in invalid.items()) + ".")
+    if conflicts:
+        more = ", ..." if len(conflicts) > MAX_LISTED else ""
+        notes.append(f"Obsidian wiki: {len(conflicts)} page(s) written in this run look like cloud-drive conflict copies of an existing page "
+                     f"({', '.join(conflicts[:MAX_LISTED])}{more}); reconcile each copy with its base page and delete the copy.")
     if secrets:
         listing = "; ".join(f"{rel}: {', '.join(lines)}" for rel, lines in secrets.items())
         notes.append(f"Likely secret(s) found in {', '.join(secrets)}.")
@@ -957,6 +992,12 @@ def finalize(args: argparse.Namespace) -> None:
         for raw, entry in pending.items():
             if digest(Path(raw)) != entry.get("after"):
                 raise LifecycleError("changed page changed during finalization; batch retained for validation")
+        # Advisory only (never refuses): an external layout means a cloud-drive folder, where a second copy of a
+        # changed page appears as "page (1).md". Only this run's captured and detected pages are looked at.
+        report = getattr(args, "oob_report", None)
+        if report is not None and state_external(vault):
+            report["conflictCopies"] = conflict_copy_pages(
+                vault, [Path(raw).relative_to(vault).as_posix() for raw, entry in pending.items() if entry.get("after")])
         # One atomic transition retains the refresh obligation before removing
         # the last changed-page record. A crash now retries only retrieval.
         token = os.urandom(16).hex()
@@ -1000,6 +1041,10 @@ def exclusion_diagnostic(vault: Path, labels: tuple[str, ...] | None = None) -> 
         selected = vault.resolve(strict=True)
     except OSError:
         return []
+    # An external state layout keeps derived state outside the vault, which may itself sit in some unrelated
+    # Git repository: there is nothing for Git to ignore, so the gate is bypassed, not merely satisfied.
+    if state_external(selected):
+        return []
     try:
         probe = subprocess.run(["git", "-C", str(selected), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
         if probe.returncode:
@@ -1041,16 +1086,32 @@ def exclusion_diagnostic(vault: Path, labels: tuple[str, ...] | None = None) -> 
                     visible.append(probe_path)
             if visible:
                 warnings.append(
-                    f"obsidian lifecycle: setup diagnostic: {label} derived-state scope is not effectively Git-ignored "
+                    f"wiki lifecycle: setup diagnostic: {label} derived-state scope is not effectively Git-ignored "
                     f"({', '.join(visible)}); add a reviewed directory-scope ignore rule (runtime will not edit ignores)"
                 )
             tracked = subprocess.run(["git", "-C", str(repo), "ls-files", "--full-name", "-z", "--", scope], capture_output=True)
             tracked_paths = [p for p in tracked.stdout.split(b"\0") if p]
             if tracked_paths:
-                warnings.append(f"obsidian lifecycle: setup diagnostic: {label} contains tracked Git state; review/untrack it explicitly (runtime will not mutate Git)")
+                warnings.append(f"wiki lifecycle: setup diagnostic: {label} contains tracked Git state; review/untrack it explicitly (runtime will not mutate Git)")
         return warnings
     except FileNotFoundError:
         return []
+
+
+def refuse_state_disagreement(config: Path | None, vault: Path) -> None:
+    """Refuse a write when the config's sync.owner disagrees with the vault's state layout (before any state is touched).
+
+    Without ``--config`` the hook's selection applies (``OBSIDIAN_AGENT_CONFIG``, else the standard user config), so
+    the shell-write commands of the middleware guide cannot create ``.vault-meta`` in a vault configured ``external`` or
+    ``none``; with no config file at all nothing is compared.
+    """
+    from config_contract import selected_state_agreement
+    message = selected_state_agreement(vault, config)
+    if message:
+        raise LifecycleError(message)
+
+
+WRITE_COMMANDS = ("capture", "record", "finalize", "detect", "snapshot", "heal")
 
 
 def main() -> int:
@@ -1092,8 +1153,14 @@ def main() -> int:
     for name in ("diagnose", "pending"):
         p = sub.add_parser(name)
         p.add_argument("--vault", required=True)
+    for name, p in sub.choices.items():
+        if name not in ("diagnose", "pending"):
+            p.add_argument("--config", help="selected integration config; refuse the write when its sync.owner and the vault's state layout disagree")
     args = parser.parse_args()
     try:
+        # snapshot-discard only deletes a stale run snapshot, so it compares only against an explicit --config.
+        if args.command in WRITE_COMMANDS or getattr(args, "config", None) is not None:
+            refuse_state_disagreement(Path(args.config) if getattr(args, "config", None) is not None else None, Path(args.vault))
         if args.command == "capture": capture(args)
         elif args.command == "record": record(args)
         elif args.command == "finalize": finalize(args)
@@ -1107,7 +1174,7 @@ def main() -> int:
                 print(message, file=sys.stderr)
         return 0
     except (LifecycleError, OSError, subprocess.SubprocessError) as exc:
-        print(f"obsidian lifecycle: {exc}", file=sys.stderr)
+        print(f"wiki lifecycle: {exc}", file=sys.stderr)
         return 1
 
 

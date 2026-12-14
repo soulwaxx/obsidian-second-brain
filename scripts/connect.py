@@ -778,6 +778,8 @@ def manifest_problem(manifest: Any) -> str | None:
                 return f"agent {name!r} has a missing or malformed {field_name!r}"
         if not _dirs_valid(record.get("createdDirs", [])):  # optional: manifests from before directory cleanup lack it
             return f"agent {name!r} has a malformed 'createdDirs'"
+        if "pinnedConfig" in record and not _absolute(record["pinnedConfig"]):  # optional: only when the entry pins OBSIDIAN_AGENT_CONFIG
+            return f"agent {name!r} has a malformed 'pinnedConfig'"
     return None
 
 
@@ -1313,7 +1315,8 @@ def plan_agent(adapter: Adapter, ctx: Context, planner: Planner, others: dict[st
         ctx.notes.append(f"{adapter.name}: not connected by this manifest; nothing to remove")
         return None
     record: dict[str, Any] = {"version": ctx.version, "packageRoot": str(ctx.package_root), "interpreter": ctx.interpreter,
-                              "node": ctx.node, "profile": "all", "mcp": None, "rules": None, "skills": None}
+                              "node": ctx.node, "profile": "all", "mcp": None, "rules": None, "skills": None,
+                              **({"pinnedConfig": ctx.env["OBSIDIAN_AGENT_CONFIG"]} if "OBSIDIAN_AGENT_CONFIG" in ctx.env else {})}
     for section, plan, present in (("mcp", plan_mcp, adapter.mcp), ("rules", plan_rules, adapter.rules), ("skills", plan_skills, adapter.skills)):
         if ctx.remove or present is not None:
             record[section] = plan(adapter, ctx, planner, (old or {}).get(section), others[section])
@@ -1659,6 +1662,8 @@ def evaluate(record: dict[str, Any], probes: dict[str, str | None] | None = None
         reasons.append({"code": "interpreter-unsuitable", "detail": problem})
     if not os.access(record["node"], os.X_OK):
         reasons.append({"code": "node-missing", "detail": record["node"]})
+    if "pinnedConfig" in record and not os.path.isfile(record["pinnedConfig"]):
+        reasons.append({"code": "pinned-config-missing", "detail": f"the entry pins OBSIDIAN_AGENT_CONFIG={record['pinnedConfig']}, which no longer exists"})
     reasons += _entry_state(record)
     if adapter is not None and adapter.mcp and adapter.mcp.extra and record.get("mcp"):
         item = record["mcp"]
@@ -1806,7 +1811,8 @@ def _agent_status(adapter: Adapter | None, record: dict[str, Any] | None, home: 
                 reasons = [{"code": getattr(exc, "code", "config-unparseable"), "detail": str(exc)}]
     return {"title": adapter.title if adapter else None, "state": state, "detected": detected,
             "verification": adapter.verification if adapter else None, "adapterRegistered": adapter is not None,
-            "version": (record or {}).get("version"), "interpreter": (record or {}).get("interpreter"), "node": (record or {}).get("node"), "reasons": reasons}
+            "version": (record or {}).get("version"), "interpreter": (record or {}).get("interpreter"), "node": (record or {}).get("node"),
+            **({"pinnedConfig": record["pinnedConfig"]} if record and "pinnedConfig" in record else {}), "reasons": reasons}
 
 
 def status(config_file: Path, home: Path | None = None) -> dict[str, Any]:

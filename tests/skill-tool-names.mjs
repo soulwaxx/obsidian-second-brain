@@ -21,7 +21,7 @@ async function profileTools(profile) {
 }
 
 try {
-  const piTools = [...fs.readFileSync(path.join(root, "extensions/obsidian.ts"), "utf8").matchAll(/registerWikiTool\("(wiki_[a-z_]+)"/g)].map((m) => m[1]);
+  const piTools = [...fs.readFileSync(path.join(root, "extensions/wiki.ts"), "utf8").matchAll(/registerWikiTool\("(wiki_[a-z_]+)"/g)].map((m) => m[1]);
   const read = await profileTools("read");
   const all = await profileTools("all");
   assert.deepEqual(piTools, read, "Pi registers exactly the MCP read profile");

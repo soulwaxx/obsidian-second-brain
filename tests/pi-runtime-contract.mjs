@@ -183,7 +183,7 @@ assert.ok(model);
 const resourceLoader = new DefaultResourceLoader({
   cwd: tmp,
   agentDir: path.join(home, ".pi", "agent"),
-  additionalExtensionPaths: [path.resolve("extensions/obsidian.ts")],
+  additionalExtensionPaths: [path.resolve("extensions/wiki.ts")],
 });
 await resourceLoader.reload();
 const { session } = await createAgentSession({
@@ -247,7 +247,7 @@ try {
   const repairResources = new DefaultResourceLoader({
     cwd: repairVault,
     agentDir: path.join(home, ".pi", "agent"),
-    additionalExtensionPaths: [path.resolve("extensions/obsidian.ts")],
+    additionalExtensionPaths: [path.resolve("extensions/wiki.ts")],
     extensionFactories: [orchestrationExtension],
   });
   await repairResources.reload();
@@ -420,7 +420,7 @@ try {
     },
   });
   };
-  const nativeResources = new DefaultResourceLoader({ cwd: nativeVault, agentDir: path.join(home, ".pi", "agent"), additionalExtensionPaths: [path.resolve("extensions/obsidian.ts")], extensionFactories: [nativeCheck] });
+  const nativeResources = new DefaultResourceLoader({ cwd: nativeVault, agentDir: path.join(home, ".pi", "agent"), additionalExtensionPaths: [path.resolve("extensions/wiki.ts")], extensionFactories: [nativeCheck] });
   await nativeResources.reload();
   assert.deepEqual(nativeResources.getExtensions().errors, []);
   const { session: nativeSession } = await createAgentSession({ cwd: nativeVault, agentDir: path.join(home, ".pi", "agent"), model, modelRuntime, resourceLoader: nativeResources, sessionManager: SessionManager.inMemory(nativeVault), settingsManager: SettingsManager.inMemory({ retry: { enabled: false } }) });
@@ -435,7 +435,7 @@ try {
   } finally {
     nativeSession.dispose();
   }
-  const defaultDefinitions = JSON.stringify(nativeResources.getExtensions().extensions.find((ext) => ext.path.endsWith("/obsidian.ts")).tools.values().toArray());
+  const defaultDefinitions = JSON.stringify(nativeResources.getExtensions().extensions.find((ext) => ext.path.endsWith("/wiki.ts")).tools.values().toArray());
   const wikiNames = ["wiki_search", "wiki_outline", "wiki_read", "wiki_doctor"];
   const modelTools = (context) => getCurrentTools(context.messages);
   const modelWikiTools = (context) => modelTools(context).filter((tool) => wikiNames.includes(tool.name)).map((tool) => tool.name);
@@ -453,13 +453,13 @@ try {
     const settingsManager = SettingsManager.inMemory({ defaultTools, codemode: { inlineBudget: 20000 }, retry: { enabled: false } });
     const resourceLoader = new DefaultResourceLoader({
       cwd: nativeVault, agentDir: path.join(home, ".pi", "agent"), settingsManager,
-      additionalExtensionPaths: [path.resolve("extensions/obsidian.ts")],
+      additionalExtensionPaths: [path.resolve("extensions/wiki.ts")],
       additionalSkillPaths: [path.resolve("skills/wiki-query")],
       extensionFactories: [createCodemodeExtension({ models: false }), createToolSearchExtension()],
     });
     await resourceLoader.reload();
     assert.deepEqual(resourceLoader.getExtensions().errors, []);
-    const extension = resourceLoader.getExtensions().extensions.find((ext) => ext.path.endsWith("/obsidian.ts"));
+    const extension = resourceLoader.getExtensions().extensions.find((ext) => ext.path.endsWith("/wiki.ts"));
     assert.equal(extension.tools.size, 4);
     assert.ok([...extension.tools.values()].every(({ definition }) => definition.exposure === (mode === "direct" || mode === "invalid" ? undefined : mode)));
     if (mode === "direct") assert.equal(JSON.stringify([...extension.tools.values()]), defaultDefinitions);

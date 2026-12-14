@@ -70,7 +70,7 @@ tintinweb_tools = csv(tintinweb['tools'])
 short_name = manifest['name'].split('/', 1)[1]
 assert short_name == 'obsidian-second-brain'
 assert [tool for tool in tintinweb_tools if tool.startswith('ext:')] == [f'ext:{short_name}']
-assert './extensions/obsidian.ts' in manifest['pi']['extensions']
+assert './extensions/wiki.ts' in manifest['pi']['extensions']
 assert [tool for tool in tintinweb_tools if not tool.startswith('ext:')] == csv(nicobailon['tools'])
 assert not any(tool.startswith(('ext:', 'mcp')) or '/' in tool for tool in csv(nicobailon['tools']))
 assert nicobailon['package'] == short_name
@@ -127,7 +127,7 @@ assert plugin['name'] == 'obsidian-second-brain'
 readme = (root / 'README.md').read_text()
 for name in skill_names:
     assert f'/obsidian-second-brain:{name}' in readme, name
-assert (nicobailon_path.parent / nicobailon['subagentOnlyExtensions']).resolve() == (root / 'extensions/obsidian.ts').resolve()
+assert (nicobailon_path.parent / nicobailon['subagentOnlyExtensions']).resolve() == (root / 'extensions/wiki.ts').resolve()
 
 
 def body(path):

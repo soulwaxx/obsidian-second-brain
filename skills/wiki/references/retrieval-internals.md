@@ -25,8 +25,10 @@ The deterministic boundary benchmark (`python3
 it is not live model-quality evidence.
 
 The BM25 cache is derived local state under `.vault-meta/retrieval/`; lifecycle
-tracking belongs under `.vault-meta/lifecycle/`. Both must be effectively
-ignored in Git, including later negation rules. The lifecycle reports exclusion
+tracking belongs under `.vault-meta/lifecycle/`. With `sync.owner:
+"obsidian-git"` both must be effectively ignored in Git, including later negation
+rules. With `external` or `none` both live outside the vault and no Git-ignore
+check applies. The lifecycle reports exclusion
 problems rather than editing ignore rules or staging files. Use reviewed setup
 to repair exclusions; already-tracked state needs a deliberate owner-approved
 untracking step.

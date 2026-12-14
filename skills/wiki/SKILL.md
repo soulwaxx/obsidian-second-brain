@@ -90,9 +90,15 @@ ambiguous; never require a directory change as a substitute for resolution.
 The lifecycle protects selected-vault destinations independently of caller
 cwd. Startup supplies a small locator rather than the full personal index;
 load relevant pages when a task needs the wiki. Keep one wiki writer at a time.
-Obsidian Git is the required version-control integration and exclusively owns
-commit, pull, and push. It must be running to automate sync, but local wiki
-reads and maintenance do not require the app to be open.
+The vault's sync owner (`sync.owner`) is named by the last clause of the session
+locator: `sync is Obsidian Git-owned` (the default), `sync is externally owned`
+(another tool, such as a cloud drive, syncs the vault files) or `sync is
+local-only`. In every mode you never stage, commit, pull, push, or sync. When
+Obsidian Git owns sync, it is the required version-control integration and
+exclusively owns commit, pull, and push; it must be running to automate sync, but
+local wiki reads and maintenance do not require the app to be open. When sync is
+external and a page such as `page (1).md` sits beside `page.md`, the sync tool kept
+two versions of one file: tell the user and do not choose one.
 
 Reserved files:
 
@@ -225,8 +231,8 @@ validate the result, then finalize generated navigation and lifecycle logging.
 Supported file-tool hooks handle this order and the batch tools handle it for
 MCP-only agents; shell writes and Claude/Pi sessions without the integration
 need explicit guard/validation/sync checks. Do not declare a
-write complete while validation or finalization is unresolved. Obsidian Git
-owns version control, not the agent.
+write complete while validation or finalization is unresolved. The sync owner
+(Obsidian Git by default) owns version control and sync, not the agent.
 
 Run link-graph lint after renames or a large write pass (Claude, Pi, or the
 CLI; not available to MCP-only agents). Also compare claims

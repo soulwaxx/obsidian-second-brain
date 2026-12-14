@@ -2,7 +2,8 @@
 """Explicit local semantic chunk/cache builder.
 
 API for retrieval consumers: ``build(vault, endpoint, model, ...)`` writes
-``.vault-meta/retrieval/chunks.json``. Cache schema v1 has a ``pages`` map keyed
+``.vault-meta/retrieval/chunks.json`` (``retrieval/chunks.json`` in the external state directory of a vault whose
+``sync.owner`` is ``external`` or ``none``). Cache schema v1 has a ``pages`` map keyed
 by vault-relative Markdown path. Entries contain page ``contentHash``, model
 name/digest, algorithm/settings, exact input hashes/scheme, and ordered chunks.
 The optional ``inputVectors`` namespace stores verified exact projected raw-unit
@@ -585,7 +586,8 @@ def publish_cache(vault, data, output=DEFAULT_CACHE, *, expected_identity=_UNSET
     identity = None
     try:
         _INDEX.remove_stale_temps(parent_fd, output.name)
-        fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o666, dir_fd=parent_fd)
+        fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                     0o600 if _INDEX.external_layout(vault) is not None else 0o666, dir_fd=parent_fd)
         made_temp = True
         stat = os.fstat(fd)
         identity = (stat.st_dev, stat.st_ino)
