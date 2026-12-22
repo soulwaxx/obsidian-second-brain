@@ -28,15 +28,14 @@ Pi 1.8 puts the catalog in the tool description; Pi 1.9 puts it in a system
 prompt section, with a default inline budget of zero. Namespace discovery and
 explicit tool lookup remain available when individual declarations do not fit.
 
-With `codemode` or `deferred` exposure, the startup locator message gets one
-extra line naming `wiki_search`, `wiki_outline`, `wiki_read`, and `wiki_doctor`
-(about 40 tokens), so the model knows they exist without reading a skill. The
-line says to call `tools.wiki_*` from codemode (with `describeTool()` for
-parameters) when `codemode` is active, or to load them with `tool_search`
-otherwise. The extension decides this when it injects the locator, from the
-tools active in that session: `direct` exposure, and the direct fallback
-below, get no line because the tools are declared. The hook's locator line is
-unchanged.
+With `codemode` or `deferred` exposure, the startup locator adds two lines.
+The first names the four tools and explains how to call them through
+`codemode` or load them with `tool_search`. The second shows how to pass a
+search or recall `readRef` unchanged, or use `wiki_outline({page})` to get
+`payload.sourceHash` for `expectedHash` and an entry ID for `section`.
+`wiki_read` requires `page`, `expectedHash` and either `section` or both
+`start` and `end`; `maxChars` cannot exceed 12000. Direct exposure and the
+direct fallback below add neither line. The hook's locator is unchanged.
 
 Either indirect mode works through either discovery tool. In Pi's own
 `settings.json`, add `+codemode` or `+tool_search` to `defaultTools` to enable it

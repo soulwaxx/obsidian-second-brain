@@ -1054,8 +1054,12 @@ try {
     }
     assert.ok(line, `${label}: hint present`);
     assert.ok(line.length < 200, `${label}: hint stays short`);
-    assert.equal(content, `${hintBaseline.content}
-${line}`, `${label}: only the hint line is added, after the unchanged toc`);
+    const guide = content.split("\n").at(-1);
+    assert.match(guide, /^wiki_read requires page, expectedHash and exactly one of section or start\/end\./);
+    assert.match(guide, /search or recall readRef unchanged/);
+    assert.ok(guide.includes("wiki_outline({page}) then wiki_read({page, expectedHash: payload.sourceHash, section: payload.entries[i].id})"));
+    assert.match(guide, /maxChars <= 12000/);
+    assert.equal(content, `${hintBaseline.content}\n${line}\n${guide}`, `${label}: only discovery and read guidance follow the unchanged toc`);
     if (kind === "codemode") {
       for (const name of hintNames) assert.ok(line.includes(`\`tools.${name}\``), `${label}: names tools.${name}`);
       assert.match(line, /describeTool\(\)/);

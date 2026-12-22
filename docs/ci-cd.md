@@ -9,12 +9,13 @@ review any bypass permissions separately. Roll out the workflow changes through
 a PR that runs the new CI and metadata workflows before merging; the new title
 check will not appear on branches that still use the old workflow files.
 
-- `CI` runs the full macOS/Linux source, release, packed-runtime, and isolated
+- `CI` runs the full Linux source, release, packed-runtime, and isolated
   install checks on ready PRs and their code changes. Run tests locally while a
   PR is a draft: the matrix starts when the PR is marked ready, and converting
   it back to draft cancels an older run. The cheap required gate stays red when
-  the matrix is skipped; a draft produces no release evidence. Merge-group and
-  manual diagnostic runs still execute the matrix. After installing the agent
+  the matrix is skipped; a draft produces no release evidence. Merge groups use the same Linux matrix.
+  Manual runs add macOS under a separate `Manual platform checks` gate and
+  concurrency group. They cannot provide PR evidence or cancel PR CI. After installing the agent
   CLIs, CI requires the real Pi
   SDK runtime contract to pass; missing runtime discovery fails rather than
   silently skipping. It does not repeat the full matrix after a merge.
@@ -196,7 +197,17 @@ longer requires the previous `esbuild` postinstall. A transitive
 it visible until the upstream dependency is replaced.
 
 CI tests Node 26 with both Python 3.14 (the supported minimum) and Python 3.15
-on macOS and Linux. Release uses the newest Python version in that tested matrix.
+on Linux. Release uses the newest Python version in that tested matrix.
+
+Before marking a PR ready, run the [local checks](../README.md#verify-the-package)
+and report the OS, versions, results and any untested checks in the PR. For
+macOS-sensitive changes (paths, permissions, signals, shell or installation),
+run them on a Mac. If no Mac is available, push the branch and use
+`gh workflow run test.yml --ref <branch>` in the repository containing it.
+Manual runs test both platforms; check that the run SHA matches the PR head.
+If macOS runners are unavailable, explicitly flag missing coverage for review.
+Revisit required macOS CI when hosted capacity is reliable.
+
 The workflow guards preserve minimum-version coverage and require the release
 runtime to match the newest matrix entry, rather than rejecting every Python
 upgrade. Renovate preserves the 3.14 minimum entry while updating newer runtimes.

@@ -196,7 +196,7 @@ const READ_TOOLS = [
       limit: { type: "integer", minimum: 1, maximum: 100 }, offset: { type: "integer", minimum: 0, maximum: 1000000 } } } },
   { name: "wiki_read", title: "Wiki read", operation: "read",
     annotations: READ_ONLY,
-    description: "Read a bounded hash-verified raw or current-projected section/span from one visible wiki Markdown page. Section reads require an entry id from wiki_outline, not a heading title; continuation never extends the original selection.",
+    description: "wiki_read requires page, expectedHash and exactly one of section or start/end. Pass a search or recall readRef unchanged, or call wiki_outline({page}) then wiki_read({page, expectedHash: payload.sourceHash, section: payload.entries[i].id}) using the outline payload. maxChars <= 12000. Reads a bounded raw or current-projected span from one visible wiki Markdown page. Use an entry id, not a heading title; continuation never extends the original selection.",
     inputSchema: { type: "object", additionalProperties: false, required: ["page", "expectedHash"], properties: {
       page: { type: "string", minLength: 6, maxLength: 1024 }, vault: vaultInput,
       expectedHash: { type: "string", pattern: hashPattern, description: "sourceHash from wiki_outline, or expectedHash from wiki_search readRef. Must match the source snapshot." },

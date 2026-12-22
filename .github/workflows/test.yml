@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -26,7 +26,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Hosted macOS capacity must not delay PR evidence or merge queues.
+        os: >-
+          ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
         # Keep minimum-version coverage while Renovate advances the newest runtime.
         python-version: ['3.14', '3.15']
     runs-on: ${{ matrix.os }}
@@ -120,7 +122,7 @@ jobs:
           bash tests/install-smoke.sh
 
   ci:
-    name: CI passed
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Manual platform checks' || 'CI passed' }}
     if: always()
     needs: [test]
     runs-on: ubuntu-latest
