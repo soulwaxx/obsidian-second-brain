@@ -327,6 +327,12 @@ replacement. The workflow owns the weekly schedule; the repository config has
 no second time window that could block branch creation when GitHub starts a
 scheduled run late. Manual workflow runs can also create update branches.
 
+The pinned GitHub Action appends `renovate-version` to its default
+`ghcr.io/renovatebot/renovate` image name. The input includes both the version
+and an OCI index digest; the regex manager captures both for reviewed version
+and digest updates. When changing the action or image, verify the action still
+uses that input and check the digest against the registry for the same tag.
+
 Keep credentials out of the repository. Major updates and all merges remain
 reviewed. Inspect the workflow log after token configuration to confirm
 repository discovery and authorization; a stored secret alone is not proof of

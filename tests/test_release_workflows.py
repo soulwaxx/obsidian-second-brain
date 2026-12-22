@@ -293,4 +293,26 @@ assert {'rhysd/actionlint', '@earendil-works/pi-coding-agent', '@anthropic-ai/cl
 for datasource, version in dependencies.values():
     assert datasource in ('npm', 'github-releases', 'docker')
     assert re.fullmatch(r'v?\d+\.\d+\.\d+', version), version
+
+# The action appends renovate-version to its default image. The regex manager
+# must capture both parts of that exact input, not another image reference.
+assert 'renovate-image' not in action['with']
+workflow_text = (root / '.github/workflows/renovate.yml').read_text()
+image_matches = [m for m in pattern.finditer(workflow_text)
+                 if m['depName'] == 'ghcr.io/renovatebot/renovate']
+assert len(image_matches) == 1
+image = image_matches[0]
+assert image['datasource'] == 'docker'
+assert re.fullmatch(r'sha256:[0-9a-f]{64}', image['currentDigest'])
+assert action['with']['renovate-version'] == f"{image['currentValue']}@{image['currentDigest']}"
+# Simulate Renovate's in-place captured-value replacement for a version and digest update.
+updated = workflow_text
+for group, value in sorted((('currentValue', '45.99.1'), ('currentDigest', 'sha256:' + 'a' * 64)),
+                           key=lambda pair: image.start(pair[0]), reverse=True):
+    updated = updated[:image.start(group)] + value + updated[image.end(group):]
+updated_action = yaml.load(updated, Loader=yaml.BaseLoader)['jobs']['renovate']['steps'][-1]
+updated_match = pattern.search(updated)
+assert updated_match['currentValue'] == '45.99.1'
+assert updated_match['currentDigest'] == 'sha256:' + 'a' * 64
+assert updated_action['with']['renovate-version'] == f"{updated_match['currentValue']}@{updated_match['currentDigest']}"
 print('Pre-merge CI and trusted-source release workflow guards PASS')

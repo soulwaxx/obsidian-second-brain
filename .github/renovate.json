@@ -23,7 +23,7 @@
       "customType": "regex",
       "managerFilePatterns": ["/^\\.github/workflows/.*\\.yml$/"],
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>[^\\s]+)\\s+[A-Za-z_-]+: ['\"]?(?<currentValue>[^\\s'\"]+)"
+        "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>[^\\s]+)\\s+[A-Za-z_-]+: ['\"]?(?<currentValue>[^\\s'\"@]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"
       ]
     }
   ],
