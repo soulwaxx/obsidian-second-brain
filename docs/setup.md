@@ -829,8 +829,13 @@ In `obsidian-git` mode, keep `.vault-meta/retrieval/` and `.vault-meta/lifecycle
 effectively ignored. With `external` or `none` these directories are the state
 folder's `retrieval/` and `lifecycle/`, outside the vault, and there is nothing to
 ignore. Later negations or already-tracked files require review; neither runtime nor
-setup silently stages/untracks them. Existing helper copies and ownership
-journals remain untouched. The helper-copy provisioner is retired; use the
+setup silently stages/untracks them. Doctor and automatic refresh check the
+containing Git worktree even when the vault is a subdirectory, including the
+served and migration semantic caches, worker lock and log. A parent repository
+does not satisfy the vault-root requirement for Obsidian Git. If a `.git`
+pointer is broken, repair the worktree before automatic cache rebuilds or
+run snapshots can resume. Existing helper copies and ownership journals remain
+untouched. The helper-copy provisioner is retired; use the
 package-owned commands above.
 
 The lifecycle refreshes the package BM25 cache once per validated finalized
@@ -1064,7 +1069,14 @@ Reviewed `--configure` preserves the value but does not change it.
 - `model`: the installed embedding model. `ollamaUrl`: a plain `http` URL for
   `localhost` or a loopback address (anything else is invalid, including an
   out-of-range or non-numeric port, which `doctor` reports as `ollamaUrl: URL has an
-  invalid port`).
+  invalid port`). Validation alone performs no lookup. At connection time every
+  address returned for `localhost` must be loopback. The client connects directly
+  to those numeric addresses, sharing the remaining connection budget across
+  IPv4 and IPv6 attempts. A rejected resolution leaves search on BM25.
+  Builds and probes bound the wait for name resolution; a stalled resolver
+  occupies the one available helper until it exits. With an existing main-thread
+  alarm (including auto-recall), resolution uses no helper and a native resolver
+  can delay alarm delivery. Use a numeric loopback URL to avoid this lookup.
 - `queryTimeout` (seconds, 0.1–30): query embedding and model-identity checks, for
   `search` (shared across identity lookup and query embedding) and as the build's `--timeout`. Native and MCP search cap this budget at 20 seconds. `batchSize` (1–128) and `batchTimeout`
   (1–600 s): build batching (`--batch-size`, `--batch-timeout`).
@@ -1296,7 +1308,22 @@ local-provider contract do not prove a real model follows the delegation skill
 or that a paid provider accepts the requested level. Subscription-backed checks
 remain tracked in [issue #1](https://github.com/soulwaxx/obsidian-second-brain/issues/1).
 
+In a disposable macOS arm64 profile on 2026-12-21, Claude Code 2.1.322
+with a scripted loopback provider dispatched the packaged child at low and
+inherited high effort, respected the environment override, finalized a
+foreground specialist write and selected the configured vault over a decoy
+default. The plugin also listed four MCP read tools and routed doctor. This
+tests the client and hooks, not real-model delegation or effective provider
+effort. See `npm run test:claude-runtime` in the source checkout.
+
 ### Pi
+
+Pi 1.11.0 (the CI pin) treats a leading `@` and Unicode spaces literally
+when writing. Use an absolute path, an ordinary relative path, `~/`, or a
+`file://` URL; do not prepend `@` to mark a file-tool argument. Reads and edits
+prefer an existing literal entry before trying alternate spellings. The extension
+uses the host SDK version to select this behavior before checking the destination
+and recording writes. Pi 1.10 retains its earlier path normalization.
 
 Both Pi runners read the package's `pi.subagents.agents` directory, so it holds
 one definition per runner with the same instructions:
@@ -1411,6 +1438,16 @@ For example, Obsidian Sync can copy the wiki to a second device without this
 journal. Sync automatically adopts a marked index only when its bytes are
 identical to the index it would generate. If the bytes differ, it refuses to
 replace them. Preserve and inspect the file first: it may contain human edits.
+
+On case-insensitive filesystems, `sync.py --dir` records the directory spelling
+on disk. Normal sync can correct a single older alias in the local journal only
+when it resolves to the same file and the bytes still match the recorded hash.
+It preserves the original preimage hash. Conflicting keys require manual review;
+do not delete the journal to work around a refusal. If an open editor changes
+the previous inode during publication, sync can report a hidden
+`.index.md.<id>.recovery` file next to the newly linked index. Preserve both
+files and reconcile the reported edit before retrying. This check is not an
+editor lock: avoid concurrent edits to generated files.
 
 For a marked index that you have decided to entrust to the generator, preview:
 

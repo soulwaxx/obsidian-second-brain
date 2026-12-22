@@ -235,21 +235,36 @@ function canonicalPath(p: string, cwd: string): string | null {
 	}
 }
 
-// Match Pi's file-tool normalization before any boundary or lifecycle decision.
-// Do not canonicalize here: the guard must still see symlinks and traversal.
-function toolPath(p: string): string {
-	let normalized = p.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ");
-	if (normalized.startsWith("@")) normalized = normalized.slice(1);
-	normalized = resolveHome(normalized) ?? normalized;
-	return normalized.startsWith("file://") ? fileURLToPath(normalized) : normalized;
+// Pi 1.11 writes literal names. Only reads/edits try alternative spellings,
+// and only for the supplied path (not the cwd or the expanded home directory).
+// Keep symlinks and traversal visible to the guard.
+function toolPath(raw: string, cwd: string, existing: boolean, literal: boolean): string {
+	const spaces = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+	const spelling = literal ? raw : raw.replace(spaces, " ").replace(/^@/, "");
+	const url = spelling.startsWith("file://");
+	const written = url ? fileURLToPath(spelling) : spelling;
+	const expand = (value: string) => url ? value : resolveHome(value) ?? value;
+	if (!existing) return expand(written);
+	const variants = (value: string) => {
+		const nfd = value.normalize("NFD");
+		return [value, value.replace(/ (AM|PM)\./gi, "\u202F$1."), nfd, value.replace(/'/g, "\u2019"), nfd.replace(/'/g, "\u2019")];
+	};
+	const names = variants(written);
+	if (literal) names.push(...variants(written.replace(spaces, " ")));
+	for (const name of new Set(names)) {
+		const candidate = expand(name);
+		try {
+			fs.lstatSync(path.resolve(cwd, candidate));
+			return candidate;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") return candidate;
+		}
+	}
+	return expand(written);
 }
 
 function canonicalReadPath(p: string, cwd: string): string {
-	let target = path.resolve(cwd, p);
-	// Pi's read tool also tries these filename variants, in this order.
-	for (const candidate of [target, target.replace(/ (AM|PM)\./gi, "\u202F$1."), target.normalize("NFD"), target.replace(/'/g, "\u2019"), target.normalize("NFD").replace(/'/g, "\u2019")]) {
-		if (fs.existsSync(candidate)) { target = candidate; break; }
-	}
+	const target = path.resolve(cwd, p);
 	return canonicalPath(target, cwd) ?? path.join(canonicalDirectory(path.dirname(target)) ?? path.dirname(target), path.basename(target));
 }
 
@@ -437,6 +452,14 @@ async function runRecall(prompt: string, cwd: string, vault: string): Promise<st
 }
 
 export default async function (pi: ExtensionAPI) {
+	// Pi provides the SDK through its extension loader, including standalone.
+	// Compatible hosts without the Pi SDK use the earlier file-tool contract.
+	const version = await import("@earendil-works/pi-coding-agent").then((sdk) => sdk.VERSION, (error) => {
+		if (error.code === "ERR_MODULE_NOT_FOUND" || error.code === "MODULE_NOT_FOUND") return undefined;
+		throw error;
+	});
+	const [major, minor] = (version ?? "0.0").split(".").map(Number);
+	const literalPaths = major > 1 || (major === 1 && minor >= 11);
 	// Register at load time so the initial Pi loadout and subagent runner see the tools.
 	// If the shared config helper fails, the usual lifecycle diagnostic reports it.
 	const settings = (await readConfig().catch(() => null))?.pi;
@@ -612,7 +635,7 @@ export default async function (pi: ExtensionAPI) {
 		const isRead = event.toolName === "read";
 		let inputPath = event.input.path;
 		if ((isWrite || isRead) && typeof inputPath === "string") {
-			try { inputPath = toolPath(inputPath); }
+			try { inputPath = toolPath(inputPath, ctx.cwd, isRead || (event.toolName === "edit" && literalPaths), literalPaths); }
 			catch { return { block: true, reason: "Obsidian cannot safely resolve this file-tool path" }; }
 		}
 		const eventVault = knownVault;
@@ -729,7 +752,7 @@ export default async function (pi: ExtensionAPI) {
 			if (pending) pendingWikiWrites.delete(pendingId);
 			return;
 		}
-		const touchedPath = pending?.path ?? touchedWikiPath(typeof event.input.path === "string" ? toolPath(event.input.path) : event.input.path, ctx.cwd) ?? null;
+		const touchedPath = pending?.path ?? touchedWikiPath(typeof event.input.path === "string" ? toolPath(event.input.path, ctx.cwd, event.toolName === "edit" && literalPaths, literalPaths) : event.input.path, ctx.cwd) ?? null;
 		if (!touchedPath) {
 			if (pending) pendingWikiWrites.delete(pendingId);
 			return;

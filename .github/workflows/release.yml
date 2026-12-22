@@ -104,7 +104,7 @@ jobs:
       - name: Install agent CLIs for prepared-artifact checks
         env:
           # renovate: datasource=npm depName=@earendil-works/pi-coding-agent
-          PI_VERSION: '1.10.0'
+          PI_VERSION: '1.11.0'
           # renovate: datasource=npm depName=@anthropic-ai/claude-code
           CLAUDE_VERSION: '2.1.346'
         run: |
