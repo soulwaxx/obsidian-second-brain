@@ -431,6 +431,7 @@ def _page_batch_evidence(vault: Path, batch_id: str, page: str, page_hash: str, 
 
 def _validate_ledger_operations(vault: Path, operations: list[dict], *, publication: bool = False,
                                 original_preimages: dict[str, bytes | None] | None = None,
+                                history_starts: dict[str, int] | None = None,
                                 check_current_asset_locator: bool = True,
                                 current_batch_id: str | None = None) -> None:
     ensure_no_unfinished_ledger_publication(vault, set(), except_batch_id=current_batch_id,
@@ -515,14 +516,14 @@ def _validate_ledger_operations(vault: Path, operations: list[dict], *, publicat
                     raise BatchError("baseline entry source identity, locator, or content hash is inconsistent")
                 if observation["rootId"] != asset["rootId"]:
                     raise BatchError("baseline observation asset/root identity mismatch")
-            if added:
-                for entry in added:
-                    _page_batch_evidence(vault, entry["pageBatchId"], record["page"],
-                                         entry["pageHash"].removeprefix("sha256:"), entry["outcome"])
-            else:
-                latest = record["history"][-1]
-                _page_batch_evidence(vault, latest["pageBatchId"], record["page"],
-                                     latest["pageHash"].removeprefix("sha256:"), latest["outcome"])
+            if history_starts is not None:
+                start = history_starts.get(operation["path"])
+                if start is None or start > len(record["history"]):
+                    raise BatchError("invalid baseline history boundary in batch receipt")
+                added = record["history"][start:]
+            for entry in added or record["history"][-1:]:
+                _page_batch_evidence(vault, entry["pageBatchId"], record["page"],
+                                     entry["pageHash"].removeprefix("sha256:"), entry["outcome"])
         records[record["id"]] = record
 
 
@@ -542,15 +543,28 @@ def _journal_dir(vault: Path, create: bool) -> Path:
 def _locked(vault: Path):
     class Lock:
         def __enter__(self):
-            for warning in LIFECYCLE.exclusion_diagnostic(vault):
-                if "lifecycle derived-state scope" in warning or "lifecycle contains tracked Git state" in warning:
-                    raise BatchError("batch journal state is not safely Git-excluded: " + warning)
+            if LIFECYCLE.scope_not_ignored(vault, "lifecycle"):
+                raise BatchError("batch journal state is not safely Git-excluded; check doctor diagnostics")
             parent = LIFECYCLE.secure_dir(_journal_dir(vault, True))
             try:
                 self.fd = os.open("writer.lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=parent)
+                try:
+                    fcntl.flock(self.fd, fcntl.LOCK_EX)
+                    # Only the lock holder calls atomic_json here. A hard exit
+                    # before rename leaves an unpublished temp, never a journal.
+                    for name in os.listdir(parent):
+                        if not re.fullmatch(r"\.state-[1-9][0-9]*-[0-9a-f]{16}", name):
+                            continue
+                        info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                                or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600):
+                            raise BatchError("unsafe unpublished batch journal temporary file")
+                        os.unlink(name, dir_fd=parent)
+                except BaseException:
+                    os.close(self.fd)
+                    raise
             finally:
                 os.close(parent)
-            fcntl.flock(self.fd, fcntl.LOCK_EX)
             return self
 
         def __exit__(self, *_):
@@ -559,8 +573,65 @@ def _locked(vault: Path):
     return Lock()
 
 
+def _receipt(journal: dict) -> dict:
+    """Retain publication evidence, not the bundle, CLI selection or rollback bytes."""
+    receipt = {key: journal[key] for key in ("batchId", "vault", "authority", "config", "planHash", "phase")}
+    receipt.update(version=2, entries=[])
+    if "cliPlanHash" in journal:
+        receipt["cliPlanHash"] = journal["cliPlanHash"]
+    for entry in journal["entries"]:
+        item = {key: entry[key] for key in ("path", "beforeHash", "afterHash", "state")}
+        if journal["authority"] == "wiki-ledger" and journal["phase"] == "complete":
+            op = journal["bundle"]["operations"][entry["index"]]
+            if json.loads(op["content"])["kind"] == "baseline":
+                # Only this suffix was approved by this batch. Older history can
+                # reference page versions that are no longer current.
+                before = entry["beforeContent"]
+                item["historyStart"] = len(json.loads(base64.b64decode(before))["history"]) if before else 0
+        receipt["entries"].append(item)
+    receipt["receiptHash"] = sha(canonical_json(receipt))
+    return receipt
+
+
+def _validate_receipt(data: dict) -> None:
+    def digest(value):
+        return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+
+    body = {key: value for key, value in data.items() if key != "receiptHash"}
+    if data.get("receiptHash") != sha(canonical_json(body)):
+        raise BatchError("batch receipt checksum does not verify")
+    keys = {"version", "batchId", "vault", "authority", "config", "planHash", "phase", "entries"}
+    if "cliPlanHash" in body:
+        keys.add("cliPlanHash")
+        if not digest(body["cliPlanHash"]):
+            raise BatchError("invalid CLI receipt hash")
+    if (set(body) != keys or not digest(body["planHash"]) or body["authority"] not in AUTHORITIES
+            or body["phase"] not in {"complete", "rolled-back"}
+            or not isinstance(body["entries"], list) or not body["entries"]):
+        raise BatchError("invalid terminal batch receipt")
+    config = body["config"]
+    if (not isinstance(config, dict) or set(config) != {"path", "sha256"}
+            or not isinstance(config["path"], str) or not Path(config["path"]).is_absolute()
+            or (config["sha256"] is not None and not digest(config["sha256"]))):
+        raise BatchError("invalid batch receipt config")
+    states = {"published"} if body["phase"] == "complete" else {"pending", "rolled-back"}
+    for entry in body["entries"]:
+        fields = {"path", "beforeHash", "afterHash", "state"}
+        if "historyStart" in entry:
+            fields.add("historyStart")
+            if (body["authority"] != "wiki-ledger" or body["phase"] != "complete"
+                    or type(entry["historyStart"]) is not int or entry["historyStart"] < 0):
+                raise BatchError("invalid batch receipt history boundary")
+        if (set(entry) != fields or entry["state"] not in states or not digest(entry["afterHash"])
+                or (entry["beforeHash"] is not None and not digest(entry["beforeHash"]))):
+            raise BatchError("invalid batch receipt entry")
+    _validate_paths([{"path": e["path"], "expectedHash": e["beforeHash"]} for e in body["entries"]],
+                    body["authority"])
+
+
 def _save_journal(vault: Path, journal: dict) -> None:
-    LIFECYCLE.atomic_json(_journal_dir(vault, True) / f"{journal['batchId']}.json", journal)
+    data = _receipt(journal) if journal["phase"] in {"complete", "rolled-back"} else journal
+    LIFECYCLE.atomic_json(_journal_dir(vault, True) / f"{journal['batchId']}.json", data)
 
 
 def _load_journal(vault: Path, batch_id: str) -> dict:
@@ -584,10 +655,13 @@ def _load_journal(vault: Path, batch_id: str) -> dict:
         raise BatchError(f"cannot read batch journal safely: {exc}") from exc
     finally:
         os.close(parent)
-    if (not isinstance(data, dict) or data.get("version") != 1
+    if (not isinstance(data, dict) or data.get("version") not in (1, 2)
             or data.get("vault") != str(vault.resolve(strict=True)) or data.get("batchId") != batch_id):
         raise BatchError("batch journal has an incompatible vault boundary")
     try:
+        if data["version"] == 2:
+            _validate_receipt(data)
+            return data
         bundle = validate_bundle(data["bundle"])
         # Version-1 journals predate Unicode identity checks; validate their boundary
         # without applying newer collision policy to retained recovery evidence.
@@ -653,19 +727,13 @@ def completed_cli_replay(vault: Path, cli_plan_hash: str, stable_binding: dict,
                 journal = _load_journal(vault, name[:-5])
             except (OSError, ValueError, TypeError, BatchError) as exc:
                 raise BatchError(f"batch history is incomplete or unsafe at {name}: {exc}") from exc
-            binding = journal.get("cliBinding")
-            if (journal["phase"] != "complete" or journal.get("cliPlanHash") != cli_plan_hash
-                    or not isinstance(binding, dict)):
+            if journal["phase"] != "complete" or journal.get("cliPlanHash") != cli_plan_hash:
                 continue
-            stable = {key: value for key, value in binding.items() if key != "ledgerPlanHash"}
-            if stable != stable_binding:
+            binding = {**stable_binding, "ledgerPlanHash": journal["planHash"]}
+            if sha(canonical_json(binding)) != cli_plan_hash:
                 continue
             _require_approved_config(journal, config)
-            _verify_postimages(vault, journal)
-            if journal["authority"] == "wiki-ledger":
-                _validate_ledger_operations(vault, journal["bundle"]["operations"],
-                                            original_preimages=_journal_preimages(journal),
-                                            check_current_asset_locator=False)
+            _verify_completed(vault, journal)
             return {"batchId": journal["batchId"], "planHash": cli_plan_hash,
                     "phase": "complete", "noop": True}
         return None
@@ -1103,7 +1171,9 @@ def _preflight_recovery(vault: Path, journal: dict) -> None:
             raise BatchError(f"recovery preflight conflict at {entry['path']}; preserving current bytes")
 
 
-def _verify_postimages(vault: Path, journal: dict) -> None:
+def _verify_completed(vault: Path, journal: dict) -> None:
+    """Rebuild the approved operations only from exact, verified postimages."""
+    operations = []
     for entry in journal["entries"]:
         path, parent, name = _target(vault, entry["path"], journal["authority"], allow_missing=True)
         try:
@@ -1113,6 +1183,19 @@ def _verify_postimages(vault: Path, journal: dict) -> None:
                 os.close(parent)
         if (sha(current) if current is not None else None) != entry["afterHash"]:
             raise BatchError(f"completed batch target drifted; preserving current bytes: {entry['path']}")
+        operations.append({"path": entry["path"], "expectedHash": entry["beforeHash"],
+                           "content": current.decode("utf-8")})
+    plan = {"version": 1, "vault": journal["vault"], "config": journal["config"],
+            "authority": journal["authority"], "bundle": {"version": 1, "operations": operations},
+            "contentHash": sha(canonical_json(operations))}
+    if sha(canonical_json(plan)) != journal["planHash"]:
+        raise BatchError("completed batch approval hash does not verify")
+    if journal["authority"] == "wiki-ledger":
+        starts = ({e["path"]: e["historyStart"] for e in journal["entries"] if "historyStart" in e}
+                  if journal["version"] == 2 else None)
+        _validate_ledger_operations(vault, operations, history_starts=starts,
+                                    original_preimages=_journal_preimages(journal) if starts is None else None,
+                                    check_current_asset_locator=False)
 
 
 def _clean_record_acknowledged(vault: Path, journal: dict, entry: dict) -> bool:
@@ -1317,33 +1400,21 @@ def apply(vault: Path, bundle: dict, config: Path, plan_hash: str, authority: st
         raise BatchError("approval hash does not match current vault/config/content plan")
     with _locked(vault):
         directory = _journal_dir(vault, False)
-        for prior in directory.glob("*.json"):
-            try:
-                saved = _load_journal(vault, prior.stem)
-            except BatchError:
-                continue
-            if saved["planHash"] == plan_hash and saved["phase"] == "complete":
-                _verify_postimages(vault, saved)
-                if saved["authority"] == "wiki-ledger":
-                    _validate_ledger_operations(vault, saved["bundle"]["operations"],
-                                                original_preimages=_journal_preimages(saved),
-                                                check_current_asset_locator=False)
-                return {"batchId": saved["batchId"], "planHash": plan_hash, "phase": "complete", "noop": True}
+        target_ids = {PurePosixPath(op["path"]).stem for op in bundle["operations"]} if authority == "wiki-ledger" else set()
+        unfinished = None
         for prior in directory.glob("*.json"):
             saved = _load_journal(vault, prior.stem)
-            if saved["planHash"] == plan_hash and saved["phase"] not in {"complete", "rolled-back"}:
-                raise BatchError("batch is unfinished; recover or roll it back first")
-        if authority == "wiki-ledger":
-            target_ids = {PurePosixPath(op["path"]).stem for op in bundle["operations"]}
-            for prior in directory.glob("*.json"):
-                try:
-                    saved = _load_journal(vault, prior.stem)
-                except BatchError as exc:
-                    raise BatchError(f"cannot verify existing batch history at {prior.name}: {exc}") from exc
-                if saved["authority"] == "wiki-ledger" and saved["phase"] not in {"complete", "rolled-back"}:
-                    saved_ids = {PurePosixPath(op["path"]).stem for op in saved["bundle"]["operations"]}
-                    if target_ids & saved_ids:
-                        raise BatchError("a matching wiki-ledger batch is unfinished; recover or roll it back first")
+            if saved["planHash"] == plan_hash and saved["phase"] == "complete":
+                _verify_completed(vault, saved)
+                return {"batchId": saved["batchId"], "planHash": plan_hash, "phase": "complete", "noop": True}
+            if saved["phase"] not in {"complete", "rolled-back"}:
+                if saved["planHash"] == plan_hash:
+                    unfinished = "batch is unfinished; recover or roll it back first"
+                elif target_ids and saved["authority"] == "wiki-ledger" and any(
+                        PurePosixPath(e["path"]).stem in target_ids for e in saved["entries"]):
+                    unfinished = "a matching wiki-ledger batch is unfinished; recover or roll it back first"
+        if unfinished:
+            raise BatchError(unfinished)
         planned = _plan(vault, bundle, config, authority)
         if planned["planHash"] != plan_hash:
             raise BatchError("approval hash does not match current plan")
@@ -1400,14 +1471,11 @@ def recover(vault: Path, batch_id: str, config: Path | None = None, *, on_locked
         journal = _load_journal(vault, batch_id)
         require_valid_config(config or Path(journal["config"]["path"]))
         approved_config = _require_approved_config(journal, config)
-        _validate_paths(journal["bundle"]["operations"], journal["authority"])
+        if journal["version"] == 1:
+            _validate_paths(journal["bundle"]["operations"], journal["authority"])
         _remove_batch_temps(vault, journal)
         if journal["phase"] == "complete":
-            _verify_postimages(vault, journal)
-            if journal["authority"] == "wiki-ledger":
-                _validate_ledger_operations(vault, journal["bundle"]["operations"],
-                                            original_preimages=_journal_preimages(journal),
-                                            check_current_asset_locator=False)
+            _verify_completed(vault, journal)
             return {"batchId": batch_id, "phase": "complete", "applied": True, "noop": True}
         if journal["phase"] in {"rollback-conflict", "rolled-back"}:
             raise BatchError("batch is in rollback recovery; use rollback, not apply/recover")
@@ -1441,7 +1509,10 @@ def rollback(vault: Path, batch_id: str, config: Path | None = None) -> dict:
     with _locked(vault):
         journal = _load_journal(vault, batch_id)
         require_valid_config(config or Path(journal["config"]["path"]))
-        _validate_paths(journal["bundle"]["operations"], journal["authority"])
+        if journal["version"] == 1:
+            _validate_paths(journal["bundle"]["operations"], journal["authority"])
+        if journal["phase"] == "rolled-back":
+            return {"batchId": batch_id, "phase": "rolled-back", "rolledBack": True}
         if journal["phase"] in {"finalizing", "complete"}:
             raise BatchError("batch lifecycle finalization may have published; rollback is not allowed")
         _remove_batch_temps(vault, journal)

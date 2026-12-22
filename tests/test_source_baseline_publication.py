@@ -175,6 +175,33 @@ class SourceBaselinePublicationTests(unittest.TestCase):
         recovered = BATCH.recover(self.vault, journal["batchId"], self.config)
         self.assertEqual(recovered["phase"], "complete")
 
+    def test_receipt_rechecks_first_of_two_added_page_dependencies(self):
+        page = "---\ntype: note\n---\n\n# Final\n"
+        first = self.page_batch(page)
+        last = self.page_batch(page, page)
+        bundle = self.baseline_bundle(first, "updated")
+        baseline = json.loads(bundle["operations"][0]["content"])
+        baseline["history"].append(dict(baseline["history"][0], pageBatchId=last["batchId"],
+                                        outcome="no-change", reconciledAt="2025-03-06T05:06:07Z"))
+        bundle["operations"] = [LEDGER.operation(baseline)]
+        plan = BATCH.inspect(self.vault, bundle, self.config, "wiki-ledger")["planHash"]
+        stable = {"command": "baseline", "selection": "private-selection"}
+        binding = dict(stable, ledgerPlanHash=plan)
+        outer = BATCH.sha(BATCH.canonical_json(binding))
+        result = BATCH.apply(self.vault, bundle, self.config, plan, "wiki-ledger",
+                             cli_binding=binding, cli_plan_hash=outer)
+        directory = self.vault / ".vault-meta/lifecycle/batches"
+        raw = (directory / (result["batchId"] + ".json")).read_bytes()
+        self.assertNotIn(b"private-selection", raw)
+        self.assertNotIn(b"reconciledAt", raw)
+        self.assertTrue(BATCH.completed_cli_replay(self.vault, outer, stable, self.config)["noop"])
+        (directory / (first["batchId"] + ".json")).unlink()
+        for replay in (lambda: BATCH.recover(self.vault, result["batchId"], self.config),
+                       lambda: BATCH.apply(self.vault, bundle, self.config, plan, "wiki-ledger"),
+                       lambda: BATCH.completed_cli_replay(self.vault, outer, stable, self.config)):
+            with self.assertRaisesRegex(BATCH.BatchError, "cannot read batch journal"):
+                replay()
+
     def test_generic_baseline_noop_and_completed_replay_recheck_latest_page_receipt(self):
         page = "---\ntype: note\n---\n\n# No-op\n"
         page_result = self.page_batch(page, page)
@@ -326,6 +353,9 @@ class SourceBaselinePublicationTests(unittest.TestCase):
         restored = json.loads((self.vault / LEDGER.record_path(baseline)).read_text())
         self.assertEqual(restored["history"][0], old_entry)
         self.assertEqual(restored["history"], [old_entry, new_entry])
+        # The old entry's page hash is obsolete. Only the appended suffix must still match.
+        self.assertTrue(BATCH.recover(self.vault, incomplete["batchId"], self.config)["noop"])
+        self.assertTrue(BATCH.apply(self.vault, bundle, self.config, plan["planHash"], "wiki-ledger")["noop"])
 
     def test_interrupted_baseline_recovery_rechecks_original_append_against_page(self):
         content = "---\ntype: note\n---\n\n# Stable\n"

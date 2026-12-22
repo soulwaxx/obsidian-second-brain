@@ -71,6 +71,40 @@ class RefreshTests(unittest.TestCase):
         subprocess.run([sys.executable, str(ROOT / "scripts/bm25-index.py"), "build", "--vault", str(self.vault)], check=True, capture_output=True)
         self.assertNotIn("retrieval", self.state())
 
+    def test_broken_git_pointer_blocks_automatic_state_writes(self):
+        (self.vault / ".git").write_text("gitdir: ../missing-git-directory\n")
+        self.assertFalse(CLI.exclusion_status(self.vault)["effective"])
+        self.assertEqual(L.heal_retrieval(self.vault, self.args.retrieval_script, 4), "not-ignored")
+        self.assertEqual(L.take_snapshot(self.vault, "test"), "not-ignored")
+        self.assertFalse((self.vault / ".vault-meta").exists())
+
+    def test_parent_worktree_and_exact_semantic_outputs(self):
+        subprocess.run(["git", "init", "-q", str(self.vault)], check=True)
+        nested = self.vault / "nested vault"
+        (nested / "wiki").mkdir(parents=True)
+        ignore = nested / ".gitignore"
+        for name in ("chunks.json", "chunks.next.json", "semantic-refresh.lock", "semantic-refresh.log"):
+            with self.subTest(name=name):
+                ignore.write_text("/.vault-meta/lifecycle/\n/.vault-meta/retrieval/*\n!/.vault-meta/retrieval/" + name + "\n")
+                status = CLI.exclusion_status(nested)
+                self.assertTrue(status["applicable"])
+                self.assertFalse(status["effective"])
+                self.assertIn(name, status["detail"])
+                self.assertIn(name, " ".join(L.exclusion_diagnostic(nested)))
+                self.assertTrue(L.scope_not_ignored(nested, "retrieval"))
+        ignore.write_text("/.vault-meta/\n")
+        self.assertTrue(CLI.exclusion_status(nested)["effective"])
+        self.assertFalse(L.scope_not_ignored(nested, "retrieval"))
+        self.assertFalse((nested / ".vault-meta").exists())
+        cache = nested / ".vault-meta/retrieval/chunks.json"
+        cache.parent.mkdir(parents=True)
+        cache.write_text("{}")
+        subprocess.run(["git", "-C", str(nested), "add", "-f", ".vault-meta/retrieval/chunks.json"], check=True)
+        status = CLI.exclusion_status(nested)
+        self.assertTrue(status["parentWorktree"])
+        self.assertEqual(status["trackedPaths"], [".vault-meta/retrieval/chunks.json"])
+        self.assertTrue(L.scope_not_ignored(nested, "retrieval"))
+
     def test_unignored_history_blocks_automatic_refresh_but_retains_retry(self):
         subprocess.run(['git', 'init', '-q', str(self.vault)], check=True)
         ignore = self.vault / '.gitignore'

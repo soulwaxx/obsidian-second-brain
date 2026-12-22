@@ -19,7 +19,7 @@ There are exactly three statuses. A `connect` adapter is `fixture-tested (live-u
 Statuses mean:
 
 - **live-validated**: a real client was run against the package and the result is recorded.
-- **fixture-tested (live-unverified)**: the adapter's file changes are covered by tests in a temporary `HOME` against synthetic files; the real agent has not been run. Issue #72 records the live runs.
+- **fixture-tested (live-unverified)**: the adapter's file changes are covered by tests in a temporary `HOME` against synthetic files; the full workflow has not been verified in the real client. Discovery alone does not establish approval or save behavior.
 - **snippet-only**: no adapter and no test; you paste the generic snippet by hand.
 
 omp runs the Pi extension; its runtime behavior is unverified. Windows paths are not verified: adapters may return Windows locations, but `connect` is tested on macOS and Linux only.
@@ -269,7 +269,42 @@ A live run follows the #72 checklist against a disposable vault with isolated ag
 | Cursor | not run | 2026-11-19, macOS 27.2.1 arm64 | Cursor is not installed on the maintainer host |
 | OpenCode | not run | 2026-11-19, macOS 27.2.1 arm64 | `opencode` is not installed on the maintainer host |
 
-Deterministic local checks on the same host (not live runs): every adapter's `tests/test_connect_<agent>.py`, the framework tests and `bash tests/install-smoke.sh` passed. Claude Code 2.1.322 and Pi 1.5.2, which use the plugin and package rather than `connect`, stay live-validated by their own checks. Add a row with agent version, OS, date and deviations when a run is recorded.
+Partial checks reported on 2026-12-14 against `94f0f89` in disposable profiles
+([audit record](https://github.com/soulwaxx/obsidian-second-brain/issues/86#issuecomment-7692702876),
+[follow-up](https://github.com/soulwaxx/obsidian-second-brain/issues/86#issuecomment-7692878060)):
+
+- Codex CLI 0.177.4 listed all seven tools, retained the configured approval modes
+  and accepted an inspect call with `expectedHash: null`. It created no page.
+- OpenCode 2.5.1 reported the server connected after configuration loaded in a
+  persistent instance. The earlier empty standalone listing was inconclusive.
+
+Neither check demonstrated an agent waiting for approval, applying a save or
+restoring the profile after removal. Both clients remain fixture-tested.
+
+Deterministic local checks on the original November host (not live runs): every adapter's `tests/test_connect_<agent>.py`, the framework tests and `bash tests/install-smoke.sh` passed. Claude Code 2.1.322 and Pi 1.5.2, which use the plugin and package rather than `connect`, stay live-validated by their own checks. Add a row with agent version, OS, date and deviations when a run is recorded.
+
+### Gemini CLI and Windsurf (#138)
+
+Both remain **snippet-only**. Use only the read-only example below until
+the exact client build and its approval behavior are verified. No `connect`
+adapter installs either configuration.
+
+- [Gemini CLI](https://github.com/google-gemini/gemini-cli) documents
+  `~/.gemini/settings.json` and [`mcpServers`](https://geminicli.com/docs/tools/mcp-server/).
+  Do not set `trust: true`: it bypasses confirmation. Its [skills guide](https://geminicli.com/docs/cli/skills/)
+  lists `~/.gemini/skills/` and `~/.agents/skills/`. Do not assume which copy
+  wins over workspace settings without checking the active profile.
+- The [Windsurf MCP documentation](https://docs.windsurf.com/windsurf/cascade/mcp)
+  now leads to [Devin Local customization](https://docs.devin.ai/desktop/devin-local/customizations).
+  That is not verification of the configuration file, rules or permissions in
+  an installed Windsurf build. Do not have an installer write one client's settings
+  on the assumption they control the other.
+
+On 2026-12-21 neither client was available on the test host. Before enabling
+writes, use an isolated profile to verify the effective user file and workspace
+precedence, tool and skill discovery, a read call, and separate approval for
+apply and recovery. Document client version and deviations. A configuration
+example or a successful server connection alone cannot establish those checks.
 
 ## Generic MCP snippets
 

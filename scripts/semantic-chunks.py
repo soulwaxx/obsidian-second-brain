@@ -42,13 +42,12 @@ import os
 import re
 import time
 import urllib.error
-import urllib.request
 from pathlib import Path
 
 from module_loading import load_source
 import retrieval_projection as projection
 import semantic_profiles as profiles
-from loopback_url import validate_loopback_url
+from loopback_url import open_loopback, validate_loopback_url
 
 _INDEX = load_source("bm25_index_for_chunks", str(Path(__file__).with_name("bm25-index.py")))
 CACHE_VERSION = 1
@@ -70,11 +69,6 @@ NEXT_CACHE = Path(".vault-meta/retrieval/chunks.next.json")
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 FENCE = re.compile(r"^\s{0,3}(```+|~~~+)")
 SENTENCE = re.compile(r"(?<=[.!?])\s+")
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 def sha256(text):
@@ -110,13 +104,9 @@ def _service_detail(error):
 
 
 def _request(endpoint, route, payload=None, timeout=8.0):
-    url = validate_loopback_url(endpoint + route)
     data = None if payload is None else json.dumps(payload).encode("utf-8")
-    request = urllib.request.Request(url, data=data,
-                                     headers={"Content-Type": "application/json"} if data else {})
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
     try:
-        response = opener.open(request, timeout=timeout)
+        response = open_loopback(endpoint + route, data, timeout)
     except urllib.error.HTTPError as error:
         try:
             detail = _service_detail(error)

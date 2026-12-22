@@ -15,6 +15,145 @@ includes EN/IT exposure counts, temporal and metadata counterexamples, unknown
 judgments and helper cost; it establishes no live model-quality gain or default
 change.
 
+## Opt-in answer windows (#26)
+
+`search --answer-window` changes only how an already selected semantic chunk
+is displayed. It does not enable semantic search or contact a service on its
+own. Pass the same flag to `scripts/evaluate-retrieval.py --live-semantic` for
+a prepared cache. Check `provenance.excerptPolicy` before comparing reports.
+
+The policy counts distinct whole query tokens of three or more characters per
+sentence or line. A unique winner with at least two matches may be displayed
+with its immediate neighbors, within 360 characters. Ties, visible frontmatter,
+incomplete or oversized context and historical date queries keep the previous
+behavior. Sentence boundaries are heuristic, not a guarantee of correct context.
+The full chunk's `charStart`, `charEnd`, line numbers and hash-bound `readRef`
+are unchanged. A shifted window also reports `excerptStart` and `excerptEnd`
+(zero-based, end exclusive, original Unicode character coordinates before
+whitespace folding). The scorer checks that the projected window is inside the
+chunk and renders the supplied excerpt. It scores the full read span separately.
+
+### Frozen synthetic comparison, 2026-12-21
+
+Before generating the cases, the decision rule was higher overall judged
+exposure at rank 1, no decline in either language, and no new misleading
+correction or negation. An independent agent without the implementation wrote
+12 new English notes with paired EN/IT questions, including two metadata
+answers, two corrections, two long qualifications, negation, CRLF and Unicode.
+The author and a second agent reviewed the supporting context before scoring.
+These are **not human judgments**. The comparison used the repository's CLI
+and actual chunk builder with a deterministic loopback fixture: a shared site
+name selects a synthetic vector. This deliberately makes page selection easy.
+Both policies returned identical rankings, scores, chunk coordinates and read
+references. No private sources, downloaded models or external inference.
+
+| Query language | Hybrid page hits @1 / @3 | Whole chunk hits @3 | Prefix exposed @1 / @3 | Window exposed @1 / @3 |
+|---|---|---|---|---|
+| EN | 12 / 12 | 12 | 4 / 4 | 11 / 11 |
+| IT | 12 / 12 | 12 | 4 / 4 | 4 / 4 |
+
+Each cell uses 12 judged target pages, zero unknowns. Each target ranked first;
+other pages were unrelated. Seven English misses became hits; none regressed.
+The changed excerpts kept both long qualifications, the negation and the revised
+deadline intact. The other correction remained hidden, and the Italian queries
+gained nothing. Exposed evidence is not factual answer accuracy. These notes
+do not establish improvement on real embeddings, multi-chunk pages or other
+languages. Keep the prefix default and use a new reviewed slice before any
+promotion.
+
+One alternating-order pass, 24 fresh Node 26 CLI invocations per arm, top three
+results, same local cache and fixture: prefix median/p95 599/649 ms, windows
+601/646 ms; total excerpt characters 25,920 vs 25,120; JSON bytes 71,558 vs
+71,139. This includes process startup and local HTTP, not model inference.
+Timings on a shared machine are descriptive, not a speed claim.
+Frozen SHA-256: `scripts/retrieval.py`
+`ad32c78369040c9da069d7edbfd7d58058abfde035263bff564d93b5cdcc7c32`;
+fixture `c10fec91b307524f45643eb1ee9b90d3c5dc853964145bcd5a12ac5a1a974510`.
+Replay from a source checkout with
+`python3 experiments/passage-exposure/compare_windows.py`. The script checks
+the public fixture hash, exercises the current code, and prints each paired
+excerpt and aggregate metrics (0 = prefix, 1 = window).
+Do not reuse this exposed slice as a fresh holdout.
+
+Review found a counterexample outside the frozen slice: a policy statement,
+one intervening sentence, then an explicit correction. Version 1 displayed the
+obsolete statement alone. Version 2 extends the window through later recognized
+English or Italian correction markers in the same chunk, or keeps the prefix
+if it cannot show that context. This is a heuristic, not a general detector of
+superseded claims. A replay is regression evidence only; a new blind evaluation
+is required before promoting this revision to the default.
+
+### Fresh version 2 check, 2026-12-22
+
+Before requesting another independent synthetic set, we froze retrieval
+(`963c29e847555d8feb654f5b434f5164c1d531f05b341daaeac5f4b07b7ed6a5`),
+the evaluator (`bfef21e7da0f6b46f0ea7607fd79571e6dc91b50005e2948f23cdda34f09353b`)
+and the same decision rule. An agent blind to the policy and earlier cases
+authored and reviewed twelve new English notes and paired questions. A second
+agent checked contexts before scoring. Replay with
+`python3 experiments/passage-exposure/compare_windows.py holdout-v2.json`;
+the harness verifies the fixture hash before retrieval.
+
+| Language | Page hits @1 / @3 | Prefix exposed @1 and @3 | Window exposed @1 and @3 |
+|---|---|---|---|
+| EN | 12 / 12 | 9 hits, 2 misses, 1 unknown | 11 hits, 1 miss, 0 unknown |
+| IT | 12 / 12 | 9 hits, 2 misses, 1 unknown | 9 hits, 2 misses, 1 unknown |
+
+All three methods ranked each target first and all selected chunks contained
+the answer. On the 11 English pairs judged in both arms, hits rose from 9 to
+10: KestrelQuilt now shows the corrected role. FableCove went from unknown
+(partial qualification) to visible, not from a judged miss. HarborLoom and
+IvoryThistle retained their corrections; there were no lost hits or newly
+misleading edits. DappleSail's revision remained hidden. Italian did not
+improve. This is a rendering result, not a model-quality or factual accuracy
+estimate. Keep windows opt-in.
+
+On the same alternating CLI protocol (24 queries per arm), median/p95 were
+322/371 ms for prefix and 321/347 ms for windows. Total excerpt characters
+were 25,918 vs 25,037, and JSON bytes 71,875 vs 71,362. Timings are descriptive.
+
+### What to test next (#17)
+
+Separate page misses, wrong chunks and hidden text. The contributor's
+[correction](https://github.com/soulwaxx/obsidian-second-brain/issues/17#issuecomment-6241278981)
+attributes six of 30 Italian factual cases to the wrong chunks and two to page
+misses at three, not eight chunk misses. Only hybrid misses were manually
+audited. Those substring markers are not our reviewed spans. In the separate
+[301-page development audit](https://github.com/soulwaxx/obsidian-second-brain/issues/17#issuecomment-6324545133),
+all ten English 4B targets ranked in the first three. Seven selected chunks
+omitted the answer, two hid it after the prefix and one exposed it. Rendering
+alone could recover at most two. In the public eight-case mechanics experiment,
+with ranking fixed, a lexical chunk selector recovered the wrong-chunk case
+in English only. Keep the existing selector; test selection with full-span
+coverage on the same gold pages before changing fusion or adding a model.
+
+[Private A13](https://github.com/soulwaxx/obsidian-second-brain/issues/86#issuecomment-7552797346)
+page hit@1, 24 paired current intents (agent-drafted, only seven held out):
+BM25 EN/IT .625/.333, prefixed embeddinggemma-2:270m hybrid .875/.500,
+raw qwen3-embedding:0.6b hybrid .792/.458. Neither a verified 0.6B instruct
+row nor semantic-only results are in that report. A description benchmark
+cannot fill those cells. On the synthetic replay, BM25 hit@1 EN/IT was
+10/12 and 12/12; semantic-only and hybrid were both perfect by construction.
+Do not mandate translation or change the default model. Test a vault-language
+retry for agent searches on paired real queries with all three arms first.
+It would not change raw prompt recall.
+
+**Recall cost.** The 3 s deadline minus 0.5 s reserve allows at most 60 MiB
+at 24 MiB/s, less after BM25. A13 caches start at 129 MB. A size probe using
+3,143 copies of a deterministic dense vector (Python Random seed 26, uniform
+−0.1 to 0.1, compact JSON) took 50.18/66.93 MB at 768/1,024 dimensions;
+parse alone took 1.33/1.77 s in one run. These are not measured model vectors.
+Even the smaller case excludes identities, validation and query embedding.
+Defer a second cache until a representative pooled-only prototype measures
+end-to-end deadlines, coverage and invalidation under refresh. Keep BM25 fallback.
+
+Do not copy another corpus's cosine floor. Sweep thresholds on separate
+labelled positive, irrelevant and trivial prompts with this candidate generator
+and model, reporting wrong-page injections, silence and correct hits on a
+held-out split. Keep cross-encoder reranking experimental: compare the same
+frozen candidate pool, index hash, languages, exposed spans and cold/warm costs
+before accepting extra latency or dependencies.
+
 ## Longitudinal knowledge-maintenance experiment
 
 The repository-only [knowledge-maintenance experiment](https://github.com/soulwaxx/obsidian-second-brain/blob/main/experiments/knowledge-maintenance/README.md) evaluates sequential synthetic wiki maintenance with paired source/wiki answer conditions. Its optional Pi runner is a development experiment, not an installed command, package feature, or normal test/release action. The [2026-11-06 native pilot draft](https://github.com/soulwaxx/obsidian-second-brain/blob/main/experiments/knowledge-maintenance/results/native-blocked-2026-11-06/README.md) is blocked before model HTTP dispatch and is not empirical benchmark evidence; #41 evidence remains outstanding.

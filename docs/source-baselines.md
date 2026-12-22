@@ -99,10 +99,19 @@ obsidian-second-brain batch-rollback --batch-id ORIGINAL_BATCH_ID --json
 
 Rollback is available only before the journal's conservative finalization
 cutoff. After finalization may have published lifecycle artifacts, recover to
-completion; any reversal is a separately reviewed change. Retain validated
-`.vault-meta/lifecycle/batches/` journals: they contain local publication
-receipts and preimages needed to verify dependencies, exact repeats, and
-recovery. A metadata/JSON ledger copied to another vault remains portable data,
+completion; any reversal is a separately reviewed change. Retain the local
+`lifecycle/batches/` directory under the selected [state layout](setup.md).
+Unfinished journals include the approved content and original bytes for recovery.
+On completion or successful rollback the journal is atomically replaced by a
+receipt containing paths, hashes, status and batch/config identity, not the
+payloads or CLI selection. For a baseline, the receipt records the prior history
+length so replay rechecks every appended page dependency (the latest for a
+no-change baseline), not obsolete page versions. Replay reconstructs the plan
+from verified current bytes. Existing terminal journals and backups are not
+rewritten and may still contain removed text. This is not secure erasure.
+Older clients that only understand version 1 cannot read version 2 receipts.
+
+A metadata/JSON ledger copied to another vault remains portable data,
 but copied or imported records do **not** recreate local publication authority.
 Missing, corrupt, unsafe, or deleted journals limit recovery and may make prior
 publication unverifiable. Recovery refuses page/ledger drift rather than

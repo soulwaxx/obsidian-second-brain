@@ -32,7 +32,13 @@ try {
   const text = fs.readFileSync(source, "utf8");
   assert.ok(text.includes(importLine));
   assert.ok(text.includes(typeImport));
-  const fixtureSource = text.replace(importLine, 'type ExtensionAPI = unknown;').replace(typeImport, typeStub) + "\nexport { HOOK_TIMEOUTS };\n";
+  const runtime = installedPackage();
+  const version = runtime ? JSON.parse(fs.readFileSync(path.join(runtime, "package.json"))).version : "1.11.0";
+  const [major, minor] = version.split(".").map(Number);
+  const literal = major > 1 || (major === 1 && minor >= 11);
+  const fixtureSource = text.replace(importLine, 'type ExtensionAPI = unknown;').replace(typeImport, typeStub)
+    .replace('import("@earendil-works/pi-coding-agent")', `Promise.resolve({ VERSION: ${JSON.stringify(version)} })`)
+    + "\nexport { HOOK_TIMEOUTS, toolPath };\n";
   const register = (handlers, tools = []) => ({ on: (event, handler) => handlers.set(event, handler), registerTool: (tool) => tools.push(tool) });
   fs.writeFileSync(path.join(tmp, "extensions", "wiki.ts"), fixtureSource);
   process.env.WIKI_MIDDLEWARE_DIR = path.resolve(middleware);
@@ -148,11 +154,22 @@ try {
   const initialConfig = fs.readFileSync(process.env.OBSIDIAN_AGENT_CONFIG, "utf8");
   process.env.HOME = tmp;
   try {
-    const runtime = installedPackage();
     const hostWrite = runtime
       ? (await import(pathToFileURL(path.join(runtime, "dist/core/tools/write.js")))).createWriteTool(vault)
       : null;
-    const spellings = [
+    const { toolPath } = await import(pathToFileURL(path.join(tmp, "extensions", "wiki.ts")));
+    // Both contracts stay covered even when only one host is installed.
+    assert.equal(toolPath("@file:///tmp/with%20space", vault, false, false), "/tmp/with space");
+    assert.equal(toolPath("@file:///tmp/with%20space", vault, false, true), "@file:///tmp/with%20space");
+    assert.equal(toolPath("with\u202Fspace", vault, false, false), "with space");
+    assert.equal(toolPath("with\u202Fspace", vault, false, true), "with\u202Fspace");
+    const spellings = literal ? [
+      (p) => p,
+      (p) => pathToFileURL(p).href,
+      (p) => `~/${path.relative(tmp, p)}`,
+      (p) => path.relative(vault, p),
+      (p) => p.replace("with space", "with\u202Fspace"),
+    ] : [
       (p) => `@${p}`,
       (p) => pathToFileURL(p).href,
       (p) => `~/${path.relative(tmp, p)}`,
@@ -160,11 +177,42 @@ try {
       (p) => p.replace("with space", "with\u202Fspace"),
     ];
     fs.mkdirSync(path.join(vault, "wiki/with space"));
+    if (literal) {
+      fs.mkdirSync(path.join(vault, "wiki/with\u202Fspace"));
+      const wikiCtx = { ...ctx, cwd: path.join(vault, "wiki") };
+      const protectedCall = { toolName: "write", input: { path: "@folder/index.md" } };
+      assert.equal((await handlers.get("tool_call")(protectedCall, wikiCtx))?.block, true);
+      assert.equal(await call("@" + path.join(vault, "wiki/index.md")), undefined,
+        "an @-prefixed absolute-looking path is a literal ordinary relative path");
+      const plain = path.join(vault, "wiki/with space/only-here.md");
+      const alternate = plain.replace("with space", "with\u202Fspace");
+      fs.writeFileSync(plain, "---\ntype: note\n---\nOriginal.\n");
+      for (const name of [alternate, pathToFileURL(alternate).href]) {
+        assert.equal(toolPath(name, vault, true, true), plain, "edit finds the existing alternate");
+        assert.equal(toolPath(name, vault, false, true), alternate, "write never falls back");
+      }
+      const edit = { toolName: "edit", toolCallId: "variant-edit", input: {
+        path: alternate, edits: [{ oldText: "Original.", newText: "Updated." }],
+      } };
+      assert.equal(await handlers.get("tool_call")(edit, ctx), undefined);
+      const state = JSON.parse(fs.readFileSync(path.join(vault, ".vault-meta/lifecycle/state.json")));
+      assert.ok(state.pending[fs.realpathSync(plain)], "edit capture follows the existing alternate");
+      if (runtime) {
+        const { createEditTool } = await import(pathToFileURL(path.join(runtime, "dist/core/tools/edit.js")));
+        await createEditTool(vault).execute(edit.toolCallId, edit.input);
+      } else fs.writeFileSync(plain, "---\ntype: note\n---\nUpdated.\n");
+      assert.match(fs.readFileSync(plain, "utf8"), /Updated/);
+      await handlers.get("tool_result")({ ...edit, isError: false }, ctx);
+      await handlers.get("turn_end")({}, ctx);
+      fs.writeFileSync(alternate, "---\ntype: note\n---\nLiteral.\n");
+      assert.equal(toolPath(alternate, vault, true, true), alternate, "literal wins when both exist");
+    }
     for (const [i, spelling] of spellings.entries()) {
       for (const target of ["wiki/index.md", "wiki/with space/log.md", ".obsidian/app.json", ".raw/secret.txt"]) {
         assert.equal((await call(spelling(path.join(vault, target))))?.block, true, `alternate path must be guarded: ${target}, spelling ${i}`);
       }
-      const target = path.join(vault, `wiki/with space/alias-${i}.md`);
+      const folder = literal && i === 4 ? "with\u202Fspace" : "with space";
+      const target = path.join(vault, "wiki", folder, `alias-${i}.md`);
       const event = { toolCallId: `path-alias-${i}`, toolName: "write", input: { path: spelling(target), content: "---\ntype: note\n---\nAlias page.\n" } };
       assert.equal(await handlers.get("tool_call")(event, ctx), undefined);
       const pending = JSON.parse(fs.readFileSync(path.join(vault, ".vault-meta/lifecycle/state.json"), "utf8"));
@@ -173,11 +221,11 @@ try {
       else fs.writeFileSync(target, event.input.content);
       await handlers.get("tool_result")({ ...event, isError: false }, ctx);
       await handlers.get("turn_end")({}, ctx);
-      assert.ok(fs.readFileSync(path.join(vault, "wiki/with space/index.md"), "utf8").includes(`alias-${i}.md`));
-      const navigation = path.join(vault, "wiki/with space/index.md");
+      const navigation = path.join(vault, "wiki", folder, "index.md");
+      assert.ok(fs.readFileSync(navigation, "utf8").includes(`alias-${i}.md`));
       assert.equal(await handlers.get("tool_call")({ toolName: "read", input: { path: spelling(navigation) } }, ctx), undefined);
       if (runtime) {
-        const hostRead = (await import(pathToFileURL(path.join(runtime, "dist/core/tools/read.js")))).createReadTool();
+        const hostRead = (await import(pathToFileURL(path.join(runtime, "dist/core/tools/read.js")))).createReadTool(vault);
         const read = await hostRead.execute(`path-read-${i}`, { path: spelling(navigation) });
         assert.ok(JSON.stringify(read).includes(`alias-${i}.md`), "installed Pi read must resolve the same navigation destination");
       }

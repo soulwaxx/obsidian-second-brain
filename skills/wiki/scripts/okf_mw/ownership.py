@@ -470,29 +470,70 @@ def _read_public_file(root, rel, with_identity=False, expected_parent=None, unal
         os.close(directory_fd)
 
 
+def _validate_locked(context, state, rel, current_bytes):
+    if context is None:
+        if current_bytes is not None:
+            raise OSError(f'{rel} has unowned dirty bytes in a non-Git vault; preserve and review before sync')
+        return None, True
+    entry = state['entries'].get(rel)
+    current_hash = fingerprint(current_bytes)
+    if current_bytes is None:
+        return None, True
+    if (_working_tree_clean(context[0], rel) and
+            _matches_committed_baseline(context[0], rel, current_bytes)):
+        return current_hash, True
+    if entry and entry.get('after') == current_hash:
+        return entry.get('before'), False
+    raise OSError(f'{rel} has unowned dirty bytes; preserve and review before sync')
+
+
 def validate_before_sync(root, rel, current_bytes):
     """Reject dirty pre-sync bytes unless their exact postimage is journaled."""
     _journal_path(os.path.realpath(root), rel)
     with locked(root) as context:
-        if context is None:
-            if current_bytes is not None:
-                raise OSError(f'{rel} has unowned dirty bytes in a non-Git vault; preserve and review before sync')
-            return None, True
+        return _validate_locked(context, _load_locked(context), rel, current_bytes)
+
+
+def _reconcile_alias(root, entries, rel, identity, current, parent):
+    """Stage a rekey only for a native alias of this exact pinned postimage."""
+    key = path_identity(rel)
+    aliases = [name for name in entries if name != rel and path_identity(name) == key]
+    if not aliases:
+        return False
+    if len(aliases) != 1 or rel in entries or current is None:
+        raise OSError(f'{rel} has conflicting ownership paths')
+    alias = aliases[0]
+    entry = entries[alias]
+    data, actual = _read_public_file(root, alias, with_identity=True,
+                                     expected_parent=parent, unaliased=True)
+    if actual != identity or data != current or entry['after'] != fingerprint(current):
+        raise OSError(f'{rel} does not match the recorded ownership alias')
+    entries[rel] = dict(entries.pop(alias), path=rel)
+    return True
+
+
+@contextlib.contextmanager
+def index_sync(root, rel, identity, parent, current, replacement, dry_run):
+    """Hold ownership stable through the pinned write; never publish a failed rekey."""
+    _journal_path(os.path.realpath(root), rel)
+    with locked(root) as context:
         state = _load_locked(context)
-        entry = state['entries'].get(rel)
-        current_hash = fingerprint(current_bytes)
-        if current_bytes is None:
-            return None, True
-        if (_working_tree_clean(context[0], rel) and
-                _matches_committed_baseline(context[0], rel, current_bytes)):
-            return current_hash, True
-        if entry and entry.get('after') == current_hash:
-            return entry.get('before'), False
-        raise OSError(f'{rel} has unowned dirty bytes; preserve and review before sync')
+        entries = state['entries']
+        if _reconcile_alias(root, entries, rel, identity, current, parent):
+            origin = entries[rel]['before']
+        else:
+            try:
+                origin, _ = _validate_locked(context, state, rel, current)
+            except OSError as exc:
+                raise OSError(f'{exc}; review obsidian-second-brain index-adopt') from exc
+        yield
+        if not dry_run and context is not None:
+            entries[rel] = {'path': rel, 'before': origin, 'after': fingerprint(replacement)}
+            _store_locked(context, state)
 
 
 def adopt_unchanged(root, rel, expected_identity, expected_bytes, expected_directory_identity=None,
-                    *, verify_approval=None, reject_existing=False):
+                    *, verify_approval=None, reject_existing=False, reconcile_alias=False):
     """Record an exact generated index without changing its bytes or prior state."""
     root = os.path.abspath(root)
     # macOS exposes /var as a system alias for /private/var.
@@ -542,6 +583,10 @@ def adopt_unchanged(root, rel, expected_identity, expected_bytes, expected_direc
             raise OSError('ownership journal is unavailable')
         verify()
         state = _load_locked(context)
+        if reconcile_alias and _reconcile_alias(root, state['entries'], rel, expected_identity,
+                                                expected_bytes, expected_directory_identity):
+            _store_locked(context, state, before_publish=verify)
+            return
         if rel in state['entries']:
             if reject_existing:
                 raise OSError(f'{rel} already has an ownership entry')

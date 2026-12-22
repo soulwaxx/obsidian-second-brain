@@ -322,6 +322,10 @@ obsidian-second-brain source-record --locator https://example.test/report --sour
 obsidian-second-brain okf-upgrade --vault "/absolute/path/to/vault" --to 0.3 --json
 ```
 
+For semantic results, the CLI's optional [`search --answer-window`](docs/retrieval-evaluation.md#opt-in-answer-windows-26)
+can show a later passage within the same chunk. It neither enables semantic
+search nor changes ranking. The prefix remains the default.
+
 `source-record` prints a valid source record (its ID is derived from the locator
 and content hash; see [source record identity](docs/source-baselines.md#source-record-identity)).
 `okf-upgrade` is the reviewed way to move a vault to OKF 0.3: that command is a
@@ -387,8 +391,9 @@ manual-only agents, advises when a newer package is installed elsewhere, and rep
 
 The statuses are live-validated, fixture-tested (live-unverified) and
 snippet-only. An adapter row is "fixture-tested (live-unverified)" when its tests
-pass in a temporary home; no real agent has been run with `connect` yet, and each
-live run is recorded in [the live validation record](docs/agents.md#live-validation-record-72).
+pass in a temporary home but the full live workflow has not been verified.
+The [live validation record](docs/agents.md#live-validation-record-72) distinguishes
+partial client checks from end-to-end runs.
 "Snippet-only" agents are untested.
 
 ## Local retrieval

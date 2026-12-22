@@ -1036,66 +1036,84 @@ def _git_directory_ignored(vault: Path, path: str) -> bool:
     return directory == _git_ignore_record(vault, path.rstrip("/"))
 
 
+GIT_SCOPES = {
+    "retrieval": (
+        ".vault-meta/retrieval/bm25.json", ".vault-meta/retrieval/bm25.json.tmp",
+        ".vault-meta/retrieval/bm25.json.123-0123456789abcdef.tmp", *HISTORY_GIT_PROBES,
+        ".vault-meta/retrieval/chunks.json", ".vault-meta/retrieval/chunks.next.json",
+        ".vault-meta/retrieval/chunks.json.123-0123456789abcdef.tmp",
+        ".vault-meta/retrieval/chunks.next.json.123-0123456789abcdef.tmp",
+        ".vault-meta/retrieval/semantic-refresh.lock", ".vault-meta/retrieval/semantic-refresh.log",
+        ".vault-meta/retrieval/index.json",
+    ),
+    "lifecycle": (
+        ".vault-meta/lifecycle/state.json", ".vault-meta/lifecycle/finalize.lock",
+        ".vault-meta/lifecycle/.state-diagnostic", ".vault-meta/lifecycle/.state-123-abcd",
+        ".vault-meta/lifecycle/oob-claude_00000000-0000-0000-0000-000000000000.json",
+    ),
+}
+
+
+def git_worktree(vault: Path) -> Path | None:
+    """Distinguish a non-Git folder from an unreadable or broken worktree."""
+    selected = vault.resolve(strict=True)
+    for parent in (selected, *selected.parents):
+        try:
+            marker = (parent / ".git").lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(marker.st_mode):
+            raise OSError("refusing symlinked .git path")
+        top = subprocess.run(["git", "-C", str(selected), "rev-parse", "--show-toplevel"],
+                             capture_output=True, check=False)
+        if top.returncode or Path(os.fsdecode(top.stdout.removesuffix(b"\n"))).resolve(strict=True) != parent:
+            raise OSError("Git worktree root could not be verified; check the .git directory or worktree pointer")
+        return parent
+    return None
+
+
+def visible_outputs(vault: Path, label: str) -> list[str]:
+    """Check all concrete names in one Git invocation, including exact negations."""
+    directory = f".vault-meta/{label}/"
+    visible = [] if _git_directory_ignored(vault, directory) else [directory]
+    outputs = GIT_SCOPES[label]
+    result = subprocess.run(["git", "-C", str(vault), "check-ignore", "--no-index", "-z", "--stdin"],
+                            input=b"".join(os.fsencode(path) + b"\0" for path in outputs), capture_output=True)
+    if result.returncode not in (0, 1):
+        raise OSError(f"git check-ignore failed for {directory} (exit {result.returncode})")
+    ignored = set(result.stdout.split(b"\0"))
+    visible.extend(path for path in outputs if os.fsencode(path) not in ignored)
+    return visible
+
+
+def tracked_outputs(vault: Path, label: str) -> list[str]:
+    result = subprocess.run(["git", "-C", str(vault), "ls-files", "-z", "--", f".vault-meta/{label}/"],
+                            capture_output=True)
+    if result.returncode:
+        raise OSError(f"git ls-files failed for {label} (exit {result.returncode})")
+    return [os.fsdecode(path) for path in result.stdout.split(b"\0") if path]
+
+
 def exclusion_diagnostic(vault: Path, labels: tuple[str, ...] | None = None) -> list[str]:
+    scopes = tuple(GIT_SCOPES) if labels is None else labels
     try:
         selected = vault.resolve(strict=True)
-    except OSError:
-        return []
-    # An external state layout keeps derived state outside the vault, which may itself sit in some unrelated
-    # Git repository: there is nothing for Git to ignore, so the gate is bypassed, not merely satisfied.
-    if state_external(selected):
-        return []
-    try:
-        probe = subprocess.run(["git", "-C", str(selected), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
-        if probe.returncode:
+        if state_external(selected) or git_worktree(selected) is None:
             return []
-        repo = Path(probe.stdout.strip()).resolve(strict=True)
-        try:
-            vault_rel = selected.relative_to(repo).as_posix()
-        except ValueError:
-            return []
-        if vault_rel == ".":
-            vault_rel = ""
         warnings = []
-        scopes = (
-            (
-                "lifecycle",
-                ".vault-meta/lifecycle/",
-                (".vault-meta/lifecycle/state.json", ".vault-meta/lifecycle/finalize.lock", ".vault-meta/lifecycle/.state-diagnostic",
-                 ".vault-meta/lifecycle/oob-claude_00000000-0000-0000-0000-000000000000.json"),
-            ),
-            (
-                "retrieval",
-                ".vault-meta/retrieval/",
-                (".vault-meta/retrieval/bm25.json", ".vault-meta/retrieval/bm25.json.tmp",
-                 ".vault-meta/retrieval/bm25.json.123-0123456789abcdef.tmp", *HISTORY_GIT_PROBES,
-                 ".vault-meta/retrieval/chunks.json.123-0123456789abcdef.tmp"),
-            ),
-        )
-        for label, suffix, outputs in scopes:
-            if labels is not None and label not in labels:
-                continue
-            scope = "/".join(part for part in (vault_rel, suffix) if part)
-            probes = ["/".join(part for part in (vault_rel, output) if part) for output in outputs]
-            visible = [] if _git_directory_ignored(repo, scope) else [scope]
-            for probe_path in probes:
-                result = subprocess.run(
-                    ["git", "-C", str(repo), "check-ignore", "--no-index", "-q", "--", probe_path]
-                )
-                if result.returncode != 0:
-                    visible.append(probe_path)
+        for label in scopes:
+            visible = visible_outputs(selected, label)
             if visible:
                 warnings.append(
                     f"wiki lifecycle: setup diagnostic: {label} derived-state scope is not effectively Git-ignored "
                     f"({', '.join(visible)}); add a reviewed directory-scope ignore rule (runtime will not edit ignores)"
                 )
-            tracked = subprocess.run(["git", "-C", str(repo), "ls-files", "--full-name", "-z", "--", scope], capture_output=True)
-            tracked_paths = [p for p in tracked.stdout.split(b"\0") if p]
-            if tracked_paths:
+            if tracked_outputs(selected, label):
                 warnings.append(f"wiki lifecycle: setup diagnostic: {label} contains tracked Git state; review/untrack it explicitly (runtime will not mutate Git)")
         return warnings
-    except FileNotFoundError:
-        return []
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [f"wiki lifecycle: setup diagnostic: {label} Git exclusions could not be verified: {exc}"
+                for label in scopes]
 
 
 def refuse_state_disagreement(config: Path | None, vault: Path) -> None:

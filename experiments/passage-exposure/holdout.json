@@ -1,0 +1,98 @@
+[
+  {
+    "id": "MossHarbor",
+    "source": "---\ntitle: MossHarbor field notes\ninterface_language: English\nstatus: draft\n---\n\nThe field notes describe a small collection of sketches gathered during a workshop. The first page contains a diagram of a footbridge, followed by a list of materials that the group considered using. A later page has a short glossary for readers who are new to the subject. Contributors can leave comments in the margin, and an editor collects those comments before the next meeting. The document is maintained as a shared reference rather than a record of decisions. Several blank pages remain at the end for future sketches and observations. The cover has a simple pattern of green lines.",
+    "en": "What language does MossHarbor use for its interface?",
+    "it": "Quale lingua usa MossHarbor per la sua interfaccia?",
+    "answer": "interface_language: English",
+    "kind": "yaml_metadata"
+  },
+  {
+    "id": "CedarAtlas",
+    "source": "---\ntitle: CedarAtlas notes\nmaintainer: Nila Voss\ncategory: reference\n---\n\nThis notebook brings together observations from a series of community mapping sessions. Each session begins with a walk through the neighborhood and ends with a review of the drawings made along the way. Participants use colored pencils to distinguish buildings, paths, and open areas. The pages also contain short descriptions of the weather and the kinds of paper used for the sketches. A table near the back lists the subjects proposed for future walks. The notebook is kept with other workshop materials, beside a box of unused labels and a folder of sample maps.",
+    "en": "Who maintains the CedarAtlas notes?",
+    "it": "Chi cura gli appunti di CedarAtlas?",
+    "answer": "maintainer: Nila Voss",
+    "kind": "yaml_metadata"
+  },
+  {
+    "id": "LumenPier",
+    "source": "LumenPier keeps a small notice board beside the entrance to its community room. Visitors can browse a collection of local photographs and leave written suggestions in a wooden box. The room has folding chairs, a long table, and a shelf for pamphlets contributed by neighborhood groups. Volunteers sort the pamphlets by topic and replace worn copies when new ones are available. An illustrated guide to the building hangs near the door, and a visitor book sits on a low stand by the window. The open house was first announced for Thursday, but a later notice moved it to Saturday. The notice board also includes a drawing of the nearby shoreline. A separate sheet explains how to contribute photographs to the collection.",
+    "en": "What day did LumenPier move its open house to?",
+    "it": "A quale giorno LumenPier ha spostato la sua giornata aperta?",
+    "answer": "The open house was first announced for Thursday, but a later notice moved it to Saturday.",
+    "kind": "temporal_correction"
+  },
+  {
+    "id": "WillowQuay",
+    "source": "WillowQuay uses a shared folder to organize notes from its neighborhood history project. Each contributor can add a short description of a building, a street, or a remembered gathering place. The group reviews spelling and place names together before adding a new entry to the collection. Some entries include scanned drawings, while others consist entirely of text. A separate reading list points to local archives and oral history guides. The folder also contains a blank template for volunteers who prefer a structured format. The report was originally due in April; the revised schedule sets the deadline in June. The project keeps its meeting summaries in a separate section, along with a list of proposed topics for interviews.",
+    "en": "When is the WillowQuay report now due?",
+    "it": "Quando è prevista ora la consegna del rapporto di WillowQuay?",
+    "answer": "The report was originally due in April; the revised schedule sets the deadline in June.",
+    "kind": "temporal_correction"
+  },
+  {
+    "id": "AmberGrove",
+    "source": "AmberGrove is a small display space with a rotating selection of handmade objects. Its entrance opens onto a reading area furnished with low tables and a set of illustrated catalogs. Volunteers arrange the objects by material and provide short descriptions beside each display. The space also hosts occasional demonstrations in which makers explain their tools and techniques. A visitor book rests near the exit, and a rack holds leaflets about other cultural spaces in the district. The floor plan is available at the welcome desk. Visitors may photograph items for personal use without flash, except when an item carries a no-photography label; staff permission is required for any published image. The catalogs are organized by subject, and a separate binder contains notes about previous displays.",
+    "en": "Can visitors photograph items at AmberGrove?",
+    "it": "I visitatori possono fotografare gli oggetti ad AmberGrove?",
+    "answer": "Visitors may photograph items for personal use without flash, except when an item carries a no-photography label; staff permission is required for any published image.",
+    "kind": "long_qualification"
+  },
+  {
+    "id": "SilverMeadow",
+    "source": "SilverMeadow maintains a neighborhood shed where volunteers meet to care for shared outdoor spaces. The shed has labeled shelves, a workbench, and a cabinet containing paper forms. A notice board displays sketches of planting beds and a list of volunteer coordinators. During group sessions, participants gather at the entrance before splitting into smaller teams. Each team records its observations in a notebook, and the notes are discussed at the next gathering. The surrounding path is lined with stones painted by local children. Residents may borrow tools after registering and showing proof of address, but powered tools are restricted to adults who have completed the safety orientation. A printed map on the wall identifies the planting beds and the path around the shed.",
+    "en": "Who may borrow tools from SilverMeadow and under what conditions?",
+    "it": "Chi può prendere in prestito gli attrezzi di SilverMeadow e a quali condizioni?",
+    "answer": "Residents may borrow tools after registering and showing proof of address, but powered tools are restricted to adults who have completed the safety orientation.",
+    "kind": "long_qualification"
+  },
+  {
+    "id": "CopperVale",
+    "source": "CopperVale is described in a short guide for people attending a neighborhood arts program. The guide introduces the program team and explains where to find the building entrance. Inside, a corridor connects several rooms used for drawing, music, and discussion. There are hooks for coats near the main door and a notice board with a map of the premises. The guide also includes a glossary of common terms used by the organizers. A stack of blank feedback forms is kept on the table beside the guide, next to a jar of pencils. CopperVale does not send promotional emails; its messages are limited to service notices. The final page credits the volunteers who prepared the illustrations and assembled the printed copies.",
+    "en": "Does CopperVale send promotional emails?",
+    "it": "CopperVale invia email promozionali?",
+    "answer": "CopperVale does not send promotional emails; its messages are limited to service notices.",
+    "kind": "negation"
+  },
+  {
+    "id": "SaffronBridge",
+    "source": "SaffronBridge hosts informal gatherings in a room overlooking a garden.\r\nThe room contains a round table, several chairs, and a cabinet for shared supplies. Guests often bring a drawing or a short piece of writing to discuss with the group. A volunteer opens the windows before the gathering and collects any loose papers afterward. The garden has a winding path and a wooden bench beneath a tree. A framed sketch near the entrance shows the room as it looked before the furniture was rearranged.\r\nAt SaffronBridge gatherings, the refreshment is café au lait.\r\nA small notebook on the table holds suggestions for future discussion topics and sketches made by visitors.",
+    "en": "What refreshment is served at SaffronBridge gatherings?",
+    "it": "Quale bevanda viene servita agli incontri di SaffronBridge?",
+    "answer": "At SaffronBridge gatherings, the refreshment is café au lait.",
+    "kind": "unicode_crlf"
+  },
+  {
+    "id": "BirchLantern",
+    "source": "BirchLantern profile notes. The BirchLantern user plays the cello. The profile also includes a collection of reading notes and descriptions of walks through different neighborhoods. One entry describes a row of brick buildings, while another records the colors of leaves seen in a public garden. The notebook uses simple headings to separate observations from questions that might be explored later. Several pages are reserved for sketches, and the final section contains a list of books suggested by friends. A paper bookmark marks the beginning of that list. The cover is plain, with a small drawing in the lower corner.",
+    "en": "What instrument does the BirchLantern user play?",
+    "it": "Quale strumento suona la persona di BirchLantern?",
+    "answer": "The BirchLantern user plays the cello.",
+    "kind": "user_fact_early"
+  },
+  {
+    "id": "CloudOrchard",
+    "source": "CloudOrchard personal notes. The CloudOrchard user practices pottery. The remaining pages contain observations about local parks, public buildings, and the changing seasons. A short entry describes a walk along a tree-lined street after rain. Another lists titles from a neighborhood book exchange and includes a few comments about their covers. The notes are arranged by topic rather than by date, with a blank page between sections for later additions. A folded map is tucked into the back of the notebook. Its margins contain pencil marks showing several routes through the surrounding area.",
+    "en": "Which craft does the CloudOrchard user practice?",
+    "it": "Quale attività artigianale pratica la persona di CloudOrchard?",
+    "answer": "The CloudOrchard user practices pottery.",
+    "kind": "user_fact_early"
+  },
+  {
+    "id": "RiverCanvas",
+    "source": "RiverCanvas personal notes begin with a description of a quiet public garden. A path runs between raised beds, and benches sit under a line of trees. The notebook contains sketches of the paths and short observations about the changing light. A later section lists books borrowed from a neighborhood exchange, with a few comments about their illustrations. There is also a page for ideas suggested by friends, followed by a folded sheet showing a walking route. The back cover has a small blue label. The RiverCanvas user prefers oatmeal for breakfast. Another page records the names of several parks that the user would like to visit.",
+    "en": "What is the RiverCanvas user’s preferred breakfast?",
+    "it": "Qual è la colazione preferita della persona di RiverCanvas?",
+    "answer": "The RiverCanvas user prefers oatmeal for breakfast.",
+    "kind": "user_fact_late"
+  },
+  {
+    "id": "MapleBeacon",
+    "source": "MapleBeacon personal notes include a sketch of a room with a broad window and a wooden desk. Beneath the sketch is a list of nearby walking routes, each described in a few words. The next section records ideas for organizing a community gathering, including the arrangement of chairs and the placement of a welcome table. Several pages contain short reflections on the changing seasons. A folded sheet at the back shows a map of the surrounding streets, with a few landmarks marked in pencil. The MapleBeacon user collects books about birds. The notebook ends with a page of blank lines and a small drawing of a tree.",
+    "en": "What type of books does the MapleBeacon user collect?",
+    "it": "Che tipo di libri colleziona la persona di MapleBeacon?",
+    "answer": "The MapleBeacon user collects books about birds.",
+    "kind": "user_fact_late"
+  }
+]

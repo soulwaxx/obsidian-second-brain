@@ -14,7 +14,7 @@ import sys
 import tempfile
 import uuid
 
-from bm25_history import GIT_PROBES as HISTORY_GIT_PROBES
+from wiki_lifecycle import GIT_SCOPES, _git_directory_ignored, _git_ignore_record, git_worktree, visible_outputs
 from config_contract import (EXTERNAL_SYNC_OWNERS as EXTERNAL_OWNERS, OBSIDIAN_GIT_ID, SYNC_OWNERS, load_config,
                              obsidian_git_diagnostics, sync_settings, symlinked_config_component,
                              system_path_alias as _system_path_alias)
@@ -329,35 +329,13 @@ def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str
         if ignore_path.is_symlink():
             raise ValueError(f"refusing symlinked ignore file: {ignore_path}")
         existing_ignore = ignore_path.read_text(encoding="utf-8") if ignore_path.exists() else ""
-        git_root = subprocess.run(["git", "-C", str(vault), "rev-parse", "--show-toplevel"],
-                                  text=True, capture_output=True, check=False)
-        is_git = git_root.returncode == 0
+        is_git = vault.exists() and git_worktree(vault) is not None
         missing_ignore = [line for line in ignore_lines if line not in existing_ignore.splitlines()]
         if is_git:
-            scopes = (
-                ("/.vault-meta/retrieval/", ".vault-meta/retrieval/",
-                 (".vault-meta/retrieval/bm25.json",
-                  ".vault-meta/retrieval/bm25.json.tmp",
-                  ".vault-meta/retrieval/bm25.json.123-0123456789abcdef.tmp",
-                  *HISTORY_GIT_PROBES,
-                  ".vault-meta/retrieval/chunks.json.123-0123456789abcdef.tmp",
-                  ".vault-meta/retrieval/index.json")),
-                ("/.vault-meta/lifecycle/", ".vault-meta/lifecycle/",
-                 (".vault-meta/lifecycle/finalize.lock",
-                  ".vault-meta/lifecycle/.state-123-abcd",
-                  ".vault-meta/lifecycle/state.json")),
-            )
-            for rule, directory_probe, output_probes in scopes:
-                if not _git_directory_ignored(vault, directory_probe):
-                    if rule not in missing_ignore:
-                        missing_ignore.append(rule)
-                    continue
-                for probe in output_probes:
-                    winner = _git_ignore_winner(vault, probe)
-                    if not winner or winner.startswith("!"):
-                        if rule not in missing_ignore:
-                            missing_ignore.append(rule)
-                        break
+            for label in GIT_SCOPES:
+                rule = f"/.vault-meta/{label}/"
+                if rule not in missing_ignore and visible_outputs(vault, label):
+                    missing_ignore.append(rule)
             for rule, probe in (("/.vault-meta/okf-index-ownership.json", ".vault-meta/okf-index-ownership.json"),
                                 ("/.vault-meta/okf-index-ownership.lock", ".vault-meta/okf-index-ownership.lock")):
                 winner = _git_ignore_winner(vault, probe)
@@ -368,6 +346,8 @@ def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str
                                       ".vault-meta/retrieval", ".vault-meta/lifecycle",
                                       ".vault-meta/okf-index-ownership.json", ".vault-meta/okf-index-ownership.lock"],
                                     text=True, capture_output=True, check=False)
+            if tracked.returncode:
+                raise OSError("git ls-files failed while checking derived state")
             if tracked.stdout.strip():
                 ignore_diagnostics.append("derived retrieval/lifecycle/ownership state is already tracked; setup will not untrack or stage it")
         ignore_diffs = missing_ignore
@@ -492,28 +472,6 @@ def digest(plan: dict) -> str:
     payload = json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(payload).hexdigest()
 
-
-def _git_ignore_record(vault: Path, path: str) -> tuple[bytes, bytes, bytes] | None:
-    result = subprocess.run(
-        ["git", "-C", str(vault), "check-ignore", "--no-index", "--verbose",
-         "--non-matching", "-z", "--stdin"],
-        input=os.fsencode(path) + b"\0", capture_output=True, check=False,
-    )
-    fields = result.stdout.split(b"\0")
-    if len(fields) < 4 or not fields[2]:
-        return None
-    return tuple(fields[:3])
-
-
-def _git_directory_ignored(vault: Path, path: str) -> bool:
-    directory = _git_ignore_record(vault, path.rstrip("/") + "/")
-    if not directory or directory[2].startswith(b"!"):
-        return False
-    # A directory-only winner excludes descendants. Otherwise require the same
-    # rule for the bare path, so a child wildcard cannot match an empty suffix.
-    if directory[2].endswith(b"/"):
-        return directory == _git_ignore_record(vault, path.rstrip("/") + "/.directory-scope-probe")
-    return directory == _git_ignore_record(vault, path.rstrip("/"))
 
 
 def _git_ignore_winner(vault: Path, path: str) -> str | None:

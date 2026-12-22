@@ -298,11 +298,13 @@ class PiWikiToolTests(unittest.TestCase):
         batch = cli.load_source("pi_wiki_batch_authority", str(SCRIPTS / "wiki_batch.py"))
         bundle = {"version": 1, "operations": [{"path": ".raw/agent-captures/ref.txt", "expectedHash": None, "content": "payload\n"}]}
         planned = batch.inspect(self.vault.resolve(), bundle, self.config, "source-capture")
-        batch_id = batch.apply(self.vault.resolve(), bundle, self.config, planned["planHash"], "source-capture")["batchId"]
-        journal_path = self.vault / ".vault-meta/lifecycle/batches" / f"{batch_id}.json"
-        journal = json.loads(journal_path.read_text())
-        journal["phase"] = phase
-        journal_path.write_text(json.dumps(journal))
+        def interrupt():
+            raise OSError("stop after approval")
+        with self.assertRaisesRegex(OSError, "stop after approval"):
+            batch.apply(self.vault.resolve(), bundle, self.config, planned["planHash"], "source-capture",
+                        on_persisted=interrupt)
+        batch_id = batch.batch_for_plan(self.vault.resolve(), planned["planHash"], authority="source-capture")
+        self.assertEqual(batch._load_journal(self.vault.resolve(), batch_id)["phase"], phase)
         return batch_id, planned["planHash"]
 
     def test_recover_refuses_non_wiki_page_batches_by_id_and_by_plan_hash(self):

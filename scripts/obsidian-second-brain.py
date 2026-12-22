@@ -18,7 +18,6 @@ import sys
 import shutil
 from typing import Any
 
-from bm25_history import GIT_PROBES as HISTORY_GIT_PROBES
 from config_contract import (EXTERNAL_SYNC_OWNERS, SEMANTIC_DEFAULTS, SYNC_OWNERS, SYNC_OWNER_DEFAULT, auto_recall_settings, load_config, load_state_layout,
                              obsidian_git_diagnostics, pi_tool_settings, semantic_settings, state_agreement, sync_settings,
                              symlinked_config_component)
@@ -89,38 +88,19 @@ def exclusion_status(vault: Path, sync_owner: str = SYNC_OWNER_DEFAULT) -> dict[
     if external is not None:
         return {"applicable": False, "effective": None, "tracked": None, "reason": "state-outside-vault",
                 "detail": "derived state lives outside the vault (external state layout); nothing is Git-ignored"}
-    git = vault / ".git"
-    if not git.exists():
-        return {"applicable": False, "effective": None, "tracked": None, "detail": "vault is not a Git worktree"}
-    if git.is_symlink():
-        return {"applicable": True, "effective": False, "tracked": None, "detail": "refusing symlinked .git path"}
     try:
-        top = subprocess.run(["git", "-C", str(vault), "rev-parse", "--show-toplevel"], text=True, capture_output=True, check=False)
-        if top.returncode or Path(top.stdout.strip()).resolve() != vault.resolve():
-            return {"applicable": True, "effective": False, "tracked": None, "detail": "Git worktree root could not be verified"}
-        scopes = (
-            (".vault-meta/lifecycle/", (".vault-meta/lifecycle/state.json", ".vault-meta/lifecycle/finalize.lock", ".vault-meta/lifecycle/.state-diagnostic",
-                                          ".vault-meta/lifecycle/oob-claude_00000000-0000-0000-0000-000000000000.json")),
-            (".vault-meta/retrieval/", (".vault-meta/retrieval/bm25.json", ".vault-meta/retrieval/bm25.json.tmp",
-                                         ".vault-meta/retrieval/bm25.json.123-0123456789abcdef.tmp",
-                                         *HISTORY_GIT_PROBES,
-                                         ".vault-meta/retrieval/chunks.json.123-0123456789abcdef.tmp")),
-        )
-        checks = []
+        repo = LIFECYCLE_MODULE.git_worktree(vault)
+        if repo is None:
+            return {"applicable": False, "effective": None, "tracked": None, "detail": "vault is not a Git worktree"}
+        visible = []
         tracked_paths = []
-        for directory, outputs in scopes:
-            checks.append(LIFECYCLE_MODULE._git_directory_ignored(vault, directory))
-            for output in outputs:
-                checked = subprocess.run(["git", "-C", str(vault), "check-ignore", "--no-index", "-q", "--", output], check=False)
-                if checked.returncode not in (0, 1):
-                    raise OSError(f"git check-ignore failed for {output} (exit {checked.returncode})")
-                checks.append(checked.returncode == 0)
-            tracked = subprocess.run(["git", "-C", str(vault), "ls-files", "--", directory], text=True, capture_output=True, check=False)
-            if tracked.returncode:
-                raise OSError(tracked.stderr.strip() or "git ls-files failed")
-            tracked_paths.extend(line for line in tracked.stdout.splitlines() if line)
-        return {"applicable": True, "effective": all(checks), "tracked": bool(tracked_paths),
-                "trackedPaths": tracked_paths[:20], "detail": "all derived-state scopes and outputs ignored" if all(checks) else "one or more derived-state scopes or outputs are not effectively ignored"}
+        for label in LIFECYCLE_MODULE.GIT_SCOPES:
+            visible.extend(LIFECYCLE_MODULE.visible_outputs(vault, label))
+            tracked_paths.extend(LIFECYCLE_MODULE.tracked_outputs(vault, label))
+        detail = ("not effectively ignored: " + ", ".join(visible) if visible
+                  else "all derived-state scopes and outputs ignored")
+        return {"applicable": True, "effective": not visible, "tracked": bool(tracked_paths),
+                "trackedPaths": tracked_paths[:20], "parentWorktree": repo != vault.resolve(), "detail": detail}
     except (OSError, subprocess.SubprocessError) as exc:
         return {"applicable": True, "effective": False, "tracked": None, "detail": str(exc)}
 
@@ -413,10 +393,9 @@ def _action(code: str, summary: str, anchor: str, argv: list[str] | None = None,
 def _git_worktree_root(vault: Path) -> bool:
     """Read-only: the vault is itself a Git worktree root (``git rev-parse --show-toplevel`` names it)."""
     try:
-        top = subprocess.run(["git", "-C", str(vault), "rev-parse", "--show-toplevel"], text=True, capture_output=True, check=False)
+        return LIFECYCLE_MODULE.git_worktree(vault) == vault.resolve()
     except (OSError, subprocess.SubprocessError):
         return False
-    return top.returncode == 0 and os.path.realpath(top.stdout.strip()) == os.path.realpath(vault)
 
 
 def _configure_new_config(python: str, cli: str, vault: Path | None, env: dict[str, str]) -> dict[str, Any]:
@@ -625,7 +604,7 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
             status, reason, detail = "blocked", disagreement.partition(":")[0], disagreement.partition(":")[2].strip()
         elif not deps["git"]:
             status, reason, detail = "blocked", "git-missing", "git is not installed"
-        elif not exclusions.get("applicable"):
+        elif not exclusions.get("applicable") or exclusions.get("parentWorktree"):
             status, reason, detail = "blocked", "vault-not-git-worktree", "no Git repository at the vault root"
         elif not exclusions.get("effective"):
             status, reason, detail = "blocked", "cache-exclusions-ineffective", exclusions.get("detail")
@@ -1041,7 +1020,8 @@ def _hybrid_deadline(seconds: float):
 def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = None,
            ollama_url: str | None = None, ollama_model: str | None = None,
            timeout: float | None = None, config: dict[str, Any] | None = None,
-           prompt_profile: str | None = None, *, fresh_only: bool = False, deadline_alarm: bool = False) -> dict[str, Any]:
+           prompt_profile: str | None = None, *, fresh_only: bool = False, deadline_alarm: bool = False,
+           answer_window: bool = False) -> dict[str, Any]:
     """BM25 search, hybrid with cached semantic chunks when requested or, by default, when `features.semantic`
     is enabled in ``config`` (and the cache's model identity verifies). An explicit ``hybrid`` wins either way.
 
@@ -1156,16 +1136,14 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
                     similarity, chunk = semantic_data
                     source_text = chunk["source"]
                     start, end = chunk["start"], chunk["end"]
-                    excerpt = " ".join(chunk.get("displaySource", source_text)[start:end].split())
-                    if len(excerpt) > MAX_EXCERPT:
-                        excerpt = excerpt[:MAX_EXCERPT - 1].rstrip() + "…"
+                    display = RETRIEVAL_MODULE.semantic_display(query, chunk, answer_window)
                     line_start = READS_MODULE._line(source_text, start)
                     line_end = READS_MODULE._line(source_text, end - 1) if end > start else line_start
                     match_type = "hybrid" if page in lexical_rank else "semantic"
                     item = {"path": rel.as_posix(), "score": fused[page], "match": match_type,
                             "lineStart": line_start, "lineEnd": max(line_start, line_end),
                             "charStart": start, "charEnd": end, "semanticScore": similarity,
-                            "excerpt": excerpt}
+                            **display}
                     item.update(read_reference(vault, rel.as_posix(), "current", start, end, source_text))
                     safe.append(item)
                 else:
@@ -1287,6 +1265,7 @@ def main() -> int:
     parser.add_argument("--view", choices=("raw", "current"), default="raw", help="read raw or current-projected content")
     parser.add_argument("--max-chars", type=int, default=READS_MODULE.MAX_CHARS_DEFAULT, help="read budget (1–12000 decoded characters)")
     parser.add_argument("--cursor", type=int, help="absolute continuation cursor within the original selection")
+    parser.add_argument("--answer-window", action="store_true", help="search: prefer a context window in semantic excerpts; does not enable hybrid retrieval")
     parser.add_argument("--hybrid", action="store_true", default=None, help="force cached semantic chunk + BM25 rank fusion (default: on when features.semantic.enabled and the cached model verifies)")
     parser.add_argument("--no-hybrid", dest="hybrid", action="store_false", default=None, help="force BM25 only, even with features.semantic.enabled")
     parser.add_argument("--semantic-chunks", action="store_true", help="manual input-incremental semantic document build; never installs a model; requires build")
@@ -1298,7 +1277,7 @@ def main() -> int:
     parser.add_argument("--batch-timeout", type=float, help="build --semantic-chunks: timeout in seconds for each embedding batch request (default: features.semantic.batchTimeout, 60)")
     parser.add_argument("--probe-semantic", action="store_true", help="doctor: opt in to one loopback embedding request that reports whether --ollama-model loads (uses --ollama-url and --timeout)")
     parser.add_argument("--probe-filesystem", metavar="DIR", help="doctor: opt in to a filesystem capability probe (locks, hard links, dir_fd, replace) of DIR; writes only a temporary subdirectory of DIR and removes it")
-    parser.add_argument("--as-of", help="fixed ISO date for repeatable evidence-report freshness evaluation")
+    parser.add_argument("--as-of", help="fixed ISO date or offset timestamp for repeatable evidence-report freshness evaluation")
     parser.add_argument("--bundle", help="versioned batch operation JSON file")
     parser.add_argument("--plan-hash", help="exact reviewed plan hash from batch-inspect")
     parser.add_argument("--batch-id", help="batch identifier for recovery/rollback")
@@ -1318,6 +1297,8 @@ def main() -> int:
     parser.add_argument("--sync-owner", choices=SYNC_OWNERS, help="setup: who syncs the vault. external or none keep all package state outside the vault (apply probes its filesystem first); required when --configure creates a new config, otherwise an existing config keeps its value")
     parser.add_argument("--skip-okf-upgrade", action="store_true", help="doctor: skip the OKF 0.3 readiness scan (okfUpgrade.skipped is true)")
     args = parser.parse_args()
+    if args.answer_window and args.command != "search":
+        parser.error("--answer-window requires search")
     if args.probe_semantic and args.command != "doctor":
         parser.error("--probe-semantic requires doctor")
     if args.probe_filesystem is not None and args.command != "doctor":
@@ -1644,7 +1625,7 @@ def main() -> int:
         status = 0 if output["config"]["valid"] and output["dependencies"]["pythonSupported"] else 1
     elif args.command == "search":
         output = search(vault, args.query, args.limit, args.hybrid, args.ollama_url, args.ollama_model, args.timeout,
-                        None if error else config, args.prompt_profile, deadline_alarm=True)
+                        None if error else config, args.prompt_profile, deadline_alarm=True, answer_window=args.answer_window)
         status = 0
     elif args.command == "build":
         if vault is None:
