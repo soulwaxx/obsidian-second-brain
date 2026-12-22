@@ -1,0 +1,98 @@
+[
+  {
+    "id": "AmberKite",
+    "kind": "metadata",
+    "source": "---\ntitle: AmberKite field notebook\nstatus: awaiting peer review\nowner: the rotating documentation desk\n---\nThis page collects observations from a fictional workshop where participants tried a paper planning board. The status in the header describes the notebook itself, not the readiness of the workshop or the materials. Notes were collected after the closing discussion and the facilitator has not yet checked the wording. The group agreed to keep the notes together until someone can compare them with the sketches.",
+    "answer": "status: awaiting peer review",
+    "en": "What is the document status recorded in the metadata for AmberKite?",
+    "it": "Qual è lo stato del documento indicato nei metadati di AmberKite?"
+  },
+  {
+    "id": "BirchOrbit",
+    "kind": "metadata",
+    "source": "---\ntitle: BirchOrbit planning memo\nreview_cycle: every six weeks, except during the winter pause\nformat: working note\n---\nThe planning group uses this fictional memo to keep its cadence visible without assigning work to a named person. The header records the review cycle for the memo, not a delivery deadline. During each review the group checks whether the instructions remain understandable and removes examples that no longer fit. The winter pause is a deliberate exception rather than an omitted meeting.",
+    "answer": "review_cycle: every six weeks, except during the winter pause",
+    "en": "What review cycle does the metadata specify for BirchOrbit?",
+    "it": "Quale cadenza di revisione indicano i metadati per BirchOrbit?"
+  },
+  {
+    "id": "CedarMoth",
+    "kind": "correction",
+    "source": "The first sketch for CedarMoth placed the public demonstration in a bright room near the entrance. A volunteer later noted that the room would be noisy during the afternoon. After a walk through the building, the organizers revised the plan: the demonstration will take place in the quiet upstairs studio, not the entrance room. The change concerns only the demonstration space; the welcome table stays where it was. No booking has been made because the group is still checking access needs.",
+    "answer": "the demonstration will take place in the quiet upstairs studio, not the entrance room",
+    "en": "Where is the demonstration for CedarMoth now planned?",
+    "it": "Dove è ora prevista la dimostrazione di CedarMoth?"
+  },
+  {
+    "id": "DappleSail",
+    "kind": "correction",
+    "source": "A draft schedule for DappleSail called for collecting comments on Monday morning. The coordinator circulated the draft with a request for practical feedback. The coordinator also checked that the collection table could be set up without blocking the passage and that paper would be available. The discussion of room layout did not settle the timing. Several readers said they needed the morning for another activity, so the revised schedule moves comment collection to Thursday afternoon instead of Monday morning. The rest of the exercise remains deliberately flexible: people may contribute on paper, and the coordinator will combine similar observations afterward without naming contributors.",
+    "answer": "the revised schedule moves comment collection to Thursday afternoon instead of Monday morning",
+    "en": "When is comment collection for DappleSail scheduled after the revision?",
+    "it": "Quando è prevista la raccolta dei commenti per DappleSail dopo la revisione?"
+  },
+  {
+    "id": "ElmVelvet",
+    "kind": "negation",
+    "source": "For ElmVelvet, the small blue cards are not admission tickets; they are prompts for the closing discussion. Visitors may pick one up or simply listen, and nobody has to return a card. The facilitator keeps a separate handwritten count of attendance so that unused cards do not distort it. At the end, the cards go back into the shared box for another session. The exercise is fictional and the colors are only a way to distinguish the two sets of materials on the table.",
+    "answer": "the small blue cards are not admission tickets; they are prompts for the closing discussion",
+    "en": "What are the small blue cards for ElmVelvet, and what are they not?",
+    "it": "A cosa servono le piccole schede blu di ElmVelvet e cosa non sono?"
+  },
+  {
+    "id": "FableCove",
+    "kind": "qualification",
+    "source": "The group preparing FableCove discussed several ways to share the practice notes after a session. Some participants wanted a single sheet, while others preferred a longer explanation for newcomers. The agreed approach is to share a one-page summary with attendees, provided that examples are anonymized and the facilitator has checked them for accidental identifiers. The full working notes remain with the facilitation team. This arrangement applies only to the practice session described here, not to any future gathering.",
+    "answer": "share a one-page summary with attendees, provided that examples are anonymized and the facilitator has checked them for accidental identifiers",
+    "en": "Under what conditions will the summary for FableCove be shared with attendees?",
+    "it": "A quali condizioni sarà condiviso con i partecipanti il riepilogo di FableCove?"
+  },
+  {
+    "id": "GlimmerReed",
+    "kind": "unicode",
+    "source": "The fictional tasting exercise for GlimmerReed uses labels with accents to test whether a handwritten inventory can be transcribed faithfully. One label reads café crème — décaféiné, with the dash and accents retained. Participants compare the transcription with the card rather than guessing from the drink descriptions. The label is merely a string in a rehearsal and does not describe an actual order. A spare blank card is kept nearby in case someone needs to practise writing the text again.",
+    "answer": "café crème — décaféiné",
+    "en": "What exact accented label appears in the GlimmerReed exercise?",
+    "it": "Quale etichetta accentata esatta compare nell’esercizio GlimmerReed?"
+  },
+  {
+    "id": "HarborLoom",
+    "kind": "crlf",
+    "source": "HarborLoom is a fictional exercise in preparing a shared notice.\r\nThe draft originally requested a spoken response from each participant.\r\nA reader pointed out that speaking is not comfortable for everyone.\r\nThe revised instruction allows a written response or silence; speaking is optional.\r\nThe facilitator will leave unmarked paper on the table and will not collect names. The notice describes this single exercise and does not set a rule for other gatherings.\r\n",
+    "answer": "The revised instruction allows a written response or silence; speaking is optional.",
+    "en": "What response options does the revised HarborLoom instruction allow?",
+    "it": "Quali modalità di risposta consente l’istruzione rivista di HarborLoom?"
+  },
+  {
+    "id": "IvoryThistle",
+    "kind": "correction",
+    "source": "The team initially proposed keeping the IvoryThistle practice materials for a full year. A later discussion distinguished reusable blank sheets from annotated examples. For the annotated examples, the final decision is to keep them for one month after the session and then discard them, rather than retaining them for a year. Blank sheets may remain in the supply cupboard. The rule concerns fictional workshop materials and does not prescribe retention for any other kind of record.",
+    "answer": "keep them for one month after the session and then discard them, rather than retaining them for a year",
+    "en": "What is the final retention decision for annotated IvoryThistle examples?",
+    "it": "Qual è la decisione finale sulla conservazione degli esempi annotati di IvoryThistle?"
+  },
+  {
+    "id": "JuniperFerry",
+    "kind": "qualification",
+    "source": "A mock inspection for JuniperFerry ends with a concise checklist rather than a score. The checklist is considered complete only when both the loose fasteners have been counted and the protective cover has been checked for tears, even if neither check finds a problem. The person leading the exercise may stop earlier if the room needs to be cleared, but an interrupted checklist is not marked complete. These are imagined objects used for a tabletop discussion; no real equipment is involved.",
+    "answer": "complete only when both the loose fasteners have been counted and the protective cover has been checked for tears, even if neither check finds a problem",
+    "en": "When is the JuniperFerry checklist considered complete?",
+    "it": "Quando è considerata completa la lista di controllo di JuniperFerry?"
+  },
+  {
+    "id": "KestrelQuilt",
+    "kind": "correction",
+    "source": "The original KestrelQuilt outline assigned the opening explanation to the facilitator. The group then rehearsed a shorter introduction and noticed that the handoff was awkward. The rehearsal also revealed that a pause between the introduction and the explanation made the transition easier to follow. The group kept that pause in the notes without assigning it to either role. In the final outline, a participant reads the opening explanation, while the facilitator only introduces that reader. This distinction applies to the opening, not to the later discussion, which the facilitator still guides. The outline is a fictional example created to explore clear handoffs between roles.",
+    "answer": "a participant reads the opening explanation, while the facilitator only introduces that reader",
+    "en": "Who reads the opening explanation in the final KestrelQuilt outline?",
+    "it": "Chi legge la spiegazione iniziale nella versione finale della scaletta di KestrelQuilt?"
+  },
+  {
+    "id": "LindenRipple",
+    "kind": "negation",
+    "source": "LindenRipple uses a mock signal to show when a tabletop activity may begin. A green ribbon means the materials are ready, but it does not mean that attendance has been checked or that everyone has consented to participate. The facilitator must ask the group separately before starting. The ribbon is placed on the table only after the materials are arranged, and it can be removed if the setup changes. Nothing in this imaginary exercise controls a real room or a real event.",
+    "answer": "A green ribbon means the materials are ready, but it does not mean that attendance has been checked or that everyone has consented to participate.",
+    "en": "What does the green ribbon mean, and not mean, in LindenRipple?",
+    "it": "Che cosa indica e che cosa non indica il nastro verde in LindenRipple?"
+  }
+]

@@ -222,14 +222,19 @@ def evidence_metrics(results, case, vault):
             start, end = lines[first - 1][0], lines[last - 1][1]
         spans = target["evidence"]
         view = CLI.INDEX_MODULE.projection.view(source, case["queries"]["en"])
-        expected, visible_end = CLI.INDEX_MODULE.projection.render_span(view, start, end)
+        visible_start, window_end = result.get("excerptStart", start), result.get("excerptEnd", end)
+        if (type(visible_start) is not int or type(window_end) is not int
+                or not start <= visible_start <= window_end <= end
+                or ("excerptStart" in result) != ("excerptEnd" in result)):
+            raise ValueError("invalid or stale excerpt span")
+        expected, visible_end = CLI.INDEX_MODULE.projection.render_span(view, visible_start, window_end)
         # Bind exposure to this occurrence's coordinates, not a matching copy
         # elsewhere in the excerpt. Unknown rendering cannot establish KU.
         visible = [s for s in spans if (bounds := span_bounds(view, s)) is not None
-                   and start <= bounds[0] and bounds[1] <= visible_end
+                   and visible_start <= bounds[0] and bounds[1] <= visible_end
                    and " ".join(view[s["start"]:s["end"]].split()) in result["excerpt"]] if expected == result["excerpt"] else []
         full.append(judged_context(source, start, end, target["evidence"]))
-        exposed.append(judged_context(view, start, visible_end, target["evidence"]) if expected == result["excerpt"] else "unjudgeable")
+        exposed.append(judged_context(view, visible_start, visible_end, target["evidence"]) if expected == result["excerpt"] else "unjudgeable")
         answers.append(supported_answer(case, exposed[-1], visible))
         inside = [s for s in spans if (bounds := span_bounds(view, s)) is not None
                   and start <= bounds[0] and bounds[1] <= end]
@@ -355,7 +360,7 @@ def summarize(rows):
 
 def evaluate(vault, gold, *, live=False, model=None, endpoint="http://127.0.0.1:11434",
              timeout=8, ks=(1, 3, 10), cutoff=10, candidate_sizes=(10, 20, 50), repeats=1, condition="unspecified",
-             prompt=None):
+             prompt=None, answer_window=False):
     vault = Path(vault).resolve()
     if model is None:
         model = SEMANTIC_DEFAULTS["model"]
@@ -434,7 +439,8 @@ def evaluate(vault, gold, *, live=False, model=None, endpoint="http://127.0.0.1:
                             covered_pages.add(path)
                     semantic_status = "complete" if covered_pages == set(manifest) else "partial"
                     def rendered(lex, sem):
-                        output = R.hybrid_results(query, data, vault, lex, endpoint, model, timeout, result_depth, semantic=sem)
+                        output = R.hybrid_results(query, data, vault, lex, endpoint, model, timeout, result_depth,
+                                                  semantic=sem, answer_window=answer_window)
                         return [{**r, "path": r["page"], "charStart": r["start"], "charEnd": r["end"]} for r in output]
                     methods["rrf"] = rendered(full_lexical, semantic)
                     methods["semantic-only"] = rendered([], semantic)
@@ -498,6 +504,7 @@ def evaluate(vault, gold, *, live=False, model=None, endpoint="http://127.0.0.1:
                 "goldHash": gold_hash, "goldRevision": gold["revision"],
                 "model": model if live else None, "modelDigest": identity, "quantization": metadata.get("quantization", "unknown"),
                 "runtime": "Ollama" if live else None, "runtimeMetadata": metadata, "hardware": "unknown", "caches": caches,
+                "excerptPolicy": "answer-window-v2" if answer_window else "prefix",
                 "queryInputScheme": "raw-query-v1", "projectionScheme": CLI.INDEX_MODULE.projection.SCHEME,
                 "latencyScope": "BM25 includes CLI freshness checks; semantic timings cover query inference and candidate scoring, not initial cache validation or end-to-end hybrid display",
                 "semanticPages": len(pages), "eligiblePages": len(manifest), "candidateSizes": candidate_sizes,
@@ -523,6 +530,8 @@ def compare_reports(baseline, candidate, method="rrf", split="held-out", vary="m
     for key in ["goldHash", "corpusManifestHash", "queryInputScheme", "projectionScheme", "cutoff", "candidateSizes"]:
         if left.get(key) != right.get(key):
             raise ValueError(f"reports are not comparable: {key}")
+    if left.get("excerptPolicy", "prefix") != right.get("excerptPolicy", "prefix"):
+        raise ValueError("reports are not comparable: excerptPolicy")
     fixed = ["embeddingInputScheme"] + (["settings"] if vary == "model" else [])
     for key in fixed:
         if left["caches"].get("chunks.json", {}).get(key) != right["caches"].get("chunks.json", {}).get(key):
@@ -585,6 +594,7 @@ def main():
     parser.add_argument("--vault", required=True, type=Path)
     parser.add_argument("--gold", required=True, type=Path)
     parser.add_argument("--live-semantic", action="store_true")
+    parser.add_argument("--answer-window", action="store_true", help="use search's opt-in semantic excerpt policy")
     parser.add_argument("--config", help="config JSON path whose features.semantic supplies the model, URL, timeout and prompt profile defaults")
     parser.add_argument("--ollama-model", help=f"default: features.semantic.model ({SEMANTIC_DEFAULTS['model']})")
     parser.add_argument("--ollama-url", help="default: features.semantic.ollamaUrl (http://127.0.0.1:11434)")
@@ -606,7 +616,7 @@ def main():
         report = evaluate(args.vault, json.loads(gold_bytes), live=args.live_semantic, prompt=options["prompt"],
                           model=options["model"], endpoint=options["url"], timeout=options["timeout"],
                           cutoff=args.cutoff, candidate_sizes=args.candidate_sizes,
-                          repeats=args.repeats, condition=args.condition)
+                          repeats=args.repeats, condition=args.condition, answer_window=args.answer_window)
         if args.gold.read_bytes() != gold_bytes:
             raise ValueError("gold file drift during evaluation")
         report["provenance"]["goldFileHash"] = digest(gold_bytes)

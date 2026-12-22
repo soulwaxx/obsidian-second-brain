@@ -8,10 +8,9 @@ import time
 import unicodedata
 from pathlib import Path
 import urllib.error
-import urllib.request
 
 from module_loading import load_source
-from loopback_url import validate_loopback_url
+from loopback_url import open_loopback, validate_loopback_url
 import semantic_profiles as _profiles
 import retrieval_reads
 
@@ -66,22 +65,14 @@ def dated_matches(data, results, query, date, vault):
     return exact, canonical
 
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 def local_endpoint(value):
     return validate_loopback_url(value).rstrip("/") + "/api/embed"
 
 
 def embeddings(inputs, endpoint, model, timeout):
-    endpoint = validate_loopback_url(endpoint)
     body = json.dumps({"model": model, "input": inputs}).encode()
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
-    request = urllib.request.Request(endpoint, data=body, headers={"Content-Type": "application/json"})
     try:
-        response = opener.open(request, timeout=timeout)
+        response = open_loopback(endpoint, body, timeout)
     except urllib.error.HTTPError as error:
         error.close()
         raise
@@ -346,7 +337,81 @@ def coverage_note(coverage):
     return note
 
 
-def hybrid_results(query, data, vault, lexical, endpoint, model, timeout, limit, *, semantic=None):
+def semantic_excerpt(query, source, start, end):
+    """Select a candidate excerpt in one projected chunk; do not change its read span.
+
+    ``source`` is the offset-preserving display projection of the original page.
+    Return (excerpt, visible_start, visible_end), in original character coordinates.
+    Ties, incomplete neighbors and oversized context retain the existing prefix.
+    """
+    prefix, visible_end = projection.render_span(source, start, end)
+    fallback = (prefix, start, visible_end)
+    if projection.date_match(query) or len(" ".join(source[start:end].split())) <= 360:
+        return fallback
+    # A query may ask for a metadata value without naming its key or value.
+    # Do not displace any frontmatter already exposed by the prefix.
+    if opening := re.match(r"\ufeff?---[ \t]*\r?\n", source):
+        opening_end = opening.end()
+        closing = re.search(r"(?m)^(?:---|\.\.\.)[ \t]*\r?$", source[opening_end:])
+        metadata_end = opening_end + closing.start() if closing else len(source)
+        if source[max(start, opening_end):min(visible_end, metadata_end)].strip():
+            return fallback
+    terms = {term for term in _index_module.whole_tokens(query[:MAX_QUERY_CHARS]) if len(term) >= 3}
+    if not terms:
+        return fallback
+    chunk = source[start:end]
+    boundaries = [0] + [match.end() for match in re.finditer(r"(?<=[.!?])(?=\s|$)|(?<=\n)", chunk)]
+    if boundaries[-1] != len(chunk):
+        boundaries.append(len(chunk))
+    spans = []
+    for left, right in zip(boundaries, boundaries[1:]):
+        segment = chunk[left:right]
+        if segment.strip():
+            spans.append((left, right))
+    scores = [len(terms & set(_index_module.whole_tokens(chunk[left:right]))) for left, right in spans]
+    best = max(scores, default=0)
+    if best < 2 or scores.count(best) != 1:
+        return fallback
+    index = scores.index(best)
+    # A clarification can follow an intervening sentence. Keep an explicit
+    # correction with the claim, or retain the prefix if the context won't fit.
+    stop = index + 2
+    for pos in range(stop, len(spans)):
+        left, right = spans[pos]
+        if re.search(r"\b(?:correction|erratum|superseded|rettifica|correzione|superato)\b",
+                     chunk[left:right], re.IGNORECASE):
+            stop = pos + 1
+    context = spans[max(0, index - 1):stop]
+    # Never isolate a claim from an adjacent sentence or a YAML value, and do
+    # not guess at Markdown/code or unfinished prose boundaries.
+    for left, right in context:
+        text = chunk[left:right].strip()
+        if (any(mark in text for mark in ("`", "~~~", "<!--"))
+                or not (re.search(r"[.!?][\"')\]]*$", text)
+                        or re.fullmatch(r"[\w-]+:\s+.+", text))):
+            return fallback
+    left, right = context[0][0], context[-1][1]
+    selected = " ".join(chunk[left:right].split())
+    if len(selected) > 360 or start + right <= visible_end:
+        return fallback
+    return selected, start + left, start + right
+
+
+def semantic_display(query, chunk, answer_window):
+    """Keep the verified read span intact; identify a smaller rendered window separately."""
+    source = chunk.get("displaySource", chunk["source"])
+    start, end = chunk["start"], chunk["end"]
+    prefix = " ".join(source[start:end].split())
+    if len(prefix) > 360:
+        prefix = prefix[:359].rstrip() + "…"
+        if answer_window:
+            excerpt, left, right = semantic_excerpt(query, source, start, end)
+            if excerpt != prefix:
+                return {"excerpt": excerpt, "excerptStart": left, "excerptEnd": right}
+    return {"excerpt": prefix}
+
+
+def hybrid_results(query, data, vault, lexical, endpoint, model, timeout, limit, *, semantic=None, answer_window=False):
     """Rank union of lexical and semantic pages with reciprocal-rank fusion."""
     if semantic is None:
         semantic = semantic_candidates(query, vault, endpoint, model, timeout)
@@ -361,12 +426,10 @@ def hybrid_results(query, data, vault, lexical, endpoint, model, timeout, limit,
             source = chunk["source"]
             line_start = retrieval_reads._line(source, start)
             line_end = retrieval_reads._line(source, end - 1) if end > start else line_start
-            excerpt = " ".join(chunk.get("displaySource", source)[start:end].split())
-            if len(excerpt) > 360:
-                excerpt = excerpt[:359].rstrip() + "…"
+            display = semantic_display(query, chunk, answer_window)
             output.append({"page": page, "score": fused, "semanticScore": similarity,
                            "start": start, "end": end, "lineStart": line_start,
-                           "lineEnd": max(line_start, line_end), "excerpt": excerpt,
+                           "lineEnd": max(line_start, line_end), **display,
                            "match": "hybrid" if page in lexical_rank else "semantic"})
         else:
             path = vault / page

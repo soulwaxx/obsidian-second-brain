@@ -367,6 +367,31 @@ class EvaluationTests(unittest.TestCase):
             self.assertIsNone(E.evidence_metrics([short], case, vault)["fullSpanAnswerHit"],
                               "a truncated answer span stays unjudgeable")
 
+    def test_candidate_window_offsets_enable_review_without_changing_chunk_span(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp)
+            (vault / "wiki").mkdir()
+            padding = "Background notes. " * 30
+            answer = "Current value is 20."
+            source = padding + answer + " All workers use this value."
+            (vault / "wiki/value.md").write_text(source)
+            case = {"intent": "current", "queries": {"en": "current value", "it": "current value"},
+                    "targets": [{"path": "wiki/value.md", "evidence": [
+                        {"start": 0, "end": len(padding), "text": padding, "label": "neither", "supportsAnswer": False},
+                        {"start": len(padding), "end": len(source), "text": source[len(padding):],
+                         "label": "current", "supportsAnswer": True}]}]}
+            excerpt, start, end = E.R.semantic_excerpt("current value", source, 0, len(source))
+            result = {"path": "wiki/value.md", "charStart": 0, "charEnd": len(source), "excerpt": excerpt}
+            self.assertIn(answer, excerpt)
+            self.assertIsNone(E.evidence_metrics([result], case, vault)["answerHit"],
+                              "an unbound non-prefix excerpt is not evidence")
+            result.update(excerptStart=start, excerptEnd=end)
+            score = E.evidence_metrics([result], case, vault)
+            self.assertEqual(score["answerHit"], 1)
+            self.assertEqual(score["fullSpanAnswerHit"], 1)
+            with self.assertRaisesRegex(ValueError, "excerpt span"):
+                E.evidence_metrics([{**result, "excerptEnd": len(source) + 1}], case, vault)
+
     def test_required_pages_need_every_page_within_k(self):
         with tempfile.TemporaryDirectory() as tmp:
             vault = Path(tmp)

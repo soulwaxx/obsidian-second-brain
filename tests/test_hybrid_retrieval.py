@@ -3,6 +3,8 @@ import hashlib
 import io
 import json
 import os
+import signal
+import socket
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import subprocess
@@ -94,6 +96,59 @@ class QueryEmbedding(BaseHTTPRequestHandler):
         pass
 
 
+class SemanticExcerptTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.retrieval = load_source("semantic_excerpt_policy", str(RETRIEVE))
+
+    def test_projected_unicode_crlf_and_adjacent_correction(self):
+        source = ("Outside chunk.\r\n" + "Background material. " * 24
+                  + "Earlier context.\r\nCaffè retention is not 12 days.\r\n"
+                  + "Correction: it is 30 days.\r\n~~Caffè retention is 90 days.~~\r\n")
+        view = self.retrieval.projection.current(source)
+        start = source.index("Background")
+        excerpt, left, right = self.retrieval.semantic_excerpt("caffè retention", view, start, len(source))
+        self.assertIn("Caffè retention is not 12 days.", excerpt)
+        self.assertIn("Correction: it is 30 days.", excerpt)
+        self.assertNotIn("90 days", excerpt)
+        self.assertEqual(excerpt, " ".join(view[left:right].split()))
+        self.assertGreater(left, start)
+        self.assertIn("\r\n", source[left:right])
+        self.assertLessEqual(len(excerpt), 360)
+
+    def test_fallback_for_ties_long_qualifications_and_incomplete_context(self):
+        padding = "Background. " * 40
+        for tail in ("Target value is 10. Target value is 20.",
+                     "Target value is 10. " + "Long qualification " * 30 + "ends.",
+                     "unfinished prior context\nTarget value is 10. Next sentence."):
+            source = padding + tail
+            with self.subTest(tail=tail[:40]):
+                excerpt, start, end = self.retrieval.semantic_excerpt("target value", source, 0, len(source))
+                expected, visible_end = self.retrieval.projection.render_span(source, 0, len(source))
+                self.assertEqual((excerpt, start, end), (expected, 0, visible_end))
+
+    def test_metadata_and_date_fallback(self):
+        frontmatter = "---\r\nanswer: twelve days\r\n---\r\n" + "Background. " * 40 + "\nRetention is 30 days."
+        expected = self.retrieval.projection.render_span(frontmatter, 0, len(frontmatter))
+        self.assertEqual(self.retrieval.semantic_excerpt("retention", frontmatter, 0, len(frontmatter)),
+                         (expected[0], 0, expected[1]))
+        source = "Background. " * 40 + "\nstatus: reviewed\nretention: twelve days\nowner: team\n"
+        excerpt, start, end = self.retrieval.semantic_excerpt("retention twelve", source, 0, len(source))
+        self.assertIn("retention: twelve days", excerpt)
+        self.assertEqual(excerpt, " ".join(source[start:end].split()))
+        expected = self.retrieval.projection.render_span(source, 0, len(source))
+        self.assertEqual(self.retrieval.semantic_excerpt("retention 2025-01-01", source, 0, len(source)),
+                         (expected[0], 0, expected[1]))
+
+
+    def test_window_does_not_drop_later_correction(self):
+        for correction in ("Correction: it is only 30 days.", "Rettifica: solo 30 giorni."):
+            source = ("Padding. " * 60 + "Here is the policy. Archive retention is 90 days. "
+                      "This covers all exports. " + correction)
+            excerpt, _, _ = self.retrieval.semantic_excerpt("archive retention", source, 0, len(source))
+            self.assertTrue("90 days" not in excerpt or correction in excerpt, excerpt)
+
+
 class HybridRetrievalTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -144,6 +199,27 @@ class HybridRetrievalTests(unittest.TestCase):
                                  "--vault", str(self.vault), "--json", *options], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
+
+    def test_cli_answer_window_preserves_rank_and_full_read_reference(self):
+        target = self.vault / "wiki/semantic-target.md"
+        source = "Background. " * 42 + "Semantic target paraphrase solution is not approved. Use the provisional solution."
+        target.write_text(source)
+        self.build_index()
+        rebuilt = CHUNKS.build(self.vault, self.url, "fixture")
+        self.assertEqual(rebuilt["indexed"], 1, "only the changed page should be reindexed")
+        args = ("--hybrid", "--ollama-url", self.url, "--ollama-model", "fixture")
+        before = self.retrieve(*args)["results"]
+        after = self.retrieve(*args, "--answer-window")["results"]
+        def invariant(items):
+            return [{k: v for k, v in item.items() if not k.startswith("excerpt")} for item in items]
+        self.assertEqual(invariant(before), invariant(after))
+        item = next(result for result in after if result["path"] == "wiki/semantic-target.md")
+        self.assertIn("not approved. Use the provisional solution.", item["excerpt"])
+        self.assertEqual(item["excerpt"], " ".join(source[item["excerptStart"]:item["excerptEnd"]].split()))
+        self.assertGreater(item["excerptStart"], item["readRef"]["start"])
+        self.assertLessEqual(item["excerptEnd"], item["readRef"]["end"])
+        self.assertEqual(self.retrieve("--no-hybrid")["results"],
+                         self.retrieve("--no-hybrid", "--answer-window")["results"])
 
     def test_explicit_hybrid_finds_semantic_page_outside_lexical_candidates_and_groups_pages(self):
         lexical = self.retrieve("--limit", "1")
@@ -235,6 +311,90 @@ class HybridRetrievalTests(unittest.TestCase):
                 retrieve_module.embeddings(["query"], self.url, "fixture", 1)
         self.assertIs(raised.exception, error)
         self.assertTrue(response.closed)
+
+    def test_localhost_mixed_resolution_refuses_before_sending_any_data(self):
+        retrieve = load_source("mixed_origin_retrieval", str(RETRIEVE))
+        endpoint = self.url.replace("127.0.0.1", "localhost")
+        port = self.server.server_port
+        answers = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))
+                   for ip in ("127.0.0.1", "192.0.2.1")]
+        with patch("socket.getaddrinfo", return_value=answers), patch("socket.socket.connect") as connect:
+            connect.side_effect = OSError("no actual connection allowed")
+            why = {}
+            self.assertIsNone(CHUNKS.model_digest(endpoint, "fixture", timeout=1, why=why))
+            self.assertEqual(why["reason"], "endpoint-unavailable")
+            with self.assertRaises((OSError, ValueError)):
+                retrieve.embeddings(["query"], endpoint + "/api/embed", "fixture", 1)
+            connect.assert_not_called()
+
+    def test_localhost_resolution_consumes_the_connection_budget(self):
+        endpoint = self.url.replace("127.0.0.1", "localhost")
+        answers = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", self.server.server_port))]
+        finished = threading.Event()
+
+        def slow_resolve(*_args, **_kwargs):
+            try:
+                time.sleep(0.12)
+                return answers
+            finally:
+                finished.set()
+
+        with patch("socket.getaddrinfo", side_effect=slow_resolve) as resolve, patch("socket.socket.connect") as connect:
+            try:
+                started = time.monotonic()
+                why = {}
+                self.assertIsNone(CHUNKS.model_digest(endpoint, "fixture", timeout=0.01, why=why))
+                self.assertLess(time.monotonic() - started, 0.09)
+                self.assertEqual(why["reason"], "timeout")
+                for _ in range(3):
+                    self.assertIsNone(CHUNKS.model_digest(endpoint, "fixture", timeout=0.01))
+                resolve.assert_called_once()
+                connect.assert_not_called()
+            finally:
+                self.assertTrue(finished.wait(1))
+
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "requires interval timers")
+    def test_active_alarm_resolves_without_a_helper(self):
+        import loopback_url
+
+        class AlarmExpired(BaseException):
+            pass
+
+        def expire(_signum, _frame):
+            raise AlarmExpired()
+
+        previous = signal.signal(signal.SIGALRM, expire)
+        try:
+            with patch("socket.getaddrinfo", side_effect=lambda *a, **kw: time.sleep(0.12)), \
+                    patch("threading.Thread.start", side_effect=AssertionError("helper started")):
+                signal.setitimer(signal.ITIMER_REAL, 0.01)
+                started = time.monotonic()
+                with self.assertRaises(AlarmExpired):
+                    loopback_url._resolve_localhost("localhost", 80, started + 1)
+                self.assertLess(time.monotonic() - started, 0.09)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+
+    def test_localhost_pins_one_resolution_and_falls_back_to_ipv6(self):
+        class IPv6Server(HTTPServer):
+            address_family = socket.AF_INET6
+        try:
+            server = IPv6Server(("::1", 0), QueryEmbedding)
+        except OSError:
+            self.skipTest("IPv6 loopback unavailable")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        port = server.server_port
+        self.assertEqual(CHUNKS.model_digest(f"http://[::1]:{port}", "fixture"), "digest")
+        answers = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port)),
+                   (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", port, 0, 0))]
+        with patch("socket.getaddrinfo", side_effect=[answers]) as resolve:
+            self.assertEqual(CHUNKS.model_digest(f"http://localhost:{port}", "fixture"), "digest")
+            resolve.assert_called_once()
 
     def test_invalid_embedding_origins_are_rejected_before_any_opener_dispatch(self):
         retrieve_module = load_source(
