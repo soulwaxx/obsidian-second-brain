@@ -369,6 +369,86 @@ class EvidenceReportTests(unittest.TestCase):
                         entry.unlink()
                     (self.vault / "wiki/meta/evidence").mkdir(parents=True, exist_ok=True)
 
+    def test_v03_stale_after_compares_instants_and_preserves_legacy_days(self):
+        root = self.vault / 'wiki/index.md'
+        root.write_text('---\nokf_version: "0.3"\n---\n')
+        values = {'earlier': '2026-06-01T01:59:59+02:00', 'same': '"2026-05-31T17:00:00-07:00"',
+                  'later': '2026-05-31T17:00:01-07:00', 'day': '2026-06-01',
+                  'naive': '2026-05-31T17:00:00'}
+        for name, value in values.items():
+            (self.vault / 'wiki' / f'{name}.md').write_text(f'---\ntype: Note\nstale_after: {value}\n---\nText\n')
+        def statuses(report):
+            return {Path(page['path']).stem: page['freshness']['status'] for page in report['pages']}
+        current = 'current-through-as-of'
+        expected = {'earlier': 'stale', 'same': current, 'later': current, 'day': current, 'naive': 'unknown'}
+        self.assertEqual(statuses(MODULE.build_report(self.vault, '2026-06-01')), expected)
+        result = self.cli_report(as_of='2026-06-01T02:00:00+02:00')
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(statuses(json.loads(result.stdout)), expected)
+        self.assertEqual(statuses(MODULE.build_report(self.vault, '2026-06-01T00:00:00.001Z'))['same'], 'stale')
+        with self.assertRaises(MODULE.ReportError):
+            MODULE.build_report(self.vault, '2026-06-01T00:00:00')
+        root.write_text('---\nokf_version: "0.2"\n---\n')
+        self.assertEqual(statuses(MODULE.build_report(self.vault, '2026-06-01')),
+                         {'earlier': current, 'same': 'stale', 'later': 'stale', 'day': current, 'naive': 'stale'})
+
+    def test_v03_full_fraction_precision_offsets_and_validation(self):
+        root = self.vault / "wiki/index.md"
+        root.write_text('---\nokf_version: "0.3"\n---\n')
+        values = {
+            "unquoted": "2026-06-01T00:00:00.0000001Z",
+            "quoted": '"2026-05-31T17:00:00.000000100000-07:00"',
+            "later": "2026-06-01T02:00:00.0000003+02:00",
+            "day": "2026-06-01",
+            "invalid-offset": '"2026-06-01T00:00:00.0000001+01:99"',
+            "naive": '"2026-06-01T00:00:00.0000001"',
+        }
+        for name, value in values.items():
+            (self.vault / "wiki" / f"{name}.md").write_text(
+                f"---\ntype: Note\nstale_after: {value}\n---\nText\n")
+        as_of = "2026-06-01T00:00:00.0000002Z"
+        report = MODULE.build_report(self.vault, as_of)
+        pages = {Path(page["path"]).stem: page["freshness"] for page in report["pages"]}
+        self.assertEqual(report["asOf"], as_of)
+        self.assertEqual(pages["unquoted"]["staleAfter"], values["unquoted"])
+        for name in ("unquoted", "quoted"):
+            self.assertEqual(pages[name]["status"], "stale")
+        for name in ("later", "day"):
+            self.assertEqual(pages[name]["status"], "current-through-as-of")
+        for name in ("invalid-offset", "naive"):
+            self.assertEqual(pages[name]["status"], "unknown")
+            self.assertIn("invalid-stale-after", pages[name]["issues"])
+        equal = MODULE.build_report(self.vault, "2026-06-01T02:00:00.000000100+02:00")
+        equal_pages = {Path(page["path"]).stem: page["freshness"]["status"] for page in equal["pages"]}
+        self.assertEqual(equal_pages["unquoted"], "current-through-as-of")
+        self.assertEqual(equal_pages["quoted"], "current-through-as-of")
+        result = self.cli_report(as_of=as_of)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(json.loads(result.stdout), report)
+        for bad in ("2026-06-01T00:00:00.0000001+01:99", "2026-06-01T00:00:00.0000001"):
+            with self.assertRaises(MODULE.ReportError):
+                MODULE.build_report(self.vault, bad)
+        root.write_text('---\nokf_version: "0.2"\n---\n')
+        legacy = MODULE.build_report(self.vault, as_of)
+        legacy_pages = {Path(page["path"]).stem: page["freshness"]["status"] for page in legacy["pages"]}
+        self.assertEqual(legacy["asOf"], "2026-06-01")
+        self.assertEqual(legacy_pages["unquoted"], "current-through-as-of")
+        self.assertEqual(legacy_pages["quoted"], "stale")
+
+    def test_v03_timestamp_boundaries_and_distinct_yaml_keys(self):
+        (self.vault / "wiki/index.md").write_text('---\nokf_version: "0.3"\n---\n')
+        page = self.vault / "wiki/boundary.md"
+        for expiry, as_of, expected in (
+            ("0001-01-01T00:00:00.0000001+01:00", "0001-01-01T00:00:00.0000002+01:00", "stale"),
+            ("9999-12-31T23:59:59.0000002-01:00", "9999-12-31T23:59:59.0000001-01:00", "current-through-as-of"),
+        ):
+            with self.subTest(expiry=expiry):
+                page.write_text("---\ntype: Note\nstale_after: " + expiry +
+                                "\nextra:\n  2026-01-01T00:00:00Z: timestamp\n"
+                                "  '2026-01-01T00:00:00Z': string\n---\nText\n")
+                report = MODULE.build_report(self.vault, as_of)
+                self.assertEqual(report["pages"][0]["freshness"]["status"], expected)
+
     def test_yaml_date_and_timestamp_frontmatter_is_json_safe_in_api_and_cli(self):
         values = (
             ("unquoted-date", "2026-05-31", "2026-05-31"),

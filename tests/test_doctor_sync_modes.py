@@ -89,6 +89,16 @@ class Base(unittest.TestCase):
 
 
 class ExternalModeWorkflowTests(Base):
+    def test_external_and_none_bypass_even_broken_parent_worktrees(self):
+        import wiki_lifecycle
+        (self.vault.parent / ".git").write_text("gitdir: ../missing-git-directory\n")
+        for owner in ("external", "none"):
+            with self.subTest(owner=owner):
+                self.external(owner)
+                with mock.patch.object(wiki_lifecycle, "git_worktree", side_effect=AssertionError("unexpected Git probe")):
+                    self.assertEqual(wiki_lifecycle.exclusion_diagnostic(self.vault), [])
+                self.assertEqual(self.stage(self.doctor(), "workflow")["status"], "ok")
+
     def test_external_and_none_vaults_without_git_or_obsidian_are_ready(self):
         self.assertFalse((self.vault / ".git").exists() or (self.vault / ".obsidian").exists())
         for owner in ("external", "none"):

@@ -49,7 +49,15 @@ try {
   const gitLog = path.join(tmp, "git.log");
   const shims = path.join(tmp, "shims");
   fs.mkdirSync(shims);
-  fs.writeFileSync(path.join(shims, "git"), `#!/bin/sh\nset -- "$@"; args="$*"\nwhile [ $# -gt 0 ]; do case "$1" in -C|-c) shift 2 ;; -*) shift ;; *) echo "$1" >> "${gitLog}"; break ;; esac; done\nexec "${realGit}" $args\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(shims, "git"), `#!/bin/sh
+log_command() {
+  while [ $# -gt 0 ]; do
+    case "$1" in -C|-c) shift 2 ;; -*) shift ;; *) echo "$1" >> "${gitLog}"; break ;; esac
+  done
+}
+log_command "$@"
+exec "${realGit}" "$@"
+`, { mode: 0o755 });
   const git = (...args) => execFileSync(realGit, ["-C", vault, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   git("init", "-q");
 
@@ -397,6 +405,7 @@ subprocess.run = run
 
   // No Git writes: the workflow only queried Git; nothing was staged or committed.
   const gitCommands = fs.existsSync(gitLog) ? new Set(fs.readFileSync(gitLog, "utf8").split("\n").filter(Boolean)) : new Set();
+  assert.ok(gitCommands.has("check-ignore") && gitCommands.has("ls-files"), "the refresh verified exclusions and tracked paths");
   for (const forbidden of ["add", "commit", "pull", "push", "stash", "reset", "checkout", "rm", "merge", "rebase", "fetch", "config", "init"]) {
     assert.ok(!gitCommands.has(forbidden), `git ${forbidden} was never run (saw ${[...gitCommands]})`);
   }

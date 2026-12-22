@@ -2,7 +2,7 @@
 """Read-only structural, provenance, and freshness reports for an OKF wiki."""
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import UTC, date, datetime, time
 import json
 import os
 from pathlib import Path
@@ -46,9 +46,33 @@ class ReportError(ValueError):
     """Report input could not be inspected safely."""
 
 
-def _frontmatter(text: str) -> dict[str, Any]:
+def _frontmatter(text: str, strict: bool = False) -> dict[str, Any]:
     value, error = _VALIDATOR._parse_frontmatter_yaml(text)
-    return value if error is None and isinstance(value, dict) else {}
+    if error is not None or not isinstance(value, dict):
+        return {}
+    if strict and isinstance(value.get("stale_after"), datetime):
+        # Retain timestamp text without changing YAML key equality or merge behavior.
+        class TimestampWithText(datetime):
+            pass
+
+        class TimestampTextLoader(_VALIDATOR._UniqueKeyLoader):
+            pass
+
+        def timestamp_with_text(loader: Any, node: Any) -> date:
+            parsed = _VALIDATOR._UniqueKeyLoader.construct_yaml_timestamp(loader, node)
+            if not isinstance(parsed, datetime):
+                return parsed
+            result = TimestampWithText(parsed.year, parsed.month, parsed.day, parsed.hour,
+                                       parsed.minute, parsed.second, parsed.microsecond,
+                                       tzinfo=parsed.tzinfo, fold=parsed.fold)
+            result.source_text = loader.construct_scalar(node)
+            return result
+
+        TimestampTextLoader.add_constructor("tag:yaml.org,2002:timestamp", timestamp_with_text)
+        span, _ = _VALIDATOR._frontmatter_span(text)
+        raw = _VALIDATOR.yaml.load(text[span[0]:span[1]], Loader=TimestampTextLoader)
+        value["stale_after"] = raw["stale_after"].source_text
+    return value
 
 
 def _unavailable_ledger(error: str, issue: str = "unsafe-ledger-namespace") -> tuple[dict[str, dict], dict[str, Any]]:
@@ -279,23 +303,43 @@ def _claim_summary(record: dict[str, Any], records: dict[str, dict]) -> dict[str
             "uncertainty": record.get("uncertainty"), "issues": sorted(set(issues))}
 
 
-def _stale_after_date(value: Any) -> tuple[date | None, str | None]:
-    """Normalize valid date-like metadata to day precision and JSON-safe text."""
-    if isinstance(value, datetime):
-        return value.date(), value.isoformat()
-    if isinstance(value, date):
-        return value, value.isoformat()
+def _valid_rfc3339(value: str) -> bool:
+    if not _VALIDATOR._rfc3339(value):
+        return False
+    offset = re.search(r"([+-])(\d{2}):(\d{2})$", value)
+    return offset is None or (int(offset[2]) <= 23 and int(offset[3]) <= 59)
+
+
+def _instant_key(value: datetime, text: str | None) -> tuple[int, str]:
+    # Integer arithmetic avoids datetime overflow at the calendar boundaries.
+    offset = value.utcoffset()
+    microseconds = ((value.toordinal() * 86400 + value.hour * 3600 + value.minute * 60
+                     + value.second - offset.days * 86400 - offset.seconds) * 1_000_000
+                    + value.microsecond - offset.microseconds)
+    match = re.search(r"[Tt]\d{2}:\d{2}:\d{2}\.(\d+)", text or "")
+    remainder = match[1][6:].rstrip("0") if match else ""
+    return microseconds, remainder
+
+
+def _stale_after(value: Any, strict: bool) -> tuple[date | None, str | None]:
+    """Keep offset instants for 0.3; older bundles use the written calendar day."""
+    text = value.isoformat() if isinstance(value, date) else value if isinstance(value, str) else None
     if isinstance(value, str):
+        if strict and not _valid_rfc3339(value):
+            return None, text
         try:
-            parsed = date.fromisoformat(value)
-            return parsed, value
+            value = date.fromisoformat(value)
         except ValueError:
             try:
-                parsed_timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
-                return parsed_timestamp.date(), value
+                value = datetime.fromisoformat(value.upper())
             except ValueError:
-                return None, value
-    return None, None
+                return None, text
+    if isinstance(value, datetime):
+        if not strict:
+            return value.date(), text
+        if value.utcoffset() is None:
+            return None, text
+    return (value if isinstance(value, date) else None), text
 
 
 def _claims(metadata: dict[str, Any], records: dict[str, dict]) -> list[dict[str, Any]]:
@@ -320,12 +364,15 @@ def _claims(metadata: dict[str, Any], records: dict[str, dict]) -> list[dict[str
 
 def build_report(vault: Path, as_of: str | date | None = None) -> dict[str, Any]:
     """Return a read-only evidence report; no result asserts factual truth."""
-    try:
-        report_date = date.fromisoformat(as_of) if isinstance(as_of, str) else as_of or date.today()
-    except (TypeError, ValueError) as exc:
-        raise ReportError("--as-of must be an ISO date (YYYY-MM-DD)") from exc
-    if not isinstance(report_date, date):
-        raise ReportError("--as-of must be an ISO date (YYYY-MM-DD)")
+    as_of_text = as_of if isinstance(as_of, str) else None
+    if as_of is None:
+        as_of = datetime.now().astimezone()
+    elif isinstance(as_of, str):
+        as_of, _ = _stale_after(as_of, strict=True)
+    if not isinstance(as_of, date) or (isinstance(as_of, datetime) and as_of.utcoffset() is None):
+        raise ReportError("--as-of must be an ISO date (YYYY-MM-DD) or a date-time with an offset")
+    instant = as_of if isinstance(as_of, datetime) else datetime.combine(as_of, time.min, UTC)
+    report_date = instant.date()
     vault = Path(vault).expanduser().resolve(strict=True)
     wiki = vault / "wiki"
     if not wiki.is_dir() or wiki.is_symlink():
@@ -333,6 +380,9 @@ def build_report(vault: Path, as_of: str | date | None = None) -> dict[str, Any]
     bundle_version, root_error = _VALIDATOR._bundle_version_info(wiki / "index.md", wiki)
     if root_error:
         raise ReportError(root_error)
+    strict = bundle_version == "0.3"
+    report_as_of = (as_of_text if strict and as_of_text and isinstance(as_of, datetime)
+                    else (as_of if strict else report_date).isoformat())
     records, ledger = _load_ledger(vault)
     candidates = sorted(path for path in wiki.rglob("*") if path.is_file() and path.name.casefold().endswith(".md")
                         and _INDEX.eligible(path, vault))
@@ -349,18 +399,22 @@ def build_report(vault: Path, as_of: str | date | None = None) -> dict[str, Any]
             pages.append({"path": relative, "structuralValidity": {"status": "unavailable", "issues": [str(exc)]},
                           "freshness": {"status": "unknown", "issues": []}, "references": [], "claims": [], "issues": ["page-unavailable"]})
             continue
-        metadata = _frontmatter(text)
+        metadata = _frontmatter(text, strict)
         validation = _structural(path, wiki)
         freshness_issues = []
         stale_after = metadata.get("stale_after")
-        expiry, stale_after_json = _stale_after_date(stale_after)
-        if stale_after is None:
+        expiry, stale_after_json = _stale_after(stale_after, strict)
+        if stale_after is None or (strict and stale_after == ""):
             freshness_status = "unknown"
         elif expiry is None:
             freshness_status = "unknown"
             freshness_issues.append("invalid-stale-after")
         else:
-            freshness_status = "stale" if expiry < report_date else "current-through-as-of"
+            if isinstance(expiry, datetime):
+                stale = _instant_key(expiry, stale_after_json) < _instant_key(instant, as_of_text)
+            else:
+                stale = expiry < report_date
+            freshness_status = "stale" if stale else "current-through-as-of"
         references = _references(metadata, vault, records, bundle_version)
         citations = _citations(text, metadata)
         claims = _claims(metadata, records)
@@ -386,7 +440,7 @@ def build_report(vault: Path, as_of: str | date | None = None) -> dict[str, Any]
                                    "history": history, "latest": history[-1],
                                    "state": "declared-reconciliation-not-factual-verification"})
         pages.append({"path": relative, "structuralValidity": validation,
-                      "freshness": {"status": freshness_status, "asOf": report_date.isoformat(), "staleAfter": stale_after_json,
+                      "freshness": {"status": freshness_status, "asOf": report_as_of, "staleAfter": stale_after_json,
                                     "issues": freshness_issues},
                       "review": {"status": review_status,
                                  "verificationMetadata": "present-unverified-by-report" if review_meta else "absent"},
@@ -405,7 +459,7 @@ def build_report(vault: Path, as_of: str | date | None = None) -> dict[str, Any]
                        "freshness": record["freshness"], "reviewStatus": record["review"]["status"]}
                       for record in source_records]
     claim_reports = [_claim_summary(record, records) for record in claim_records]
-    return {"report": "okf-evidence-report-v1", "vault": str(vault), "asOf": report_date.isoformat(),
+    return {"report": "okf-evidence-report-v1", "vault": str(vault), "asOf": report_as_of,
             "scope": "read-only structural and reference metadata; no factual truth verification",
             "ledger": ledger,
             "ledgerSummary": {"sources": len(source_records), "claims": len(claim_records),

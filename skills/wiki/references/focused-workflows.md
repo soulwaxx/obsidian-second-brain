@@ -206,8 +206,11 @@ Run the read-only report with `obsidian-second-brain evidence-report --json`
 (or `evidence-report --vault <vault-root> --as-of YYYY-MM-DD --json` for a
 repeatable date). It reports OKF structure separately from declared freshness,
 review metadata, references, and ledger relationships. A missing ledger is a
-normal legacy state and is not created by reporting. `stale_after` dates and
-ISO timestamps are evaluated at calendar-day precision. The report checks
+normal legacy state and is not created by reporting. Date-only `stale_after`
+values and legacy bundles use calendar days. In OKF v0.3, offset timestamps
+are compared as instants: stale only after the stated instant. The default
+uses the current time; a fixed date means midnight UTC for timestamp comparisons.
+Use e.g. `--as-of 2026-06-01T10:00:00Z` to specify the instant. The report checks
 metadata and structure only: it does not fetch sources, recompute source hashes, verify
 claims, or attest that a human review happened. Contradictions mean
 contradictory evidence was recorded, not that a statement is false.
