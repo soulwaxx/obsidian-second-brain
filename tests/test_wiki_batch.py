@@ -59,6 +59,70 @@ class WikiBatchTests(unittest.TestCase):
                 info.st_mode, info.st_mtime_ns, content)
         return result
 
+    def test_terminal_receipt_replaces_payload_only_after_success(self):
+        old = PAGE_A + "removed-private-marker\n"
+        new = PAGE_B + "replacement-private-marker\n"
+        target = self.vault / "wiki/alpha.md"
+        target.write_text(old)
+        bundle = self.bundle(self.operation(content=new, expected=MODULE.sha(old.encode())))
+        plan = self.inspect(bundle)["planHash"]
+        save = MODULE.LIFECYCLE.atomic_json
+        def interrupt(path, data):
+            if data.get("phase") == "complete":
+                raise OSError("receipt interrupted")
+            save(path, data)
+        with mock.patch.object(MODULE.LIFECYCLE, "atomic_json", interrupt), self.assertRaisesRegex(OSError, "interrupted"):
+            MODULE.apply(self.vault, bundle, self.config, plan)
+        path = next((self.vault / ".vault-meta/lifecycle/batches").glob("*.json"))
+        pending = json.loads(path.read_bytes())
+        self.assertEqual(MODULE._journal_preimages(pending)["wiki/alpha.md"], old.encode())
+        self.assertEqual(pending["bundle"], bundle)
+        MODULE.recover(self.vault, path.stem, self.config)
+        raw = path.read_bytes()
+        receipt = json.loads(raw)
+        self.assertNotIn("bundle", receipt)
+        self.assertNotIn("beforeContent", receipt["entries"][0])
+        self.assertNotIn(b"private-marker", raw)
+        self.assertNotIn(pending["entries"][0]["beforeContent"].encode(), raw)
+        self.assertTrue(MODULE.recover(self.vault, path.stem, self.config)["noop"])
+        self.assertTrue(MODULE.apply(self.vault, bundle, self.config, plan)["noop"])
+        self.assertEqual(path.read_bytes(), raw)
+        receipt["entries"][0]["afterHash"] = "0" * 64
+        path.write_text(json.dumps(receipt))
+        with self.assertRaises(MODULE.BatchError):
+            MODULE._load_journal(self.vault.resolve(), path.stem)
+
+    def test_legacy_completed_journal_replays_without_migration(self):
+        bundle = self.bundle(self.operation(".raw/agent-captures/legacy.txt", "legacy payload"))
+        plan = self.inspect(bundle, "source-capture")["planHash"]
+        # Write the original v1 terminal representation, including its full bundle.
+        with mock.patch.object(MODULE, "_receipt", side_effect=lambda journal: journal):
+            result = MODULE.apply(self.vault, bundle, self.config, plan, "source-capture")
+        path = self.vault / ".vault-meta/lifecycle/batches" / (result["batchId"] + ".json")
+        before = path.read_bytes()
+        self.assertEqual(json.loads(before)["bundle"], bundle)
+        self.assertTrue(MODULE.recover(self.vault, result["batchId"], self.config)["noop"])
+        self.assertTrue(MODULE.apply(self.vault, bundle, self.config, plan, "source-capture")["noop"])
+        other = self.bundle(self.operation(".raw/agent-captures/new.txt", "new payload"))
+        MODULE.apply(self.vault, other, self.config, self.inspect(other, "source-capture")["planHash"], "source-capture")
+        self.assertEqual(len(MODULE.source_capture_history(self.vault)), 2)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_rollback_receipt_discards_unpublished_content(self):
+        bundle = self.bundle(self.operation())
+        plan = self.inspect(bundle)["planHash"]
+        with self.assertRaisesRegex(OSError, "interrupted"):
+            MODULE.apply(self.vault, bundle, self.config, plan, on_persisted=mock.Mock(side_effect=OSError("interrupted")))
+        path = next((self.vault / ".vault-meta/lifecycle/batches").glob("*.json"))
+        MODULE.rollback(self.vault, path.stem, self.config)
+        receipt = json.loads(path.read_bytes())
+        self.assertEqual(receipt["phase"], "rolled-back")
+        self.assertNotIn("bundle", receipt)
+        self.assertNotIn("beforeContent", receipt["entries"][0])
+        self.assertTrue(MODULE.rollback(self.vault, path.stem, self.config)["rolledBack"])
+        with self.assertRaisesRegex(MODULE.BatchError, "rollback"):
+            MODULE.recover(self.vault, path.stem, self.config)
+
     def test_unicode_identity_and_new_names(self):
         nfd = "cafe\u0301"
         nfc = "caf\u00e9"
@@ -843,7 +907,7 @@ wiki_batch.apply(__import__('pathlib').Path(sys.argv[2]), json.loads(sys.argv[4]
                     MODULE._call_lifecycle = original_call
                 journal = next(json.loads(path.read_text(encoding="utf-8"))
                                for path in (self.vault / ".vault-meta/lifecycle/batches").glob("*.json")
-                               if json.loads(path.read_text(encoding="utf-8"))["bundle"]["operations"][0]["path"] == raw_path)
+                               if json.loads(path.read_text(encoding="utf-8"))["entries"][0]["path"] == raw_path)
                 fail_save = {"once": False}
                 save = MODULE._save_journal
 
@@ -909,6 +973,49 @@ wiki_batch.apply(__import__('pathlib').Path(sys.argv[2]), json.loads(sys.argv[4]
         with self.assertRaisesRegex(MODULE.BatchError, f"expected {good['id']}"):
             MODULE.apply(self.vault, bundle, self.config, "a" * 64, "wiki-ledger")
         self.assertEqual(self.vault_snapshot(), before)
+
+    def test_batch_temp_cleanup_refuses_symlink_and_leaves_other_names_alone(self):
+        bundle = self.bundle(self.operation())
+        plan = self.inspect(bundle)
+        directory = MODULE._batches_path(self.vault)
+        directory.mkdir(parents=True)
+        other = directory / '.state-unrelated'
+        other.write_bytes(b'owner data')
+        link = directory / '.state-123-0123456789abcdef'
+        link.symlink_to(other)
+        with self.assertRaisesRegex(MODULE.BatchError, 'unsafe unpublished'):
+            MODULE.apply(self.vault, bundle, self.config, plan['planHash'])
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(other.read_bytes(), b'owner data')
+        self.assertFalse((self.vault / 'wiki/alpha.md').exists())
+
+    def test_ledger_crash_before_receipt_rename(self):
+        source = EVIDENCE.make_source("https://example.test/source", b"evidence")
+        ledger = self.bundle(self.operation(EVIDENCE.record_path(source), json.dumps(source)))
+        plan = self.inspect(ledger, "wiki-ledger")
+        child = """
+import json, os, sys, wiki_batch
+from pathlib import Path
+replace = os.replace
+def interrupt(src, dst, **kwargs):
+    if str(src).startswith('.state-') and json.loads((directory / src).read_bytes()).get('version') == 2:
+        os._exit(73)
+    return replace(src, dst, **kwargs)
+vault = Path(sys.argv[1])
+directory = wiki_batch._batches_path(vault)
+os.replace = interrupt
+wiki_batch.apply(vault, json.load(sys.stdin), Path(sys.argv[2]), sys.argv[3], 'wiki-ledger')
+"""
+        result = subprocess.run([sys.executable, "-c", child, self.vault, self.config, plan["planHash"]],
+                                cwd=ROOT / "scripts", input=json.dumps(ledger), text=True)
+        self.assertEqual(result.returncode, 73)
+        directory = MODULE._batches_path(self.vault)
+        orphan, = directory.glob(".state-*")
+        journal, = directory.glob("*.json")
+        self.assertEqual(json.loads(orphan.read_bytes())["phase"], "complete")
+        self.assertEqual(MODULE.recover(self.vault, journal.stem, self.config)["phase"], "complete")
+        self.assertFalse(orphan.exists())
+        self.assertTrue(MODULE.apply(self.vault, ledger, self.config, plan["planHash"], "wiki-ledger")["noop"])
 
     def test_existing_mismatching_source_record_does_not_block_unrelated_ledger_publication(self):
         good = EVIDENCE.make_source("https://example.test/source", b"evidence")
@@ -1111,6 +1218,15 @@ wiki_batch.apply(__import__('pathlib').Path(sys.argv[2]), json.loads(sys.argv[4]
             MODULE.recover(self.vault, journal["batchId"])
         self.assertFalse(journal["entries"][0]["recorded"])
         self.assertEqual(target.read_text(encoding="utf-8"), PAGE_A)
+
+    def test_broken_git_pointer_refuses_before_creating_state(self):
+        (self.vault / ".git").write_text("gitdir: missing-worktree\n")
+        bundle = self.bundle(self.operation())
+        plan = self.inspect(bundle)
+        before = self.vault_snapshot()
+        with self.assertRaisesRegex(MODULE.BatchError, "not safely Git-excluded"):
+            MODULE.apply(self.vault, bundle, self.config, plan["planHash"])
+        self.assertEqual(self.vault_snapshot(), before)
 
     def test_git_state_must_be_effectively_ignored_before_journaling(self):
         subprocess.run(["git", "init", "-q", str(self.vault)], check=True)
