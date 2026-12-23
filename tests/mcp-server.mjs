@@ -64,7 +64,7 @@ try {
   fs.mkdirSync(home);
   fs.mkdirSync(cwd);
   fs.mkdirSync(path.join(vault, "wiki/topic"), { recursive: true });
-  const source = "---\ntype: Note\n---\n# Coffee 😀\nEspresso evidence.\n";
+  const source = "---\ntype: Note\nstatus: deprecated\nsuperseded_by: /missing.md\n---\n# Coffee 😀\nEspresso evidence.\n";
   const pageRel = "wiki/topic/coffee ü.md";
   fs.writeFileSync(path.join(vault, pageRel), source);
   const sourceHash = createHash("sha256").update(source).digest("hex");
@@ -205,6 +205,8 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
   const outline = bridge("outline", { page: pageRel });
   const search = bridge("search", { query: "espresso" });
   assert.equal(search.payload.results[0].path, pageRel);
+  assert.equal(search.payload.results[0].lifecycle.status, "deprecated");
+  assert.equal(search.payload.results[0].lifecycle.replacement.state, "missing");
   const readRef = search.payload.results[0].readRef;
   const calls = [
     ["wiki_search", "search", { query: "espresso" }],

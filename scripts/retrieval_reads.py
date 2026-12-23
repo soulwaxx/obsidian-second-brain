@@ -20,6 +20,10 @@ class SourceChanged(ReadError):
     pass
 
 
+class ReadLimit(ReadError):
+    """An optional caller-supplied read budget was exhausted."""
+
+
 def _open_dir(parent: int, name: str) -> int:
     try:
         return os.open(name, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0), dir_fd=parent)
@@ -27,25 +31,33 @@ def _open_dir(parent: int, name: str) -> int:
         raise ReadError("unsafe or missing wiki path component") from exc
 
 
-def _check_siblings(fd: int, name: str) -> None:
+def _check_siblings(fd: int, name: str, budget=None) -> None:
     wanted = unicodedata.normalize("NFC", name).casefold()
     try:
-        entries = os.listdir(fd)
+        if budget is None:
+            entries = os.listdir(fd)
+            for entry in entries:
+                if entry != name and unicodedata.normalize("NFC", entry).casefold() == wanted:
+                    raise ReadError("ambiguous case or Unicode-normalization path alias")
+        else:
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    budget.entry()
+                    if entry.name != name and unicodedata.normalize("NFC", entry.name).casefold() == wanted:
+                        raise ReadError("ambiguous case or Unicode-normalization path alias")
     except OSError as exc:
         raise ReadError("unable to inspect wiki path") from exc
-    for entry in entries:
-        if entry != name and unicodedata.normalize("NFC", entry).casefold() == wanted:
-            raise ReadError("ambiguous case or Unicode-normalization path alias")
 
 
-def _canonical_page(page: str) -> tuple[str, ...]:
+def _canonical_page(page: str, *, allow_root_index: bool = False) -> tuple[str, ...]:
     if not isinstance(page, str) or not page or "\\" in page:
         raise ReadError("--page must be one canonical vault-relative wiki Markdown path")
     parts = page.split("/")
     if (parts[0] != "wiki" or any(not part or part in {".", ".."} for part in parts)
             or page.startswith("/") or not page.casefold().endswith(".md") or any(part.startswith(".") for part in parts)):
         raise ReadError("--page must be one canonical, visible wiki Markdown path")
-    if any(part.casefold() in {"index.md", "log.md", "_plan.md"} for part in parts):
+    if any(part.casefold() in {"index.md", "log.md", "_plan.md"} for part in parts) and not (
+            allow_root_index and len(parts) == 2 and parts[1].casefold() == "index.md"):
         raise ReadError("reserved wiki pages cannot be read")
     return tuple(parts)
 
@@ -82,8 +94,8 @@ def _verify_root(vault: Path, opened: list[int]) -> None:
             os.close(fd)
 
 
-def read_snapshot(vault: Path, page: str) -> tuple[bytes, str]:
-    parts = _canonical_page(page)
+def read_snapshot(vault: Path, page: str, *, budget=None, allow_root_index: bool = False) -> tuple[bytes, str]:
+    parts = _canonical_page(page, allow_root_index=allow_root_index)
     vault = Path(os.path.realpath(vault))
     root_chain = _open_root(vault)
     root_fd = root_chain[-1]
@@ -91,12 +103,12 @@ def read_snapshot(vault: Path, page: str) -> tuple[bytes, str]:
     opened: list[int] = []
     try:
         for name in parts[:-1]:
-            _check_siblings(current, name)
+            _check_siblings(current, name, budget)
             child = _open_dir(current, name)
             opened.append(child)
             current = child
         name = parts[-1]
-        _check_siblings(current, name)
+        _check_siblings(current, name, budget)
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         try:
             fd = os.open(name, flags, dir_fd=current)
@@ -107,11 +119,20 @@ def read_snapshot(vault: Path, page: str) -> tuple[bytes, str]:
             if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
                 raise ReadError("wiki page must be a regular file without hardlink aliases")
             chunks = []
-            while True:
-                block = os.read(fd, 1024 * 1024)
+            if budget is not None:
+                budget.file_size(before.st_size)
+            total = 0
+            while budget is None or total < before.st_size:
+                size = 1024 * 1024 if budget is None else min(65536, before.st_size - total, budget.bytes_left)
+                block = os.read(fd, size)
                 if not block:
                     break
+                total += len(block)
+                if budget is not None:
+                    budget.consume(len(block))
                 chunks.append(block)
+            if budget is not None and total != before.st_size:
+                raise SourceChanged("source changed while being read")
             after = os.fstat(fd)
             try:
                 path_stat = os.stat(name, dir_fd=current, follow_symlinks=False)
@@ -126,14 +147,16 @@ def read_snapshot(vault: Path, page: str) -> tuple[bytes, str]:
             verify_fds = []
             try:
                 for part, original in zip(parts[:-1], opened):
-                    _check_siblings(verify, part)
+                    _check_siblings(verify, part, budget)
                     child = _open_dir(verify, part)
                     verify_fds.append(child)
                     if identity(os.fstat(child)) != identity(os.fstat(original)):
                         raise SourceChanged("wiki path changed while being read")
                     verify = child
                 try:
-                    _check_siblings(verify, name)
+                    _check_siblings(verify, name, budget)
+                except ReadLimit:
+                    raise
                 except ReadError as exc:
                     raise SourceChanged("wiki path aliases changed while being read") from exc
                 try:

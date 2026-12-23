@@ -18,9 +18,14 @@ try {
   fs.mkdirSync(path.join(tmp, "hooks"), { recursive: true });
   fs.mkdirSync(path.join(tmp, "scripts"), { recursive: true });
   fs.copyFileSync(hook, path.join(tmp, "hooks", "wiki-session.sh"));
-  for (const script of ["config_contract.py", "hook_json.py", "module_loading.py", "retrieval_projection.py", "retrieval_tokenizer.py", "semantic_profiles.py", "loopback_url.py", "wiki_lifecycle.py", "bm25-index.py", "bm25_history.py", "bm25_postings.py", "bm25_sources.py", "drive_hygiene.py", "auto_recall.py", "obsidian-second-brain.py", "retrieval.py", "retrieval_reads.py", "bash_wiki_warning.py", "connect.py"]) {
+  for (const script of ["config_contract.py", "hook_json.py", "module_loading.py", "retrieval_projection.py", "retrieval_tokenizer.py", "semantic_profiles.py", "loopback_url.py", "wiki_lifecycle.py", "bm25-index.py", "bm25_history.py", "bm25_postings.py", "bm25_sources.py", "drive_hygiene.py", "auto_recall.py", "obsidian-second-brain.py", "retrieval.py", "retrieval_reads.py", "search_lifecycle.py", "declared_freshness.py", "bash_wiki_warning.py", "connect.py"]) {
     fs.copyFileSync(path.resolve(path.dirname(source), `../scripts/${script}`), path.join(tmp, "scripts", script));
   }
+  // Search loads the validator from the package-relative middleware layout.
+  fs.mkdirSync(path.join(tmp, "skills/wiki/scripts"), { recursive: true });
+  fs.cpSync(path.resolve(middleware), path.join(tmp, "skills/wiki/scripts/okf_mw"), {
+    recursive: true, filter: (entry) => path.basename(entry) !== "__pycache__",
+  });
   // doctor (the not-ready recall notice) loads the connect adapters.
   fs.cpSync(path.resolve(path.dirname(source), "../scripts/connect_adapters"), path.join(tmp, "scripts/connect_adapters"), { recursive: true });
   process.env.OBSIDIAN_AGENT_CONFIG = path.join(tmp, "properties.json");

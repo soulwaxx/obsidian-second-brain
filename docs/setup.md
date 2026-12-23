@@ -984,7 +984,9 @@ page-level BM25; cached vectors stay on disk but are not used until the current
 identity can be verified. Compatible unchanged entries can remain on disk during
 a service outage; changed entries are deferred. Cached searches send only a
 query input and never lazily embed documents or invoke legacy reranking.
-ISO-date queries remain lexical. No build or search
+ISO-date queries remain lexical. Search can annotate selected results with current
+source lifecycle declarations; see [Lifecycle declarations in search](pi-tools.md#lifecycle-declarations-in-search)
+for their limits and historical-view semantics. No build or search
 command installs a model. A repeatable deterministic boundary-logic comparison is
 available with `python3 scripts/benchmark-semantic-retrieval.py`; its hand-authored
 vectors are not live model-quality evidence. The separate

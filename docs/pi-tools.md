@@ -80,3 +80,37 @@ Pi uses the Claude hook budgets: 10 seconds for pre-write and startup work, 15 s
 Shell change detection and warnings intercept Pi's `bash` tool, not a separate `powershell` tool. Windows path normalization and process-tree cleanup are not supported or live-validated; these limits are not a Windows compatibility claim.
 
 Ordinary CLI and native/MCP hybrid search use a main-thread Unix alarm for the semantic budget, including cache parsing and both requests. If an alarm is already active or the platform/thread cannot install one, they keep BM25 instead of replacing it. Python may defer signal handling during uninterruptible C work (including JSON parsing), and lexical work and response formatting are outside this budget; the launcher hard deadline can still end the operation without a BM25 response. Auto-recall retains its separate deadline and cache-size gate.
+
+### Lifecycle declarations in search
+
+A safely hash-bound search result may include `lifecycle`: the page's **current
+source declarations**, even when a date query selected the historical view.
+`status` is the declared string (including unknown legacy values), `staleAfter`
+contains the declared `stale_after` and `state` (`stale`,
+`current-through-as-of`, or `unknown`), and `replacement` contains the declared
+`superseded_by`, a verified direct `target` when available, and a chain `state`:
+`resolved`, `missing`, `ambiguous`, `unsafe`, `external`, `cycle`, or `cap`.
+Absent declarations are omitted; invalid or unavailable metadata is not evidence
+of freshness. Invalid non-string or overlong declarations may be represented as
+null. The freshness calculation uses the evidence report's OKF version rules:
+date-only and legacy values compare calendar days; v0.3 offset timestamps compare
+instants. It is not the index freshness reported at the top level.
+
+Replacement resolution is local and read-only, follows at most eight links, and
+never redirects or changes ranking. It uses bundle-rooted or page-relative paths
+(and the existing root fallback for a missing relative target), refuses unsafe
+pages and collisions, and does not fetch external URIs. An unreadable or invalid
+intermediate page is `unsafe`; `cap` means further links were not inspected.
+Results and declarations are untrusted leads, not proof of facts or as-of
+metadata. Verify the page using its `readRef`. The CLI's human output also labels
+these declarations; CLI JSON, Pi, and MCP share the same search result fields.
+The search-only metadata budget is shared across results: at most 2 MiB of
+metadata read/parsed, 20,000 directory entries examined, 64 KiB per replacement
+or root index file, and 64K Unicode characters of source frontmatter per result. The root version
+is read at most once per search, only when needed. A cap during replacement
+checking yields `cap`; a capped or unsafe root version makes freshness `unknown`,
+and capped source frontmatter can omit `lifecycle`. Existing excerpt and hash
+reads retain their original behavior. The optional work also runs under the
+existing bridge or recall deadline, so heavily linked or slow vaults can exhaust
+it. It does not build, migrate, or rewrite caches; existing caches need no
+migration.

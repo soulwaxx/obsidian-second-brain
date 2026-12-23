@@ -24,6 +24,7 @@ from config_contract import (EXTERNAL_SYNC_OWNERS, SEMANTIC_DEFAULTS, SYNC_OWNER
 from module_loading import load_source
 import drive_hygiene
 import semantic_profiles
+import search_lifecycle
 
 INDEX_MODULE = load_source("wiki_cli_bm25", str(Path(__file__).with_name("bm25-index.py")))
 RETRIEVAL_MODULE = load_source("wiki_cli_retrieve", str(Path(__file__).with_name("retrieval.py")))
@@ -967,15 +968,23 @@ def freshness(data: dict[str, Any], vault: Path, *, deep: bool = False) -> str:
         return "unknown"
 
 
-def read_reference(vault: Path, page: str, view: str, start: int, end: int, expected_source: str) -> dict[str, Any]:
+def read_reference(vault: Path, page: str, view: str, start: int, end: int, expected_source: str, metadata_budget=None) -> dict[str, Any]:
     """Attach a ref only when its safely-opened snapshot is the excerpt's source."""
     try:
         raw, digest = READS_MODULE.read_snapshot(vault, page)
         source = raw.decode("utf-8", errors="replace")
         if source != expected_source or not 0 <= start <= end <= len(source):
             return {}
-        return {"sourceHash": digest, "readRef": {"page": page, "expectedHash": digest,
-                "view": view, "start": start, "end": end}}
+        reference = {"sourceHash": digest, "readRef": {"page": page, "expectedHash": digest,
+                     "view": view, "start": start, "end": end}}
+        try:
+            lifecycle = search_lifecycle.declarations(vault, page, source, budget=metadata_budget)
+            if lifecycle:
+                reference["lifecycle"] = lifecycle
+        except (OSError, ValueError, UnicodeError, OverflowError, RecursionError):
+            # A malformed declaration must not discard an otherwise valid readRef.
+            pass
+        return reference
     except (OSError, ValueError):
         return {}
 
@@ -1116,6 +1125,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
             fallback_reason = "disabled"
             semantic_error = semantic_config["error"]
         safe = []
+        metadata_budget = search_lifecycle.Budget()
         use_hybrid = bool(semantic and wants_hybrid and not date_match)
         if use_hybrid:
             lexical_rank = {page: rank for rank, (page, _) in enumerate(candidates, 1)}
@@ -1144,7 +1154,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
                             "lineStart": line_start, "lineEnd": max(line_start, line_end),
                             "charStart": start, "charEnd": end, "semanticScore": similarity,
                             **display}
-                    item.update(read_reference(vault, rel.as_posix(), "current", start, end, source_text))
+                    item.update(read_reference(vault, rel.as_posix(), "current", start, end, source_text, metadata_budget))
                     safe.append(item)
                 else:
                     source_text = INDEX_MODULE.projection.read_source(source)
@@ -1154,7 +1164,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
                     lines = READS_MODULE._lines(source_text)
                     start = lines[line_start - 1][0]
                     end = lines[line_end - 1][1]
-                    item.update(read_reference(vault, rel.as_posix(), "current", start, end, source_text))
+                    item.update(read_reference(vault, rel.as_posix(), "current", start, end, source_text, metadata_budget))
                     safe.append(item)
         result_limit = max(0, min(limit, 100))
         for page, score in ([] if use_hybrid else candidates):
@@ -1174,7 +1184,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
             lines = READS_MODULE._lines(source_text)
             start = lines[line_start - 1][0]
             end = lines[line_end - 1][1]
-            item.update(read_reference(vault, rel.as_posix(), "raw" if date_match else "current", start, end, source_text))
+            item.update(read_reference(vault, rel.as_posix(), "raw" if date_match else "current", start, end, source_text, metadata_budget))
             safe.append(item)
         # Validate the parsed snapshot only after ranking and reading excerpts. A cache
         # replacement/deletion makes reusing that snapshot unsafe even if sources match.
@@ -1738,6 +1748,18 @@ def main() -> int:
         elif args.command == "search":
             for rank, item in enumerate(output["results"], 1):
                 print(f"{rank}. {item['path']}:{item['lineStart']}-{item['lineEnd']}\t{item['score']:.6f}\t{item['excerpt']}")
+                lifecycle = item.get("lifecycle", {})
+                labels = []
+                if "status" in lifecycle:
+                    labels.append(f"status={json.dumps(lifecycle['status'], ensure_ascii=False)}")
+                if "staleAfter" in lifecycle:
+                    value = lifecycle["staleAfter"]
+                    labels.append(f"stale_after={json.dumps(value['declared'], ensure_ascii=False)} ({value['state']})")
+                if "replacement" in lifecycle:
+                    value = lifecycle["replacement"]
+                    labels.append(f"superseded_by={json.dumps(value['declared'], ensure_ascii=False)} ({value['state']})")
+                if labels:
+                    print("   Current declarations: " + "; ".join(labels))
             if not output["results"]:
                 print(output.get("reason") or "No indexed matches; use wiki/index.md navigation.")
             print(f"Freshness: {output['freshness']}; fallback: {output['fallback']}"
