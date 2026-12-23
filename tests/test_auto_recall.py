@@ -287,7 +287,7 @@ class AutoRecallTests(unittest.TestCase):
                 self.assertNotIn("wiki/b-copy.md (lines", fallback)
                 self.assertIn("distinct evidence", fallback)
 
-def test_compact_hook_refs_and_default_byte_identity(self):
+    def test_compact_hook_refs_and_default_byte_identity(self):
         self.write_config({"enabled": True})
         default = self.context(self.recall())
         for value in (False, None):
