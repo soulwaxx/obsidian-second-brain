@@ -112,6 +112,27 @@ def format_recall(results: list[dict[str, Any]], token_budget: int) -> str | Non
     return text if included else None
 
 
+def _deduplicate_evidence(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep the first copy of identical hash-bound evidence, before limiting results."""
+    seen, unique = set(), []
+    for item in items:
+        ref = item.get("readRef")
+        if not isinstance(ref, dict) or ref.get("page") != item.get("path"):
+            unique.append(item)
+            continue
+        digest, view, start, end = (ref.get(name) for name in ("expectedHash", "view", "start", "end"))
+        if (not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)
+                or view not in {"current", "raw"} or type(start) is not int or type(end) is not int
+                or not 0 <= start < end):
+            unique.append(item)
+            continue
+        key = (digest, view, start, end, item["excerpt"], item.get("_recallContext", ""))
+        if key not in seen:
+            unique.append(item)
+            seen.add(key)
+    return unique
+
+
 def _prefer_non_archive(items: list[dict[str, Any]], historical: bool) -> list[dict[str, Any]]:
     """Stable preference only; an unmarked page is not necessarily canonical."""
     return items if historical else sorted(items, key=lambda item: item.get('_recallArchive', False))
@@ -247,7 +268,7 @@ def recall(vault: Path, prompt: str, max_results: int, token_budget: int, *, dea
             selected["_recallArchive"] = bool(assessment and assessment.get("archive", False))
             usable.append(selected)
         usable = _prefer_non_archive(usable, historical)
-        text = format_recall(usable[:max_results], token_budget)  # safe BM25 fallback before hybrid
+        text = format_recall(_deduplicate_evidence(usable)[:max_results], token_budget)  # safe BM25 fallback before hybrid
         outcome["status"] = "assessment-unavailable" if unverified and not usable else "completed"
         lexical_text = text
         # Replacement work is optional and begins only after the policy-safe block exists.
@@ -291,7 +312,7 @@ def recall(vault: Path, prompt: str, max_results: int, token_budget: int, *, dea
             keys = {(item['path'], item['readRef']['expectedHash']) for item in promoted}
             combined = promoted + [item for item in usable if (item['path'], item['readRef']['expectedHash']) not in keys]
             try:
-                text = format_recall(_prefer_non_archive(combined, historical)[:max_results], token_budget) or text
+                text = format_recall(_deduplicate_evidence(_prefer_non_archive(combined, historical))[:max_results], token_budget) or text
             except BaseException:
                 return text
         if not (hybrid_config and usable and text):
@@ -322,7 +343,7 @@ def recall(vault: Path, prompt: str, max_results: int, token_budget: int, *, dea
             try:
                 keys = {(item['path'], item['readRef']['expectedHash']) for item in promoted}
                 combined = promoted + [item for item in ordered if (item['path'], item['readRef']['expectedHash']) not in keys]
-                text = format_recall(_prefer_non_archive(combined, historical)[:max_results], token_budget) or text
+                text = format_recall(_deduplicate_evidence(_prefer_non_archive(combined, historical))[:max_results], token_budget) or text
             except BaseException:
                 pass
         return text

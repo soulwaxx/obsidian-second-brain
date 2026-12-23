@@ -557,6 +557,11 @@ Unmarked does not establish a canonical page or factual truth. Public search,
 raw reads and ISO-date historical recall are unchanged; this is not an exclusion
 or privacy control. No metadata is added automatically.
 
+Before limiting results, recall keeps the first of byte-identical source copies
+with the same verified view, span, excerpt and context, allowing other evidence to
+fill the slot. Different sources or evidence are not merged just because their
+displayed excerpts match.
+
 For a lexical-qualified deprecated current result with a locally actionable
 `superseded_by`, recall may instead prefer the terminal replacement, even if it is
 outside the BM25 pool. Each chain hop must be safely read and match the original

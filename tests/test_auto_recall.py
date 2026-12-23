@@ -200,6 +200,79 @@ class AutoRecallTests(unittest.TestCase):
         self.assertEqual(read.returncode, 0, read.stderr)
         self.assertIn("quokka gateway", json.loads(read.stdout)["text"], "readRef coordinates resolve to the recalled text")
 
+    def test_evidence_deduplication_identity_and_order(self):
+        def item(path, **changes):
+            value = {"path": path, "excerpt": "Café  evidence…", "_recallContext": "draft context",
+                     "readRef": {"page": path, "expectedHash": "a" * 64, "view": "current", "start": 4, "end": 20}}
+            for key, changed in changes.items():
+                if key in value["readRef"]:
+                    value["readRef"][key] = changed
+                else:
+                    value[key] = changed
+            return value
+
+        first, copy = item("wiki/a.md"), item("wiki/b.md")
+        variants = [item("wiki/" + str(i) + ".md", **change) for i, change in enumerate((
+            {"expectedHash": "b" * 64}, {"start": 5}, {"end": 21}, {"view": "raw"},
+            {"_recallContext": "stale context"}, {"excerpt": "Cafe\u0301  evidence…"},
+            {"excerpt": "Café evidence…"}, {"excerpt": "Café  evidence… corrected"},
+            {"page": "wiki/wrong.md"}, {"expectedHash": "bad"}))]
+        expected = [first, *variants]
+        for _ in range(3):
+            self.assertEqual(auto_recall._deduplicate_evidence([first, copy, *variants]), expected)
+        self.assertEqual(auto_recall._deduplicate_evidence([copy, first]), [copy])
+
+    def test_verified_copies_backfill_lexical_historical_promotion_and_hybrid(self):
+        cli = load_source("dedup_recall_cli", str(CLI))
+        wiki = self.vault / "wiki"
+        duplicate = "---\ntype: note\nstatus: stable\n---\n\ncobalt zephyr shared evidence.\n"
+        for name in ("a-copy.md", "b-copy.md"):
+            (wiki / name).write_text(duplicate, encoding="utf-8")
+        (wiki / "c-distinct.md").write_text(
+            "---\ntype: note\nstatus: stable\n---\n\ncobalt zephyr distinct evidence.\n", encoding="utf-8")
+        self.build_index()
+        before = tree_snapshot(self.vault, self.config)
+        with mock.patch.object(auto_recall, "load_source", return_value=cli):
+            for query, view in (("cobalt zephyr", "current"), ("cobalt zephyr 2024-01-01", "raw")):
+                with self.subTest(view=view):
+                    outputs = [auto_recall.recall(self.vault, query, 2, 1600) for _ in range(2)]
+                    self.assertEqual(outputs[0], outputs[1])
+                    text = outputs[0]
+                    self.assertEqual(text.count("readRef:"), 2)
+                    self.assertIn("shared evidence", text)
+                    self.assertIn("distinct evidence", text)
+                    refs = [json.loads(line.split("readRef: ", 1)[1]) for line in text.splitlines() if "readRef:" in line]
+                    self.assertEqual([ref["view"] for ref in refs], [view, view])
+                    self.assertEqual(refs[0]["page"], "wiki/a-copy.md")
+                    self.assertEqual(refs[0]["expectedHash"], hashlib.sha256((wiki / "a-copy.md").read_bytes()).hexdigest())
+            def reorder(*args):
+                return sorted(args[4], key=lambda entry: (entry["path"] != "wiki/b-copy.md", entry["path"]))
+            with mock.patch.object(auto_recall, "_hybrid_order", side_effect=reorder):
+                text = auto_recall.recall(self.vault, "cobalt zephyr", 2, 1600, hybrid_config={"enabled": True})
+                self.assertIn("wiki/b-copy.md (lines", text)
+                self.assertNotIn("wiki/a-copy.md (lines", text)
+                self.assertIn("distinct evidence", text)
+                self.assertEqual(text.count("readRef:"), 2)
+        self.assertEqual(tree_snapshot(self.vault, self.config), before)
+
+        # A promoted copy has priority, but its ranked duplicate must not occupy a slot.
+        (wiki / "old.md").write_text(
+            "---\ntype: note\nstatus: deprecated\nsuperseded_by: /b-copy.md\n---\n\ncobalt zephyr old evidence.\n")
+        self.build_index()
+        with mock.patch.object(auto_recall, "load_source", return_value=cli):
+            text = auto_recall.recall(self.vault, "cobalt zephyr", 2, 1600)
+            self.assertIn("wiki/b-copy.md (lines", text)
+            self.assertNotIn("wiki/a-copy.md (lines", text)
+            self.assertIn("distinct evidence", text)
+            with mock.patch.object(auto_recall, "_hybrid_order", side_effect=lambda *args: args[4]):
+                hybrid = auto_recall.recall(self.vault, "cobalt zephyr", 2, 1600, hybrid_config={"enabled": True})
+                self.assertEqual(hybrid, text)
+            with mock.patch.object(auto_recall, "_hybrid_order", side_effect=auto_recall.RecallTimeout):
+                fallback = auto_recall.recall(self.vault, "cobalt zephyr", 2, 1600, hybrid_config={"enabled": True})
+                self.assertIn("wiki/a-copy.md (lines", fallback)
+                self.assertNotIn("wiki/b-copy.md (lines", fallback)
+                self.assertIn("distinct evidence", fallback)
+
     def test_max_results_and_prompt_edge_cases(self):
         self.write_config({"enabled": True, "maxResults": 2})
         self.assertEqual(self.context(self.recall()).count("readRef:"), 2)
@@ -867,7 +940,7 @@ class AutoRecallTests(unittest.TestCase):
             (self.vault / f"wiki/gateway-{i}.md").write_text(
                 f"---\ntype: note\nstatus: deprecated\nsuperseded_by: /terminal-{i}.md\n---\n\nquokka gateway.\n")
             (self.vault / f"wiki/terminal-{i}.md").write_text(
-                "---\ntype: note\nstatus: stable\n---\n\nreplacement evidence.\n")
+                f"---\ntype: note\nstatus: stable\n---\n\nreplacement evidence {i}.\n")
         self.build_index()
         with mock.patch.object(auto_recall, "load_source", return_value=cli), \
              mock.patch.object(cli, "recall_snapshot_state", wraps=cli.recall_snapshot_state) as check:
