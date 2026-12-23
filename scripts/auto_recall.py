@@ -112,6 +112,11 @@ def format_recall(results: list[dict[str, Any]], token_budget: int) -> str | Non
     return text if included else None
 
 
+def _prefer_non_archive(items: list[dict[str, Any]], historical: bool) -> list[dict[str, Any]]:
+    """Stable preference only; an unmarked page is not necessarily canonical."""
+    return items if historical else sorted(items, key=lambda item: item.get('_recallArchive', False))
+
+
 def _hybrid_order(cli, vault: Path, query: str, config: dict[str, Any], pool: list[dict[str, Any]], started: float,
                   deadline: float, outcome: dict[str, Any]) -> list[dict[str, Any]] | None:
     """Hybrid ordering of the BM25 candidates in ``pool`` within what is left of the deadline, else None.
@@ -158,6 +163,7 @@ def _hybrid_order(cli, vault: Path, query: str, config: dict[str, Any], pool: li
                 continue
             selected = dict(item)
             selected["_recallContext"] = allowed[key].get("_recallContext", "")
+            selected["_recallArchive"] = allowed[key].get("_recallArchive", False)
             ordered.append(selected)
             seen.add(key)
         ordered.extend(item for item in pool if (item["path"], item["readRef"].get("expectedHash")) not in seen)
@@ -238,7 +244,9 @@ def recall(vault: Path, prompt: str, max_results: int, token_budget: int, *, dea
                                   ("stale context" if stale_state == "stale" else "freshness unknown"))
             selected = dict(item)
             selected["_recallContext"] = "; ".join(labels)
+            selected["_recallArchive"] = bool(assessment and assessment.get("archive", False))
             usable.append(selected)
+        usable = _prefer_non_archive(usable, historical)
         text = format_recall(usable[:max_results], token_budget)  # safe BM25 fallback before hybrid
         outcome["status"] = "assessment-unavailable" if unverified and not usable else "completed"
         lexical_text = text
@@ -283,7 +291,7 @@ def recall(vault: Path, prompt: str, max_results: int, token_budget: int, *, dea
             keys = {(item['path'], item['readRef']['expectedHash']) for item in promoted}
             combined = promoted + [item for item in usable if (item['path'], item['readRef']['expectedHash']) not in keys]
             try:
-                text = format_recall(combined[:max_results], token_budget) or text
+                text = format_recall(_prefer_non_archive(combined, historical)[:max_results], token_budget) or text
             except BaseException:
                 return text
         if not (hybrid_config and usable and text):
@@ -314,7 +322,7 @@ def recall(vault: Path, prompt: str, max_results: int, token_budget: int, *, dea
             try:
                 keys = {(item['path'], item['readRef']['expectedHash']) for item in promoted}
                 combined = promoted + [item for item in ordered if (item['path'], item['readRef']['expectedHash']) not in keys]
-                text = format_recall(combined[:max_results], token_budget) or text
+                text = format_recall(_prefer_non_archive(combined, historical)[:max_results], token_budget) or text
             except BaseException:
                 pass
         return text

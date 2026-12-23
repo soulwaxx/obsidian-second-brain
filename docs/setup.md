@@ -548,6 +548,15 @@ Its excerpt is labelled historical and its lifecycle labels describe current
 source declarations, not historical status. Labels are advisory, not a correctness
 guarantee.
 
+An author can mark archival evidence with the top-level frontmatter extension
+`x-osb-recall-role: archive` (the exact string, directly authored rather than a
+YAML alias or merge). Current recall stably places otherwise-qualified unmarked
+pages before marked archives, including verified replacement terminals and hybrid
+results; an archive may still be returned when no unmarked result qualifies.
+Unmarked does not establish a canonical page or factual truth. Public search,
+raw reads and ISO-date historical recall are unchanged; this is not an exclusion
+or privacy control. No metadata is added automatically.
+
 For a lexical-qualified deprecated current result with a locally actionable
 `superseded_by`, recall may instead prefer the terminal replacement, even if it is
 outside the BM25 pool. Each chain hop must be safely read and match the original

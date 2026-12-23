@@ -1261,13 +1261,13 @@ def recall_terminal_item(vault, query, source_item, snapshot, budget):
                                                 snapshot['data']['sourceHashes'], budget=budget)
     if terminal is None:
         return None
-    page, text, digest = terminal
+    page, text, digest, assessment = terminal
     excerpt, line_start, line_end = INDEX_MODULE.projection.excerpt(
         text, [x.casefold() for x in INDEX_MODULE.tokens(query)], max_chars=MAX_EXCERPT)
     lines = READS_MODULE._lines(text)
     start, end = lines[line_start - 1][0], lines[line_end - 1][1]
     return {'path': page, 'lineStart': line_start, 'lineEnd': line_end, 'excerpt': excerpt,
-            'readRef': {'page': page, 'expectedHash': digest, 'view': 'current', 'start': start, 'end': end}}
+            '_recallArchive': assessment.get('archive', False), 'readRef': {'page': page, 'expectedHash': digest, 'view': 'current', 'start': start, 'end': end}}
 
 
 def main() -> int:

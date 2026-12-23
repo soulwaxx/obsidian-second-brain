@@ -436,3 +436,28 @@ A zero detected stale-regression count does not clear temporal safety when
 context is unjudgeable. Ordinary CI remains deterministic, service-free and
 uses synthetic sources/fake loopback endpoints; live quality is an explicitly
 scoped private experiment, not an installation or release prerequisite.
+
+### Authored archive preference probe (#145 A03b)
+
+The separate `test_a03b_archive_recall_comparison` uses a disposable synthetic
+vault with a higher-scoring explicitly marked archive, an unmarked current
+page, one positive query and one judged negative. It measures the actual
+`recall_metrics` output at one slot and the ordered pages at two slots, checks
+that neither run writes to the vault or cache, and retains the A04 replay above.
+By default its baseline disables only the new stable partition. To compare with
+the actual pre-A03b runtime instead, from a checkout containing the baseline:
+
+```sh
+baseline=$(mktemp /tmp/a03b-baseline.XXXXXX.py)
+git show 6118bf54bbb8ea1ec3523539684e2520252765f6:scripts/auto_recall.py > "$baseline"
+OSB_A03B_BASELINE_RECALL="$baseline" A03B_REPORT=1 python3 -m unittest discover -s tests -p test_retrieval_evaluation.py -k a03b -v
+rm "$baseline"
+```
+
+On the synthetic fixture the pre-A03b runtime returned archive then current,
+with 0/1 relevant hit and 1 wrong-page injection at one slot. The candidate
+returned current then archive, with 1/1 relevant hit and no wrong-page
+injections. Both had 1/1 negative silence, no false positives, no positive
+silence and no failures. The old recall module runs against the same current
+search implementation and fixture; this is a controlled policy comparison,
+not a blind evaluation or a claim that unmarked pages are generally correct.

@@ -549,6 +549,115 @@ class AutoRecallTests(unittest.TestCase):
         self.assertNotIn("bicycle evidence", output)
         self.assertEqual(output.count("readRef:"), 1)
 
+    def test_authored_archive_preference_and_historical_order(self):
+        cli = load_source("archive_preference_cli", str(CLI))
+        wiki = self.vault / "wiki"
+        for page in wiki.glob("gateway-*.md"):
+            page.unlink()
+        archive = wiki / "old.md"
+        ordinary = wiki / "new.md"
+        archive.write_text("---\ntype: note\nstatus: stable\nx-osb-recall-role: archive\n---\n\nquokka gateway quokka gateway old.\n")
+        ordinary.write_text("---\ntype: note\nstatus: stable\n---\n\nquokka gateway current.\n")
+        self.build_index()
+        before = tree_snapshot(self.vault, self.config)
+        with mock.patch.object(auto_recall, "load_source", return_value=cli):
+            raw = cli.search(self.vault, "quokka gateway", 20, hybrid=False)
+            self.assertEqual(raw['results'][0]['path'], 'wiki/old.md')
+            current = auto_recall.recall(self.vault, "quokka gateway", 1, 800)
+            history = auto_recall.recall(self.vault, "quokka gateway 2024-01-01", 2, 800)
+        self.assertIn('wiki/new.md (lines', current)
+        self.assertNotIn('wiki/old.md (lines', current)
+        self.assertLess(history.index('wiki/old.md (lines'), history.index('wiki/new.md (lines'))
+        self.assertIn('"view":"raw"', history)
+        self.assertEqual(before, tree_snapshot(self.vault, self.config))
+        ordinary.unlink()
+        self.build_index()
+        with mock.patch.object(auto_recall, "load_source", return_value=cli):
+            self.assertIn('wiki/old.md (lines', auto_recall.recall(self.vault, "quokka gateway", 1, 800))
+            self.assertIsNone(auto_recall.recall(self.vault, "quokka bicycle", 1, 800))
+
+    def test_archive_declaration_is_direct_and_literal(self):
+        cli = load_source("archive_assessment_cli", str(CLI))
+        for declaration, expected in (("x-osb-recall-role: archive\n", True),
+                                      ("x-osb-recall-role: 'archive'\n", True),
+                                      ("x-osb-recall-role: Archive\n", False),
+                                      ("x-osb-recall-role: [archive]\n", False),
+                                      ("x-osb-recall-role: null\n", False),
+                                      ("other: &role archive\nx-osb-recall-role: *role\n", False),
+                                      ("other: &key x-osb-recall-role\n*key: archive\n", False),
+                                      ("other: &defaults {x-osb-recall-role: archive}\n<<: *defaults\n", False),
+                                      ("", False)):
+            with self.subTest(declaration=declaration):
+                assessment = cli.search_lifecycle.recall_assessment(
+                    "---\ntype: note\n" + declaration + "---\n\ntext", budget=cli.search_lifecycle.Budget())
+                self.assertEqual(assessment.get('archive', False), expected)
+
+    def test_archive_terminal_and_hybrid_use_bound_classification(self):
+        cli = load_source("archive_terminal_cli", str(CLI))
+        wiki = self.vault / 'wiki'
+        for page in wiki.glob('gateway-*.md'):
+            page.unlink()
+        (wiki / 'old.md').write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: /terminal.md\n---\n\nquokka gateway quokka gateway old.\n")
+        (wiki / 'terminal.md').write_text("---\ntype: note\nstatus: stable\nx-osb-recall-role: archive\n---\n\nindependent replacement.\n")
+        (wiki / 'current.md').write_text("---\ntype: note\nstatus: stable\n---\n\nquokka gateway current.\n")
+        self.build_index()
+        with mock.patch.object(auto_recall, 'load_source', return_value=cli):
+            text = auto_recall.recall(self.vault, 'quokka gateway', 2, 800)
+        self.assertLess(text.index('wiki/current.md (lines'), text.index('wiki/terminal.md (lines'))
+        terminal_ref = json.loads(next(line.split('readRef: ', 1)[1] for line in text.splitlines() if '"page":"wiki/terminal.md"' in line))
+        self.assertEqual(terminal_ref['expectedHash'], hashlib.sha256((wiki / 'terminal.md').read_bytes()).hexdigest())
+        # The same terminal may also be in the ranked pool; its own archive role still wins over promotion.
+        (wiki / 'terminal.md').write_text("---\ntype: note\nstatus: stable\nx-osb-recall-role: archive\n---\n\nquokka gateway replacement.\n")
+        self.build_index()
+        with mock.patch.object(auto_recall, 'load_source', return_value=cli):
+            text = auto_recall.recall(self.vault, 'quokka gateway', 2, 800)
+        self.assertLess(text.index('wiki/current.md (lines'), text.index('wiki/terminal.md (lines'))
+        self.assertEqual(text.count('wiki/terminal.md (lines'), 1)
+        def item(path, digest, archive):
+            return {'path': path, 'excerpt': 'quokka gateway', 'lineStart': 1, 'lineEnd': 1,
+                    '_recallArchive': archive, 'readRef': {'page': path, 'view': 'current', 'expectedHash': digest}}
+        a, b = item('wiki/a.md', 'a', True), item('wiki/b.md', 'b', False)
+        forged_a, forged_b = item('wiki/a.md', 'a', False), item('wiki/b.md', 'b', True)
+        class Hybrid:
+            INDEX_MODULE = type('Index', (), {'state_file': staticmethod(lambda *_: self.root / 'missing')})
+            RETRIEVAL_MODULE = type('Retrieval', (), {'DEFAULT_CHUNKS': 'missing'})
+            @staticmethod
+            def search(*args, **kwargs):
+                return {'freshness': 'current-by-hash', 'fallback': 'hybrid', 'results': [forged_a, forged_b]}
+        outcome = {}
+        ordered = auto_recall._hybrid_order(Hybrid, self.vault, QUERY, {}, [a, b], time.monotonic(), 3, outcome)
+        __import__('signal').setitimer(__import__('signal').ITIMER_REAL, 0)
+        self.assertEqual([x['_recallArchive'] for x in ordered], [True, False])
+        self.assertEqual([x['path'] for x in auto_recall._prefer_non_archive(ordered, False)], ['wiki/b.md', 'wiki/a.md'])
+
+    def test_archive_hybrid_and_promotion_repartition_and_fallback(self):
+        cli = load_source('archive_hybrid_cli', str(CLI))
+        wiki = self.vault / 'wiki'
+        for page in wiki.glob('gateway-*.md'):
+            page.unlink()
+        (wiki / 'old.md').write_text('---\ntype: note\nstatus: deprecated\nsuperseded_by: /terminal.md\n---\n\nquokka gateway quokka gateway old.\n')
+        (wiki / 'terminal.md').write_text('---\ntype: note\nstatus: stable\nx-osb-recall-role: archive\n---\n\nreplacement only.\n')
+        (wiki / 'archive.md').write_text('---\ntype: note\nx-osb-recall-role: archive\n---\n\nquokka gateway quokka gateway evidence.\n')
+        (wiki / 'current.md').write_text('---\ntype: note\n---\n\nquokka gateway current.\n')
+        self.build_index()
+        before = tree_snapshot(self.vault, self.config)
+        for hybrid in (lambda _cli, _vault, _query, _config, pool, *_: list(reversed(pool)),
+                       lambda *_: (_ for _ in ()).throw(auto_recall.RecallTimeout())):
+            with mock.patch.object(auto_recall, 'load_source', return_value=cli), \
+                 mock.patch.object(auto_recall, '_hybrid_order', side_effect=hybrid):
+                text = auto_recall.recall(self.vault, 'quokka gateway', 1, 800, hybrid_config={'features': {}})
+            self.assertIn('wiki/current.md (lines', text)
+            self.assertNotIn('wiki/terminal.md (lines', text)
+            self.assertNotIn('wiki/archive.md (lines', text)
+        self.assertEqual(before, tree_snapshot(self.vault, self.config))
+        # A non-archive that does not pass relevance cannot displace an archive.
+        (wiki / 'current.md').write_text('---\ntype: note\n---\n\nquokka bicycle.\n')
+        (wiki / 'old.md').unlink()
+        self.build_index()
+        with mock.patch.object(auto_recall, 'load_source', return_value=cli):
+            text = auto_recall.recall(self.vault, 'quokka gateway', 1, 800)
+        self.assertIn('wiki/archive.md (lines', text)
+
     def test_replacement_in_and_out_of_pool_has_own_bound_reference(self):
         cli = load_source("recall_replacement_cli", str(CLI))
         old = self.vault / "wiki/gateway-0.md"

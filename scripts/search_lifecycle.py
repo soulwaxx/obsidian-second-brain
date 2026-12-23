@@ -289,6 +289,32 @@ def _recall_subject_heading(source, start):
     return title
 
 
+def _authored_archive(block, metadata):
+    """Recognize only a direct top-level string declaration, not a YAML merge or alias."""
+    if metadata.get('x-osb-recall-role') != 'archive':
+        return False
+    validator = freshness._VALIDATOR
+    span, error = validator._frontmatter_span(block)
+    if error or span is None:
+        return False
+    try:
+        node = validator.yaml.compose(block[span[0]:span[1]], Loader=validator.yaml.SafeLoader)
+        if not isinstance(node, validator.yaml.MappingNode):
+            return False
+        previous_end = -1
+        for key, value in node.value:
+            if (key.start_mark.index >= previous_end
+                    and isinstance(key, validator.yaml.ScalarNode) and key.value == 'x-osb-recall-role'
+                    and isinstance(value, validator.yaml.ScalarNode)
+                    and value.tag == 'tag:yaml.org,2002:str' and value.value == 'archive'
+                    and value.start_mark.index > key.end_mark.index):
+                return True
+            previous_end = max(previous_end, key.end_mark.index, value.end_mark.index)
+    except validator.yaml.YAMLError:
+        pass
+    return False
+
+
 def recall_assessment(source, *, budget, page=None):
     """Assess bounded frontmatter and leading subject from an already hash-bound source."""
     try:
@@ -310,6 +336,8 @@ def recall_assessment(source, *, budget, page=None):
         if 'status' in metadata and (not isinstance(status, str) or status not in {'draft', 'stable', 'deprecated'}):
             return None
         result = {'status': status, 'hasStaleAfter': 'stale_after' in metadata}
+        if _authored_archive(block, metadata):
+            result['archive'] = True
         heading = _recall_subject_heading(source, len(block))
         if heading:
             result['subjectHeading'] = heading
@@ -353,7 +381,7 @@ def recall_terminal(vault, page, expected_hash, hashes, *, budget):
             declared = declarations(vault, page, source, budget=budget, replacements=False)
             if assessment['hasStaleAfter'] and declared.get('staleAfter', {}).get('state') != 'current-through-as-of':
                 return None
-            return page, source, digest
+            return page, source, digest, assessment
         if hop == MAX_REPLACEMENTS:
             return None
         state, found = _target(vault, page, value, budget, snapshot=True)

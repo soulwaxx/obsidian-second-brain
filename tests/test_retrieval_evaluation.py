@@ -114,6 +114,48 @@ class EvaluationTests(unittest.TestCase):
             if os.environ.get("A04_REPORT") == "1":
                 print("A04_BASELINE=" + json.dumps(reports, sort_keys=True))
 
+    def test_a03b_archive_recall_comparison(self):
+        """Independent labeled archive fixture; compare the old policy and actual selection."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.enterContext(patch.dict(os.environ, {"HOME": str(root), "XDG_STATE_HOME": str(root / "state"),
+                                                     "OBSIDIAN_AGENT_CONFIG": str(root / "missing.json")}, clear=False))
+            vault = root / 'vault'
+            wiki = vault / 'wiki'
+            wiki.mkdir(parents=True)
+            for i in range(30):
+                (wiki / f'filler-{i}.md').write_text('# Background\n\nUnrelated text.\n')
+            (wiki / 'archive.md').write_text('---\ntype: concept\nstatus: stable\nx-osb-recall-role: archive\n---\n\nZinnia quota zinnia quota zinnia quota was 10.\n')
+            (wiki / 'current.md').write_text('---\ntype: concept\nstatus: stable\n---\n\nZinnia quota is 20.\n')
+            E.CLI.INDEX_MODULE.build(vault)
+            before = {p.relative_to(vault): p.read_bytes() for p in vault.rglob('*') if p.is_file()}
+            cases = [{'id': 'current', 'query': 'zinnia quota', 'acceptablePages': ['wiki/current.md']},
+                     {'id': 'negative', 'query': 'zinnia bicycle repair', 'acceptablePages': []}]
+            baseline_path = os.environ.get('OSB_A03B_BASELINE_RECALL')
+            if baseline_path:
+                baseline = load_source('a03b_baseline_recall', baseline_path)
+                with patch.object(E, 'RECALL', baseline):
+                    old = E.recall_metrics(vault, cases, max_results=1)
+                    old_order = E.recall_metrics(vault, cases[:1], max_results=2)['cases'][0]['pages']
+            else:
+                # Identical A03a ordering on this fixture, without requiring Git in tests.
+                with patch.object(E.RECALL, '_prefer_non_archive', side_effect=lambda items, historical: items):
+                    old = E.recall_metrics(vault, cases, max_results=1)
+                    old_order = E.recall_metrics(vault, cases[:1], max_results=2)['cases'][0]['pages']
+            new = E.recall_metrics(vault, cases, max_results=1)
+            new_order = E.recall_metrics(vault, cases[:1], max_results=2)['cases'][0]['pages']
+            self.assertEqual(old_order, ['wiki/archive.md', 'wiki/current.md'])
+            self.assertEqual(new_order, ['wiki/current.md', 'wiki/archive.md'])
+            self.assertEqual((old['summary']['relevantHit'], new['summary']['relevantHit']), (0, 1))
+            for report in (old, new):
+                self.assertEqual(report['summary']['failed'], 0)
+                self.assertEqual(report['summary']['negativeSilence'], 1)
+                self.assertEqual(report['summary']['positiveSilence'], 0)
+            self.assertEqual(before, {p.relative_to(vault): p.read_bytes() for p in vault.rglob('*') if p.is_file()})
+            if os.environ.get('A03B_REPORT') == '1':
+                print('A03B_COMPARISON=' + json.dumps({'baseline': old['summary'], 'baselineOrder': old_order,
+                                                       'candidate': new['summary'], 'candidateOrder': new_order}, sort_keys=True))
+
     def test_a03a_recall_evidence_probes(self):
         """Fixed synthetic judgments; compare the actual runtime on both revisions."""
         with tempfile.TemporaryDirectory() as tmp:
