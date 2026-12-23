@@ -289,15 +289,16 @@ def recall_metrics(vault, cases, *, max_results=3, token_budget=2000, deadline=1
             observed["formattedText"] = value
             return value
 
+        outcome = {}
         try:
             with patch.object(RECALL, "load_source", return_value=CapturedCLI), \
                     patch.object(RECALL, "format_recall", side_effect=captured_format):
-                text = RECALL.recall(Path(vault).resolve(), query, max_results, token_budget, deadline=deadline)
+                text = RECALL.recall(Path(vault).resolve(), query, max_results, token_budget, deadline=deadline, outcome=outcome)
         except BaseException:
             text = None
             observed["failed"] = True
         response = observed.get("response")
-        valid = (not observed.get("failed") and observed.get("formatted") and isinstance(response, dict)
+        valid = (outcome.get("status") == "completed" and not observed.get("failed") and observed.get("formatted") and isinstance(response, dict)
                  and response.get("freshness") in RECALL.FRESH and not response.get("retrievalPending")
                  and not (response.get("fallback") == "navigation" and
                           response.get("reason", "").startswith("retrieval unavailable")))

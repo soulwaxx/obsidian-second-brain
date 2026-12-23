@@ -399,6 +399,152 @@ class AutoRecallTests(unittest.TestCase):
             self.assertEqual(calls, 2)
             self.assertTrue(outcome["hybrid"].startswith("invalidated:"))
 
+    def test_lifecycle_policy_and_historical_context(self):
+        declarations = ["status: deprecated\n", "status: draft\nstale_after: 2000-01-01\n",
+                        "", "status: [invalid\n", "status: future\n"]
+        for number, declaration in enumerate(declarations):
+            (self.vault / f"wiki/gateway-{number}.md").write_text(
+                f"---\ntype: note\n{declaration}---\n# Gateway\n\nquokka gateway evidence 2024-01-01.\n")
+        self.build_index()
+        current = auto_recall.recall(self.vault, QUERY, 5, 1200)
+        self.assertNotIn("wiki/gateway-0.md", current)
+        self.assertIn("wiki/gateway-1.md", current)
+        self.assertIn("draft context", current)
+        self.assertIn("stale context", current)
+        self.assertIn("wiki/gateway-2.md", current)
+        self.assertNotIn("wiki/gateway-3.md", current)
+        self.assertNotIn("wiki/gateway-4.md", current)
+        historical = auto_recall.recall(self.vault, "quokka gateway 2024-01-01", 5, 1600)
+        self.assertIn("wiki/gateway-0.md", historical)
+        self.assertIn("historical evidence; current declarations: deprecated", historical)
+        for line in historical.splitlines():
+            if "readRef:" in line:
+                self.assertEqual(json.loads(line.split("readRef: ", 1)[1])["view"], "raw")
+
+    def test_plain_legacy_recalled_but_unclosed_frontmatter_is_not(self):
+        (self.vault / "wiki/plain.md").write_text("# Plain legacy\n\nZirconium pinwheel archived evidence.\n")
+        (self.vault / "wiki/unclosed.md").write_text("---\ntype: note\nstatus: deprecated\n\nZirconium pinwheel archived evidence.\n")
+        self.build_index()
+        cli = load_source("recall_plain_legacy_cli", str(CLI))
+        query = "zirconium pinwheel"
+        results = cli.search(self.vault, query, 10, hybrid=False, fresh_only=True)["results"]
+        self.assertEqual({item["path"] for item in results}, {"wiki/plain.md", "wiki/unclosed.md"})
+        text = auto_recall.recall(self.vault, query, 5, 800)
+        self.assertIn("wiki/plain.md", text)
+        self.assertNotIn("wiki/unclosed.md", text)
+        self.assertIn("readRef:", text)
+
+    def test_assessment_deadline_interrupts_before_declarations_or_output(self):
+        cli = load_source("recall_assessment_deadline_cli", str(CLI))
+        page = "wiki/gateway-0.md"
+        source = (self.vault / page).read_text()
+        with mock.patch.object(cli.search_lifecycle, "recall_assessment", side_effect=auto_recall.RecallTimeout), \
+             mock.patch.object(cli.search_lifecycle, "declarations") as declarations:
+            with self.assertRaises(auto_recall.RecallTimeout):
+                cli.read_reference(self.vault, page, "current", 0, len(source), source,
+                                   cli.search_lifecycle.Budget(), {}, cli.search_lifecycle.Budget())
+            declarations.assert_not_called()
+
+        def slow_assessment(*args, **kwargs):
+            time.sleep(2)
+            self.fail("deadline did not interrupt assessment")
+
+        outcome = {}
+        with mock.patch.object(cli.search_lifecycle, "recall_assessment", side_effect=slow_assessment) as assessment, \
+             mock.patch.object(cli.search_lifecycle, "declarations") as declarations, \
+             mock.patch.object(auto_recall, "load_source", return_value=cli):
+            started = time.monotonic()
+            self.assertIsNone(auto_recall.recall(self.vault, QUERY, 5, 800, deadline=0.5, outcome=outcome))
+            self.assertLess(time.monotonic() - started, 1.5)
+            assessment.assert_called_once()
+            declarations.assert_not_called()
+            self.assertEqual(outcome["status"], "failed")
+
+    def test_unknown_stale_assessment_is_not_current_recall(self):
+        page = self.vault / "wiki/gateway-0.md"
+        page.write_text("---\ntype: note\nstatus: stable\nstale_after: invalid\n---\n\nquokka gateway 2024-01-01.\n")
+        self.build_index()
+        current = auto_recall.recall(self.vault, QUERY, 5, 1200)
+        self.assertNotIn("wiki/gateway-0.md", current)
+        historical = auto_recall.recall(self.vault, "quokka gateway 2024-01-01", 5, 1200)
+        self.assertIn("wiki/gateway-0.md", historical)
+        self.assertIn("current declaration: freshness unknown", historical)
+
+    def test_assessment_is_private_bounded_and_fail_closed(self):
+        cli = load_source("recall_private_test_cli", str(CLI))
+        with mock.patch.object(cli.READS_MODULE, "read_snapshot", wraps=cli.READS_MODULE.read_snapshot) as reads:
+            public = cli.search(self.vault, QUERY, 5, hybrid=False, fresh_only=True)
+            public_reads = reads.call_count
+            reads.reset_mock()
+            assessments = {}
+            private = cli.search(self.vault, QUERY, 5, hybrid=False, fresh_only=True, _recall_assessments=assessments)
+            self.assertEqual(reads.call_count, public_reads)
+        self.assertEqual(public, private)
+        self.assertEqual(len(assessments), 5)
+        self.assertTrue(all(value == {"status": None, "hasStaleAfter": False} for value in assessments.values()))
+        with mock.patch.object(cli.search_lifecycle, "recall_assessment", side_effect=ValueError("bad metadata")), \
+             mock.patch.object(auto_recall, "load_source", return_value=cli):
+            outcome = {}
+            self.assertIsNone(auto_recall.recall(self.vault, QUERY, 5, 800, outcome=outcome))
+            self.assertEqual(outcome["status"], "assessment-unavailable")
+        with mock.patch.object(cli.search_lifecycle, "MAX_FRONTMATTER_CHARS", 10), \
+             mock.patch.object(auto_recall, "load_source", return_value=cli):
+            self.assertIsNone(auto_recall.recall(self.vault, QUERY, 5, 800))
+
+    def test_hybrid_uses_only_same_hash_qualified_evidence_and_keeps_remainder(self):
+        def item(page, digest, text):
+            return {"path": page, "score": 3, "lineStart": 1, "lineEnd": 1, "excerpt": text,
+                    "readRef": {"page": page, "expectedHash": digest, "view": "current", "start": 0, "end": 10}}
+        a, b = item("wiki/a.md", "a" * 64, "bm25 a"), item("wiki/b.md", "b" * 64, "bm25 b")
+        a["_recallContext"] = "draft context"
+        changed = item("wiki/b.md", "c" * 64, "changed must not appear")
+        unwanted = item("wiki/deprecated.md", "d" * 64, "deprecated must not appear")
+        semantic = item("wiki/a.md", "a" * 64, "semantic context")
+        class CLI:
+            INDEX_MODULE = type("Index", (), {"state_file": staticmethod(lambda *_: self.root / "missing")})
+            RETRIEVAL_MODULE = type("Retrieval", (), {"DEFAULT_CHUNKS": "missing"})
+            @staticmethod
+            def search(*args, **kwargs):
+                return {"freshness": "current-by-hash", "fallback": "hybrid", "results": [changed, unwanted, semantic]}
+        outcome = {}
+        ordered = auto_recall._hybrid_order(CLI, self.vault, QUERY, {}, [a, b], time.monotonic(), 3, outcome)
+        self.assertEqual([x["path"] for x in ordered], ["wiki/a.md", "wiki/b.md"])
+        self.assertEqual(ordered[0]["excerpt"], "semantic context")
+        self.assertEqual(ordered[0]["_recallContext"], "draft context")
+        self.assertEqual(ordered[1]["excerpt"], "bm25 b")
+        self.assertEqual(outcome["hybrid"], "used")
+        signal = __import__("signal")
+        signal.setitimer(signal.ITIMER_REAL, 0)
+
+    def test_hybrid_recall_cannot_reintroduce_filtered_or_changed_sources(self):
+        def item(page, digest, text, score=4):
+            return {"path": page, "score": score, "lineStart": 1, "lineEnd": 1, "excerpt": text,
+                    "readRef": {"page": page, "expectedHash": digest * 64, "view": "current", "start": 0, "end": 10}}
+        current = item("wiki/current.md", "a", "lexical evidence")
+        deprecated = item("wiki/old.md", "b", "obsolete evidence")
+        below = item("wiki/below.md", "c", "below score", score=1)
+        changed = item("wiki/current.md", "d", "changed evidence")
+        semantic = item("wiki/current.md", "a", "semantic evidence")
+        class CLI:
+            INDEX_MODULE = type("Index", (), {"state_file": staticmethod(lambda *_: self.root / "missing")})
+            RETRIEVAL_MODULE = type("Retrieval", (), {"DEFAULT_CHUNKS": "missing"})
+            @staticmethod
+            def search(*args, **kwargs):
+                if kwargs.get("hybrid") is False:
+                    assessments = kwargs["_recall_assessments"]
+                    for entry, status in ((current, "draft"), (deprecated, "deprecated"), (below, "stable")):
+                        assessments[(entry["path"], entry["readRef"]["expectedHash"])] = {"status": status, "hasStaleAfter": False}
+                    return {"freshness": "current-by-hash", "view": "current", "results": [current, deprecated, below]}
+                return {"freshness": "current-by-hash", "fallback": "hybrid", "results": [deprecated, changed, below, semantic]}
+        with mock.patch.object(auto_recall, "load_source", return_value=CLI):
+            output = auto_recall.recall(self.vault, QUERY, 5, 800, hybrid_config={"features": {}})
+        self.assertIn("semantic evidence", output)
+        self.assertIn("draft context", output)
+        self.assertNotIn("obsolete evidence", output)
+        self.assertNotIn("changed evidence", output)
+        self.assertNotIn("below score", output)
+        self.assertEqual(output.count("readRef:"), 1)
+
     # -- fail-quiet paths ----------------------------------------------------
     def test_missing_index_injects_nothing_and_does_not_build_one(self):
         shutil.rmtree(self.vault / ".vault-meta")

@@ -968,7 +968,7 @@ def freshness(data: dict[str, Any], vault: Path, *, deep: bool = False) -> str:
         return "unknown"
 
 
-def read_reference(vault: Path, page: str, view: str, start: int, end: int, expected_source: str, metadata_budget=None) -> dict[str, Any]:
+def read_reference(vault: Path, page: str, view: str, start: int, end: int, expected_source: str, metadata_budget=None, recall_assessments=None, recall_budget=None) -> dict[str, Any]:
     """Attach a ref only when its safely-opened snapshot is the excerpt's source."""
     try:
         raw, digest = READS_MODULE.read_snapshot(vault, page)
@@ -977,6 +977,11 @@ def read_reference(vault: Path, page: str, view: str, start: int, end: int, expe
             return {}
         reference = {"sourceHash": digest, "readRef": {"page": page, "expectedHash": digest,
                      "view": view, "start": start, "end": end}}
+        if recall_assessments is not None:
+            try:
+                recall_assessments[(page, digest)] = search_lifecycle.recall_assessment(source, budget=recall_budget)
+            except Exception:
+                recall_assessments[(page, digest)] = None
         try:
             lifecycle = search_lifecycle.declarations(vault, page, source, budget=metadata_budget)
             if lifecycle:
@@ -1030,7 +1035,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
            ollama_url: str | None = None, ollama_model: str | None = None,
            timeout: float | None = None, config: dict[str, Any] | None = None,
            prompt_profile: str | None = None, *, fresh_only: bool = False, deadline_alarm: bool = False,
-           answer_window: bool = False) -> dict[str, Any]:
+           answer_window: bool = False, _recall_assessments=None) -> dict[str, Any]:
     """BM25 search, hybrid with cached semantic chunks when requested or, by default, when `features.semantic`
     is enabled in ``config`` (and the cache's model identity verifies). An explicit ``hybrid`` wins either way.
 
@@ -1126,6 +1131,13 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
             semantic_error = semantic_config["error"]
         safe = []
         metadata_budget = search_lifecycle.Budget()
+        recall_budget = search_lifecycle.Budget() if _recall_assessments is not None else None
+
+        def reference(page, view, start, end, source):
+            args = (vault, page, view, start, end, source, metadata_budget)
+            if _recall_assessments is not None:
+                args += (_recall_assessments, recall_budget)
+            return read_reference(*args)
         use_hybrid = bool(semantic and wants_hybrid and not date_match)
         if use_hybrid:
             lexical_rank = {page: rank for rank, (page, _) in enumerate(candidates, 1)}
@@ -1154,7 +1166,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
                             "lineStart": line_start, "lineEnd": max(line_start, line_end),
                             "charStart": start, "charEnd": end, "semanticScore": similarity,
                             **display}
-                    item.update(read_reference(vault, rel.as_posix(), "current", start, end, source_text, metadata_budget))
+                    item.update(reference(rel.as_posix(), "current", start, end, source_text))
                     safe.append(item)
                 else:
                     source_text = INDEX_MODULE.projection.read_source(source)
@@ -1164,7 +1176,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
                     lines = READS_MODULE._lines(source_text)
                     start = lines[line_start - 1][0]
                     end = lines[line_end - 1][1]
-                    item.update(read_reference(vault, rel.as_posix(), "current", start, end, source_text, metadata_budget))
+                    item.update(reference(rel.as_posix(), "current", start, end, source_text))
                     safe.append(item)
         result_limit = max(0, min(limit, 100))
         for page, score in ([] if use_hybrid else candidates):
@@ -1184,7 +1196,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
             lines = READS_MODULE._lines(source_text)
             start = lines[line_start - 1][0]
             end = lines[line_end - 1][1]
-            item.update(read_reference(vault, rel.as_posix(), "raw" if date_match else "current", start, end, source_text, metadata_budget))
+            item.update(reference(rel.as_posix(), "raw" if date_match else "current", start, end, source_text))
             safe.append(item)
         # Validate the parsed snapshot only after ranking and reading excerpts. A cache
         # replacement/deletion makes reusing that snapshot unsafe even if sources match.

@@ -198,6 +198,13 @@ The tracked test prints actual observations rather than asserting these baseline
 rankings, so it remains useful for comparing a later runtime. Metric arithmetic
 and failure handling are separately tested with controlled responses.
 
+A02a replay on `baa7a819e37c95e58408e62640fe0d81c90bdc14` plus the
+working-tree policy changes retained 1/2 negative false positives, 1/2 negative
+silence and 1/1 relevant hit at each checkpoint, with zero failures. Wrong-page
+injections were 1 at each checkpoint (previously 1 and 2). Search evidence labels
+and historical/correction hits were unchanged; these numbers do not establish
+replacement promotion, which remains separate work.
+
 The internal `recall_metrics(vault, cases)` helper accepts synthetic/reviewed
 cases with `id`, `query` and `acceptablePages`; an empty list explicitly expects
 silence. It counts negative injections and silence separately, positive hits and
@@ -205,9 +212,9 @@ silence separately, and any injected page outside the acceptable set as a wrong
 page. A failed, stale, pending or mismatched recall is excluded from judged
 counts and reported as failed, not silent. It captures the actual BM25 response and completed formatting result without
 reimplementing recall selection. A mismatch or missing successful search/format
-is a failure, not silence. A future intentional early abstention that bypasses
-formatting needs an explicit runtime outcome seam before it can be judged as
-silence. This instrumentation is process-local and not suitable for concurrent
+is a failure, not silence. The runtime reports whether policy and formatting
+completed: intentional exclusion can be silence, whereas a wholly unavailable
+lifecycle assessment is a failure. This instrumentation is process-local and not suitable for concurrent
 calls.
 It does not change the existing positive gold schema, CLI, runtime recall, or
 search. Ambiguous or incompletely reviewed negatives should not be labelled as

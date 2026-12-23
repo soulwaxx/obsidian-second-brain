@@ -250,3 +250,24 @@ def declarations(vault, page, source, *, now=None, budget=None):
         result['replacement'] = (_replacement(vault, page, value, budget) if isinstance(value, str) and len(value) <= MAX_PATH
                                  else {'declared': None, 'state': 'unsafe'})
     return result
+
+
+def recall_assessment(source, *, budget):
+    """Assess only bounded authored frontmatter from an already hash-bound source."""
+    try:
+        # A plain legacy page is different from an authored but incomplete or
+        # malformed frontmatter block. Check only the opening, before any cap.
+        if not source.lstrip("\ufeff").startswith("---"):
+            return {"status": None, "hasStaleAfter": False}
+        block = _frontmatter_source(source, budget)
+        if block is None:
+            return None
+        metadata, error = freshness._VALIDATOR._parse_frontmatter_yaml(block)
+        if error or not isinstance(metadata, dict):
+            return None
+        status = metadata.get('status')
+        if 'status' in metadata and (not isinstance(status, str) or status not in {'draft', 'stable', 'deprecated'}):
+            return None
+        return {'status': status, 'hasStaleAfter': 'stale_after' in metadata}
+    except (OSError, ValueError, UnicodeError, OverflowError, RecursionError):
+        return None

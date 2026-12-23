@@ -532,15 +532,27 @@ contact the configured loopback endpoint. (The index itself is
 rebuilt at session start when missing or stale, see
 [Local retrieval](#local-retrieval); the prompt hook never does it.)
 
+For current prompts recall considers up to 20 ranked BM25 candidates above the
+existing score threshold. It excludes authored `deprecated` pages and pages whose
+bounded lifecycle assessment fails; plain Markdown without a leading `---` (after
+an optional BOM), or a successfully parsed page with no `status`, remains eligible.
+A leading `---` is treated conservatively as possible frontmatter: malformed,
+unclosed or capped blocks are not treated as plain legacy. Draft and stale excerpts are labelled as context. Pages whose declared freshness
+cannot be assessed are excluded from current recall. An ISO-date query retains the historical raw view;
+its excerpt is labelled historical and its lifecycle labels describe current
+source declarations, not historical status. Labels are advisory, not a correctness
+guarantee. Replacement promotion is not yet provided by this policy.
+
 Hybrid recall runs inside the same 3-second deadline. The BM25 result is computed
 first; the hybrid attempt then gets what is left of the deadline minus half a second
 (and never more than `queryTimeout`), and only reorders the BM25 candidates that
-reach the minimum score, using the semantic cache and the same model-identity check
+reach the minimum score and lifecycle policy, with the same bound source hash, using the semantic cache and the same model-identity check
 as `search`. A hybrid failure, an unverified model, a missing cache or a timeout keeps
 the BM25 result, so a prompt without lexical signal still recalls nothing and a
 hung Ollama is interrupted by the script timer, subject to uninterruptible operations.
 The BM25 block is formatted before the hybrid attempt and is the script’s fallback
-for a hybrid failure or timeout. Reading the cache
+for a hybrid failure or timeout; explicit stale or pending invalidation discards it.
+Eligible BM25 candidates omitted by hybrid remain available after its results. Reading the cache
 is one uninterruptible `json.loads`, which no timer can cut short, so the hybrid
 attempt is skipped (BM25 result, no error) when `chunks.json` is larger than the
 remaining budget can parse, at 24 MiB per second of budget (about 60 MB with the

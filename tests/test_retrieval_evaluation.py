@@ -118,6 +118,7 @@ class EvaluationTests(unittest.TestCase):
         item = {"path": "wiki/example.md", "score": 3, "lineStart": 1, "lineEnd": 1,
                 "excerpt": "Synthetic excerpt.", "readRef": {"page": "wiki/example.md"}}
         def search(vault, query, *args, **kwargs):
+            kwargs.get("_recall_assessments", {})[("wiki/example.md", None)] = {"status": None, "hasStaleAfter": False}
             if query == "failure":
                 raise RuntimeError("failed search")
             return {"freshness": "current-by-hash", "fallback": "bm25", "results": [] if query == "none" else [item]}
@@ -144,6 +145,7 @@ class EvaluationTests(unittest.TestCase):
 
         def selected_recall(vault, query, max_results, token_budget, **kwargs):
             found = E.RECALL.load_source("fixture", "unused").search(vault, query, max_results)
+            kwargs["outcome"]["status"] = "completed"
             return E.RECALL.format_recall(found["results"][1:], token_budget)
 
         with patch.object(E.CLI, "search", return_value=response), \
@@ -163,6 +165,24 @@ class EvaluationTests(unittest.TestCase):
             result = E.recall_metrics(Path("."), cases)
         self.assertEqual(result["summary"]["failed"], 1)
         self.assertIsNone(result["cases"][0]["silence"])
+
+    def test_recall_assessment_failure_is_not_silence(self):
+        item = {"path": "wiki/example.md", "score": 3, "lineStart": 1, "lineEnd": 1,
+                "excerpt": "Synthetic excerpt.", "readRef": {"page": "wiki/example.md", "expectedHash": "a" * 64}}
+        response = {"freshness": "current-by-hash", "fallback": "bm25", "results": [item]}
+        cases = [{"id": "negative", "query": "synthetic", "acceptablePages": []}]
+        with patch.object(E.CLI, "search", return_value=response):
+            result = E.recall_metrics(Path("."), cases)
+        self.assertEqual(result["summary"]["failed"], 1)
+        self.assertIsNone(result["cases"][0]["silence"])
+
+        def deprecated(*args, **kwargs):
+            kwargs["_recall_assessments"][("wiki/example.md", "a" * 64)] = {"status": "deprecated", "hasStaleAfter": False}
+            return response
+        with patch.object(E.CLI, "search", side_effect=deprecated):
+            result = E.recall_metrics(Path("."), cases)
+        self.assertEqual(result["summary"]["failed"], 0)
+        self.assertEqual(result["summary"]["negativeSilence"], 1)
 
     def test_exact_metrics_and_cutoff(self):
         results = [{"path": page} for page in ["wiki/x.md", "wiki/a.md", "wiki/b.md"]]
