@@ -202,8 +202,29 @@ A02a replay on `baa7a819e37c95e58408e62640fe0d81c90bdc14` plus the
 working-tree policy changes retained 1/2 negative false positives, 1/2 negative
 silence and 1/1 relevant hit at each checkpoint, with zero failures. Wrong-page
 injections were 1 at each checkpoint (previously 1 and 2). Search evidence labels
-and historical/correction hits were unchanged; these numbers do not establish
-replacement promotion, which remains separate work.
+and historical/correction hits were unchanged; those numbers did not establish
+replacement promotion.
+
+A02b routes evidence from a lexical-qualified deprecated source through its
+indexed, safely read replacement chain, preferring only a terminal explicitly
+declared stable with no stale or unknown declared freshness. The terminal's own
+excerpt and hash-bound reference may be used even outside the BM25 pool; this
+does not change public search ranking or qualify that terminal for hybrid
+scoring. Historical queries retain their raw evidence routing. A confirmed stale
+or pending snapshot discards recall; unavailable or timed-out optional work
+retains the formatted policy-filtered fallback, never the deprecated page. After
+hybrid, an unavailable generation check also prevents emission of an old
+promotion.
+
+The bounded synthetic tests cover both in-pool and outside-pool terminals. In
+the 66-page auto-recall fixture they count one ranked query and two freshness
+scans for successful promotion (initial plus one optional whole-index scan);
+multiple candidates share that second scan. A deprecated result without an
+actionable local declaration performs no optional traversal or validation.
+These operation counts are fixture-specific, not a general latency or quality
+claim. The A04 replay after A02b retained the A02a figures above: 1/2 negative
+false positives and 1/1 relevant hit at each checkpoint, zero failures, and one
+wrong-page injection at each checkpoint. The original baseline table is unchanged.
 
 The internal `recall_metrics(vault, cases)` helper accepts synthetic/reviewed
 cases with `id`, `query` and `acceptablePages`; an empty list explicitly expects

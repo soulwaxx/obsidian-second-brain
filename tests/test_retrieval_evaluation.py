@@ -114,6 +114,28 @@ class EvaluationTests(unittest.TestCase):
             if os.environ.get("A04_REPORT") == "1":
                 print("A04_BASELINE=" + json.dumps(reports, sort_keys=True))
 
+    def test_recall_metrics_replacement_in_and_out_of_lexical_pool(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.enterContext(patch.dict(os.environ, {"HOME": str(root), "XDG_STATE_HOME": str(root / "state"),
+                                                     "OBSIDIAN_AGENT_CONFIG": str(root / "missing.json")}, clear=False))
+            vault = root / "vault"
+            (vault / "wiki").mkdir(parents=True)
+            for i in range(40):
+                (vault / f"wiki/filler-{i}.md").write_text("# Background\nCommon notes.\n")
+            (vault / "wiki/old.md").write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: /new.md\n---\n\nzinnia quota zinnia quota.\n")
+            target = vault / "wiki/new.md"
+            for body in ("independent current evidence", "zinnia quota current evidence"):
+                with self.subTest(body=body):
+                    target.write_text("---\ntype: note\nstatus: stable\n---\n\n" + body + ".\n")
+                    E.CLI.INDEX_MODULE.build(vault)
+                    result = E.recall_metrics(vault, [{"id": "replacement", "query": "zinnia quota",
+                                                     "acceptablePages": ["wiki/new.md"]}], max_results=1)
+                    self.assertEqual(result['summary']['failed'], 0)
+                    self.assertEqual(result['cases'][0]['pages'], ['wiki/new.md'])
+                    self.assertTrue(result['cases'][0]['relevantHit'])
+                    self.assertFalse(result['cases'][0]['wrongPageInjection'])
+
     def test_recall_metrics_exact_counts_and_failure(self):
         item = {"path": "wiki/example.md", "score": 3, "lineStart": 1, "lineEnd": 1,
                 "excerpt": "Synthetic excerpt.", "readRef": {"page": "wiki/example.md"}}

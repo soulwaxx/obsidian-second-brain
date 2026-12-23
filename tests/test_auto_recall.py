@@ -545,6 +545,263 @@ class AutoRecallTests(unittest.TestCase):
         self.assertNotIn("below score", output)
         self.assertEqual(output.count("readRef:"), 1)
 
+    def test_replacement_in_and_out_of_pool_has_own_bound_reference(self):
+        cli = load_source("recall_replacement_cli", str(CLI))
+        old = self.vault / "wiki/gateway-0.md"
+        target = self.vault / "wiki/replacement.md"
+        for in_pool in (False, True):
+            with self.subTest(in_pool=in_pool):
+                old.write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: /replacement.md\n---\n\nquokka gateway old evidence.\n")
+                body = "quokka gateway " if in_pool else "new independent "
+                target.write_text("---\ntype: note\nstatus: stable\n---\n\n" + body + "terminal evidence.\n")
+                self.build_index()
+                before = tree_snapshot(self.vault, self.config)
+                with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+                     mock.patch.object(cli.INDEX_MODULE, "query_groups", wraps=cli.INDEX_MODULE.query_groups) as ranked, \
+                     mock.patch.object(cli.INDEX_MODULE, "source_freshness", wraps=cli.INDEX_MODULE.source_freshness) as scans, \
+                     mock.patch.object(cli.search_lifecycle, "_replacement", side_effect=AssertionError("eager traversal")):
+                    text = auto_recall.recall(self.vault, QUERY, 5, 1600)
+                self.assertEqual(ranked.call_count, 1)
+                self.assertEqual(scans.call_count, 2)  # initial plus one optional whole-index scan
+                self.assertEqual(text.count("wiki/replacement.md (lines"), 1)
+                self.assertNotIn("wiki/gateway-0.md (lines", text)
+                self.assertIn("terminal evidence", text)
+                refline = next(line for line in text.splitlines() if '"page":"wiki/replacement.md"' in line)
+                ref = json.loads(refline.split("readRef: ", 1)[1])
+                self.assertEqual(ref['expectedHash'], hashlib.sha256(target.read_bytes()).hexdigest())
+                self.assertEqual(ref['view'], 'current')
+                self.assertIn('terminal evidence', target.read_text()[ref['start']:ref['end']])
+                self.assertEqual(tree_snapshot(self.vault, self.config), before)
+
+    def test_replacement_chain_requires_indexed_stable_fresh_terminal(self):
+        cli = load_source("recall_chain_cli", str(CLI))
+        old = self.vault / "wiki/gateway-0.md"
+        middle = self.vault / "wiki/middle.md"
+        terminal = self.vault / "wiki/terminal.md"
+        old.write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: /middle.md\n---\n\nquokka gateway old.\n")
+        middle.write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: /terminal.md\n---\n\nintermediate.\n")
+        for declaration, expected in (("status: stable\n", True),
+                                      ("status: stable\nstale_after: 2999-01-01\n", True), ("status: draft\n", False),
+                                      ("", False), ("status: stable\nstale_after: 2000-01-01\n", False),
+                                      ("status: stable\nstale_after: invalid\n", False)):
+            with self.subTest(declaration=declaration):
+                terminal.write_text("---\ntype: note\n" + declaration + "---\n\nterminal evidence.\n")
+                self.build_index()
+                with mock.patch.object(auto_recall, "load_source", return_value=cli):
+                    text = auto_recall.recall(self.vault, QUERY, 5, 1600)
+                self.assertEqual("wiki/terminal.md (lines" in text, expected)
+                self.assertNotIn("wiki/gateway-0.md (lines", text)
+        # A hash mismatch in an intermediate hop fails even if the global scan is mocked fresh.
+        terminal.write_text("---\ntype: note\nstatus: stable\n---\n\nterminal evidence.\n")
+        self.build_index()
+        original = cli.recall_terminal_item
+        def changed(vault, query, item, snapshot, budget):
+            snapshot['data']['sourceHashes']['wiki/middle.md'] = '0' * 64
+            return original(vault, query, item, snapshot, budget)
+        with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+             mock.patch.object(cli, "recall_terminal_item", side_effect=changed):
+            text = auto_recall.recall(self.vault, QUERY, 5, 1600)
+        self.assertIsNone(text)
+
+    def test_replacement_validation_failure_and_common_path_cost(self):
+        cli = load_source("recall_validation_cli", str(CLI))
+        old = self.vault / "wiki/gateway-0.md"
+        terminal = self.vault / "wiki/terminal.md"
+        old.write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: /terminal.md\n---\n\nquokka gateway.\n")
+        terminal.write_text("---\ntype: note\nstatus: stable\n---\n\nterminal.\n")
+        self.build_index()
+        for state, silent in (("stale", True), ("pending-content", True), ("unknown", False)):
+            with self.subTest(state=state), mock.patch.object(auto_recall, "load_source", return_value=cli), \
+                 mock.patch.object(cli, "recall_snapshot_state", side_effect=["current-by-stat", "current-by-stat", state]):
+                text = auto_recall.recall(self.vault, QUERY, 5, 1600)
+                self.assertEqual(text is None, silent)
+                if text:
+                    self.assertNotIn("wiki/terminal.md (lines", text)
+                    self.assertNotIn("wiki/gateway-0.md (lines", text)
+        with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+             mock.patch.object(cli, "recall_terminal_item", side_effect=auto_recall.RecallTimeout):
+            text = auto_recall.recall(self.vault, QUERY, 5, 1600)
+            self.assertIn("wiki/gateway-1.md", text)
+            self.assertNotIn("wiki/gateway-0.md", text)
+        old.write_text("---\ntype: note\nstatus: stable\n---\n\nquokka gateway.\n")
+        self.build_index()
+        with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+             mock.patch.object(cli, "recall_snapshot_state") as validation, \
+             mock.patch.object(cli.search_lifecycle, "_replacement", side_effect=AssertionError("eager traversal")):
+            self.assertIsNotNone(auto_recall.recall(self.vault, QUERY, 5, 1600))
+            validation.assert_not_called()
+
+    def test_replacement_pending_or_changed_index_during_resolution_discards_fallback(self):
+        cli = load_source("recall_race_cli", str(CLI))
+        old = self.vault / "wiki/gateway-0.md"
+        old.write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: /missing.md\n---\n\nquokka gateway.\n")
+        self.build_index()
+        for state in ("pending-refresh", "stale"):
+            with self.subTest(state=state), mock.patch.object(auto_recall, "load_source", return_value=cli), \
+                 mock.patch.object(cli, "recall_terminal_item", return_value=None), \
+                 mock.patch.object(cli, "recall_snapshot_state", side_effect=["current-by-stat", state]):
+                self.assertIsNone(auto_recall.recall(self.vault, QUERY, 5, 1600))
+
+    def test_deprecated_without_local_actionable_declaration_skips_optional_work(self):
+        cli = load_source("recall_candidate_screen_cli", str(CLI))
+        old = self.vault / "wiki/gateway-0.md"
+        declarations = ("", "superseded_by: ''\n", "superseded_by: []\n",
+                        "superseded_by: [invalid\n", "superseded_by: https://example.com/new.md\n",
+                        "superseded_by: //example.com/new.md\n", "superseded_by: ../../outside.md\n",
+                        "superseded_by: '%ZZ.md'\n", "superseded_by: '#section'\n")
+        for declaration in declarations:
+            with self.subTest(declaration=declaration):
+                old.write_text("---\ntype: note\nstatus: deprecated\n" + declaration + "---\n\nquokka gateway.\n")
+                self.build_index()
+                with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+                     mock.patch.object(cli, "recall_terminal_item") as terminal, \
+                     mock.patch.object(cli, "recall_snapshot_state") as validation, \
+                     mock.patch.object(cli.INDEX_MODULE, "source_freshness", wraps=cli.INDEX_MODULE.source_freshness) as scans:
+                    text = auto_recall.recall(self.vault, QUERY, 5, 1600)
+                self.assertIn("wiki/gateway-1.md", text)
+                self.assertNotIn("wiki/gateway-0.md", text)
+                terminal.assert_not_called()
+                validation.assert_not_called()
+                self.assertEqual(scans.call_count, 1)
+
+    def test_hybrid_generation_or_pending_change_after_real_promotion(self):
+        cli = load_source("recall_hybrid_generation_cli", str(CLI))
+        (self.vault / "wiki/gateway-0.md").write_text(
+            "---\ntype: note\nstatus: deprecated\nsuperseded_by: /terminal.md\n---\n\nquokka gateway.\n")
+        (self.vault / "wiki/terminal.md").write_text(
+            "---\ntype: note\nstatus: stable\n---\n\nreplacement evidence.\n")
+        for transition in ("generation", "generation-fallback", "pending", "unknown", "timeout"):
+            with self.subTest(transition=transition):
+                state_file = self.vault / ".vault-meta/lifecycle/state.json"
+                if state_file.exists():
+                    state_file.unlink()
+                self.build_index()
+                in_hybrid = False
+                original_state = cli.recall_snapshot_state
+                terminals = []
+                original_terminal = cli.recall_terminal_item
+                def resolve(*args, **kwargs):
+                    result = original_terminal(*args, **kwargs)
+                    terminals.append(result)
+                    return result
+                def check(vault, snapshot, **kwargs):
+                    if in_hybrid and transition == "unknown":
+                        return "unknown"
+                    return original_state(vault, snapshot, **kwargs)
+                def hybrid(_cli, _vault, _query, _config, pool, *_rest):
+                    nonlocal in_hybrid
+                    in_hybrid = True
+                    if transition in {"generation", "generation-fallback"}:
+                        index = cli.state_location(self.vault, cli.DEFAULT_INDEX, "retrieval")[0]
+                        replacement = index.with_suffix('.swap')
+                        replacement.write_bytes(index.read_bytes())
+                        replacement.replace(index)
+                    elif transition == "pending":
+                        state_file.parent.mkdir(parents=True, exist_ok=True)
+                        state_file.write_text(json.dumps({"version": 1, "vault": str(self.vault), "pending": {},
+                                                         "retrieval": {"owner": "test", "token": "retry", "reason": "refresh pending"}}))
+                    elif transition == "timeout":
+                        raise auto_recall.RecallTimeout()
+                    return None if transition == "generation-fallback" else pool
+                with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+                     mock.patch.object(cli, "recall_terminal_item", side_effect=resolve) as terminal, \
+                     mock.patch.object(cli, "recall_snapshot_state", side_effect=check) as states, \
+                     mock.patch.object(auto_recall, "_hybrid_order", side_effect=hybrid):
+                    text = auto_recall.recall(self.vault, QUERY, 5, 1600, hybrid_config={"features": {}})
+                self.assertTrue(in_hybrid)
+                self.assertGreater(terminal.call_count, 0)
+                self.assertTrue(any(item and item['path'] == 'wiki/terminal.md' for item in terminals))
+                self.assertGreaterEqual(states.call_count, 3)
+                self.assertEqual(sum(bool(c.kwargs.get('whole_index')) for c in states.call_args_list), 1)
+                if transition in {"generation", "generation-fallback", "pending"}:
+                    self.assertIsNone(text)
+                else:
+                    self.assertIn("wiki/gateway-1.md", text)
+                    self.assertNotIn("wiki/terminal.md", text)
+                    self.assertNotIn("wiki/gateway-0.md", text)
+
+    def test_replacement_is_after_fallback_and_never_qualifies_for_hybrid(self):
+        cli = load_source("recall_hybrid_replacement_cli", str(CLI))
+        (self.vault / "wiki/gateway-0.md").write_text(
+            "---\ntype: note\nstatus: deprecated\nsuperseded_by: /terminal.md\n---\n\nquokka gateway.\n")
+        (self.vault / "wiki/terminal.md").write_text("---\ntype: note\nstatus: stable\n---\n\nindependent replacement evidence.\n")
+        self.build_index()
+        original = cli.recall_terminal_item
+        formatted = []
+        def render(*args, **kwargs):
+            formatted.append(True)
+            return real_format(*args, **kwargs)
+        def resolve(*args, **kwargs):
+            self.assertTrue(formatted, "fallback must be formatted before traversal")
+            return original(*args, **kwargs)
+        real_format = auto_recall.format_recall
+        def hybrid(_cli, _vault, _query, _config, pool, *_rest):
+            paths = [item['path'] for item in pool]
+            self.assertNotIn('wiki/terminal.md', paths)
+            self.assertNotIn('wiki/gateway-0.md', paths)
+            return pool
+        with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+             mock.patch.object(auto_recall, "format_recall", side_effect=render), \
+             mock.patch.object(cli, "recall_terminal_item", side_effect=resolve), \
+             mock.patch.object(auto_recall, "_hybrid_order", side_effect=hybrid):
+            text = auto_recall.recall(self.vault, QUERY, 5, 800, hybrid_config={"features": {}})
+        self.assertIn('wiki/terminal.md', text)
+        self.assertLessEqual(len(text), 800 * auto_recall.CHARS_PER_TOKEN)
+
+    def test_multiple_candidates_share_one_optional_index_scan(self):
+        cli = load_source("recall_shared_scan_cli", str(CLI))
+        for i in range(2):
+            (self.vault / f"wiki/gateway-{i}.md").write_text(
+                f"---\ntype: note\nstatus: deprecated\nsuperseded_by: /terminal-{i}.md\n---\n\nquokka gateway.\n")
+            (self.vault / f"wiki/terminal-{i}.md").write_text(
+                "---\ntype: note\nstatus: stable\n---\n\nreplacement evidence.\n")
+        self.build_index()
+        with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+             mock.patch.object(cli, "recall_snapshot_state", wraps=cli.recall_snapshot_state) as check:
+            text = auto_recall.recall(self.vault, QUERY, 5, 1600)
+        self.assertIn("wiki/terminal-0.md", text)
+        self.assertIn("wiki/terminal-1.md", text)
+        self.assertEqual(sum(bool(c.kwargs.get('whole_index')) for c in check.call_args_list), 1)
+
+    def test_replacement_source_must_be_lexically_qualified_and_link_safe(self):
+        cli = load_source("recall_link_safety_cli", str(CLI))
+        old = self.vault / "wiki/gateway-0.md"
+        terminal = self.vault / "wiki/terminal.md"
+        terminal.write_text("---\ntype: note\nstatus: stable\n---\n\nterminal only.\n")
+        for link in ("/missing.md", "/gateway-0.md", "/shortcut.md"):
+            with self.subTest(link=link):
+                shortcut = self.vault / "wiki/shortcut.md"
+                if link == "/shortcut.md":
+                    shortcut.symlink_to(terminal)
+                old.write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: " + link + "\n---\n\nquokka gateway.\n")
+                self.build_index()
+                with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+                     mock.patch.object(cli, "recall_snapshot_state", wraps=cli.recall_snapshot_state) as check:
+                    text = auto_recall.recall(self.vault, QUERY, 5, 1600)
+                self.assertNotIn("wiki/terminal.md (lines", text)
+                self.assertFalse(any(c.kwargs.get('whole_index') for c in check.call_args_list))
+                if shortcut.is_symlink():
+                    shortcut.unlink()
+        old.write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: /terminal.md\n---\n\nunrelated material.\n")
+        self.build_index()
+        with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+             mock.patch.object(cli, "recall_terminal_item") as resolve:
+            auto_recall.recall(self.vault, QUERY, 5, 1600)
+            resolve.assert_not_called()
+
+    def test_replacement_uses_raw_digest_for_non_utf8_terminal(self):
+        cli = load_source("recall_raw_digest_cli", str(CLI))
+        (self.vault / "wiki/gateway-0.md").write_text(
+            "---\ntype: note\nstatus: deprecated\nsuperseded_by: /terminal.md\n---\n\nquokka gateway.\n")
+        terminal = self.vault / "wiki/terminal.md"
+        terminal.write_bytes(b"---\ntype: note\nstatus: stable\n---\n\nterminal \xff evidence.\n")
+        self.build_index()
+        with mock.patch.object(auto_recall, "load_source", return_value=cli):
+            text = auto_recall.recall(self.vault, QUERY, 5, 1600)
+        line = next(line for line in text.splitlines() if '"page":"wiki/terminal.md"' in line)
+        ref = json.loads(line.split("readRef: ", 1)[1])
+        self.assertEqual(ref['expectedHash'], hashlib.sha256(terminal.read_bytes()).hexdigest())
+
     # -- fail-quiet paths ----------------------------------------------------
     def test_missing_index_injects_nothing_and_does_not_build_one(self):
         shutil.rmtree(self.vault / ".vault-meta")

@@ -79,7 +79,7 @@ def _verify_missing(vault, root, opened, names, budget):
             os.close(fd)
 
 
-def _lookup(vault, relative, budget, *, root_index=False):
+def _lookup(vault, relative, budget, *, root_index=False, snapshot=False):
     """Resolve by path-component identity, without following directory symlinks."""
     parts = relative.split('/')
     if len(parts) > MAX_COMPONENTS or any(not p or p.startswith('.') for p in parts):
@@ -113,8 +113,9 @@ def _lookup(vault, relative, budget, *, root_index=False):
             if i < len(parts) - 1:
                 opened.append(reads._open_dir(opened[-1], name))
         page = 'wiki/' + '/'.join(actual)
-        raw, _ = reads.read_snapshot(vault, page, budget=budget, allow_root_index=root_index)
-        return 'resolved', (page, raw.decode('utf-8', errors='replace'))
+        raw, digest = reads.read_snapshot(vault, page, budget=budget, allow_root_index=root_index)
+        text = raw.decode('utf-8', errors='replace')
+        return 'resolved', (page, text, digest) if snapshot else (page, text)
     except reads.ReadLimit:
         return 'cap', None
     except (OSError, ValueError) as exc:
@@ -158,7 +159,7 @@ def _frontmatter_source(source, budget):
     return block
 
 
-def _target(vault, page, value, budget):
+def _target(vault, page, value, budget, *, snapshot=False):
     if not isinstance(value, str) or not value.strip() or len(value) > MAX_PATH:
         return 'unsafe', None
     value = value.strip()
@@ -174,11 +175,11 @@ def _target(vault, page, value, budget):
     relative = posixpath.normpath(target.lstrip('/') if rooted else posixpath.join(posixpath.dirname(source), target))
     if relative == '..' or relative.startswith('../'):
         return 'external', None
-    result, found = _lookup(vault, relative, budget)
+    result, found = _lookup(vault, relative, budget, snapshot=snapshot)
     if result == 'missing' and not rooted:
         fallback = posixpath.normpath(target)
         if fallback != relative and fallback != '..' and not fallback.startswith('../'):
-            return _lookup(vault, fallback, budget)
+            return _lookup(vault, fallback, budget, snapshot=snapshot)
     return result, found
 
 
@@ -218,7 +219,7 @@ def _replacement(vault, page, declared, budget):
     return result
 
 
-def declarations(vault, page, source, *, now=None, budget=None):
+def declarations(vault, page, source, *, now=None, budget=None, replacements=True):
     """The caller must first bind source to the search result's safely read hash."""
     budget = budget or Budget()
     frontmatter = _frontmatter_source(source, budget)
@@ -245,14 +246,35 @@ def declarations(vault, page, source, *, now=None, budget=None):
                 stale = expiry < instant.date()
             state = 'stale' if stale else 'current-through-as-of'
         result['staleAfter'] = {'declared': text if text is None or len(text) <= 1024 else None, 'state': state}
-    if 'superseded_by' in metadata and metadata['superseded_by'] not in (None, ''):
+    if replacements and 'superseded_by' in metadata and metadata['superseded_by'] not in (None, ''):
         value = metadata['superseded_by']
         result['replacement'] = (_replacement(vault, page, value, budget) if isinstance(value, str) and len(value) <= MAX_PATH
                                  else {'declared': None, 'state': 'unsafe'})
     return result
 
 
-def recall_assessment(source, *, budget):
+def _recall_candidate(page, value):
+    """Cheap syntax screen only; guarded hash-bound traversal is authoritative."""
+    if not isinstance(value, str) or not value.strip() or len(value) > MAX_PATH:
+        return False
+    value = value.strip()
+    if _URI.match(value) or value.startswith('//') or re.search(r'%(?![0-9a-fA-F]{2})', value):
+        return False
+    target = unquote(value.split('#', 1)[0]).replace('\\', '/')
+    if not target or target.endswith('/') or '\x00' in target or _URI.match(target) or target.startswith('//'):
+        return False
+    if any(p.startswith('.') and p not in {'.', '..'} for p in target.split('/')):
+        return False
+    source = page.removeprefix('wiki/')
+    relative = posixpath.normpath(target.lstrip('/') if target.startswith('/') else posixpath.join(posixpath.dirname(source), target))
+    parts = relative.split('/')
+    return (len(parts) <= MAX_COMPONENTS and not relative.startswith('../') and relative != '..'
+            and all(p and not p.startswith('.') for p in parts)
+            and parts[-1].casefold().endswith('.md')
+            and parts[-1].casefold() not in {'index.md', 'log.md', '_plan.md'})
+
+
+def recall_assessment(source, *, budget, page=None):
     """Assess only bounded authored frontmatter from an already hash-bound source."""
     try:
         # A plain legacy page is different from an authored but incomplete or
@@ -268,6 +290,51 @@ def recall_assessment(source, *, budget):
         status = metadata.get('status')
         if 'status' in metadata and (not isinstance(status, str) or status not in {'draft', 'stable', 'deprecated'}):
             return None
-        return {'status': status, 'hasStaleAfter': 'stale_after' in metadata}
+        result = {'status': status, 'hasStaleAfter': 'stale_after' in metadata}
+        if page is not None and status == 'deprecated' and _recall_candidate(page, metadata.get('superseded_by')):
+            result['replacementCandidate'] = True
+        return result
     except (OSError, ValueError, UnicodeError, OverflowError, RecursionError):
         return None
+
+
+class RecallSnapshotStale(Exception):
+    """A guarded indexed source demonstrably differs from the search snapshot."""
+
+
+def recall_terminal(vault, page, expected_hash, hashes, *, budget):
+    """Resolve a chain only from guarded snapshots bound to this index generation."""
+    state, found = _lookup(vault, page.removeprefix('wiki/'), budget, snapshot=True)
+    if state != 'resolved' or found[0] != page or page not in hashes:
+        return None
+    if found[2] != expected_hash or hashes[page] != expected_hash:
+        raise RecallSnapshotStale()
+    seen = set()
+    for hop in range(MAX_REPLACEMENTS + 1):
+        page, source, digest = found
+        if _key(page) in seen or page not in hashes:
+            return None
+        if hashes[page] != digest:
+            raise RecallSnapshotStale()
+        seen.add(_key(page))
+        assessment = recall_assessment(source, budget=budget)
+        if assessment is None or (hop == 0 and assessment['status'] != 'deprecated'):
+            return None
+        block = _frontmatter_source(source, budget)
+        metadata, error = freshness._VALIDATOR._parse_frontmatter_yaml(block or '')
+        if error or not isinstance(metadata, dict):
+            return None
+        value = metadata.get('superseded_by')
+        if value is None or value == '':
+            if hop == 0 or assessment['status'] != 'stable':
+                return None
+            declared = declarations(vault, page, source, budget=budget, replacements=False)
+            if assessment['hasStaleAfter'] and declared.get('staleAfter', {}).get('state') != 'current-through-as-of':
+                return None
+            return page, source, digest
+        if hop == MAX_REPLACEMENTS:
+            return None
+        state, found = _target(vault, page, value, budget, snapshot=True)
+        if state != 'resolved':
+            return None
+    return None

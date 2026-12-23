@@ -271,6 +271,10 @@ def recall_metrics(vault, cases, *, max_results=3, token_budget=2000, deadline=1
         observed = {}
 
         class CapturedCLI:
+            search_lifecycle = CLI.search_lifecycle
+            recall_snapshot_state = staticmethod(CLI.recall_snapshot_state)
+            recall_terminal_item = staticmethod(CLI.recall_terminal_item)
+
             @staticmethod
             def search(*args, **kwargs):
                 try:
@@ -286,7 +290,7 @@ def recall_metrics(vault, cases, *, max_results=3, token_budget=2000, deadline=1
         def captured_format(*args, **kwargs):
             value = original_format(*args, **kwargs)
             observed["formatted"] = True
-            observed["formattedText"] = value
+            observed.setdefault("formattedTexts", []).append(value)
             return value
 
         outcome = {}
@@ -304,7 +308,9 @@ def recall_metrics(vault, cases, *, max_results=3, token_budget=2000, deadline=1
                           response.get("reason", "").startswith("retrieval unavailable")))
         # Judge the actual completed format call; never duplicate runtime selection.
         try:
-            valid = valid and text == observed.get("formattedText")
+            formatted = observed.get("formattedTexts", [])
+            valid = valid and ((text in formatted) if text is not None
+                               else bool(formatted) and all(value is None for value in formatted))
             refs = [json.loads(line.strip()[len("readRef: "):]) for line in text.splitlines()
                     if line.strip().startswith("readRef: ")] if text else []
             pages = [ref["page"] for ref in refs]

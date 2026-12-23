@@ -979,11 +979,11 @@ def read_reference(vault: Path, page: str, view: str, start: int, end: int, expe
                      "view": view, "start": start, "end": end}}
         if recall_assessments is not None:
             try:
-                recall_assessments[(page, digest)] = search_lifecycle.recall_assessment(source, budget=recall_budget)
+                recall_assessments[(page, digest)] = search_lifecycle.recall_assessment(source, budget=recall_budget, page=page)
             except Exception:
                 recall_assessments[(page, digest)] = None
         try:
-            lifecycle = search_lifecycle.declarations(vault, page, source, budget=metadata_budget)
+            lifecycle = search_lifecycle.declarations(vault, page, source, budget=metadata_budget, replacements=recall_assessments is None)
             if lifecycle:
                 reference["lifecycle"] = lifecycle
         except (OSError, ValueError, UnicodeError, OverflowError, RecursionError):
@@ -1035,7 +1035,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
            ollama_url: str | None = None, ollama_model: str | None = None,
            timeout: float | None = None, config: dict[str, Any] | None = None,
            prompt_profile: str | None = None, *, fresh_only: bool = False, deadline_alarm: bool = False,
-           answer_window: bool = False, _recall_assessments=None) -> dict[str, Any]:
+           answer_window: bool = False, _recall_assessments=None, _recall_snapshot=None) -> dict[str, Any]:
     """BM25 search, hybrid with cached semantic chunks when requested or, by default, when `features.semantic`
     is enabled in ``config`` (and the cache's model identity verifies). An explicit ``hybrid`` wins either way.
 
@@ -1214,6 +1214,8 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
         if fresh_only and freshness_state not in {"current-by-hash", "current-by-stat"}:
             response["freshness"] = freshness_state
             return response
+        if _recall_snapshot is not None:
+            _recall_snapshot.update({"index": index, "identity": index_identity, "data": data})
         response.update({"results": safe, "fallback": ("hybrid" if use_hybrid else "bm25") if safe else "navigation",
                          "freshness": freshness_state, "reason": None if safe else "no indexed matches; use wiki/index.md navigation"})
         if semantic_error:
@@ -1230,6 +1232,42 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
     except (OSError, UnicodeError, ValueError, KeyError, TypeError, OverflowError, json.JSONDecodeError) as exc:
         response["reason"] = f"retrieval unavailable ({exc}); use wiki/index.md navigation"
     return response
+
+
+def recall_snapshot_state(vault, snapshot, *, whole_index=False):
+    """Check the search generation; a whole-index scan is optional and query-local."""
+    try:
+        state = lifecycle_freshness(vault)
+        if state:
+            return state
+        if _search_index_identity(snapshot['index']) != snapshot['identity']:
+            return 'stale'
+        if whole_index:
+            state = freshness(snapshot['data'], vault)
+            late = lifecycle_freshness(vault)
+            if late:
+                return late
+            if _search_index_identity(snapshot['index']) != snapshot['identity']:
+                return 'stale'
+            return state
+        return 'current-by-stat'
+    except (OSError, ValueError, KeyError, TypeError):
+        return 'unknown'
+
+
+def recall_terminal_item(vault, query, source_item, snapshot, budget):
+    ref = source_item['readRef']
+    terminal = search_lifecycle.recall_terminal(vault, source_item['path'], ref['expectedHash'],
+                                                snapshot['data']['sourceHashes'], budget=budget)
+    if terminal is None:
+        return None
+    page, text, digest = terminal
+    excerpt, line_start, line_end = INDEX_MODULE.projection.excerpt(
+        text, [x.casefold() for x in INDEX_MODULE.tokens(query)], max_chars=MAX_EXCERPT)
+    lines = READS_MODULE._lines(text)
+    start, end = lines[line_start - 1][0], lines[line_end - 1][1]
+    return {'path': page, 'lineStart': line_start, 'lineEnd': line_end, 'excerpt': excerpt,
+            'readRef': {'page': page, 'expectedHash': digest, 'view': 'current', 'start': start, 'end': end}}
 
 
 def main() -> int:

@@ -114,7 +114,7 @@ def _hybrid_order(cli, vault: Path, query: str, config: dict[str, Any], pool: li
     outer = signal.signal(signal.SIGALRM, hybrid_expired)
     signal.setitimer(signal.ITIMER_REAL, budget)
     try:
-        found = cli.search(vault, query, HYBRID_POOL, True, None, None, min(budget, semantic_settings(config)["queryTimeout"]), config, fresh_only=True)
+        found = cli.search(vault, query, HYBRID_POOL, True, None, None, min(budget, semantic_settings(config)["queryTimeout"]), config, fresh_only=True, _recall_assessments={})
         if found.get("freshness") not in FRESH or found.get("retrievalPending"):
             outcome["hybrid"] = "invalidated: stale or pending retrieval"
             return None
@@ -169,12 +169,12 @@ def recall(vault: Path, prompt: str, max_results: int, token_budget: int, *, dea
         if not query:
             return None
         cli = load_source("auto_recall_cli", str(Path(__file__).with_name("obsidian-second-brain.py")))
-        assessments = {}
-        found = cli.search(vault, query, HYBRID_POOL, hybrid=False, fresh_only=True, _recall_assessments=assessments)
+        assessments, snapshot = {}, {}
+        found = cli.search(vault, query, HYBRID_POOL, hybrid=False, fresh_only=True, _recall_assessments=assessments, _recall_snapshot=snapshot)
         if found.get("freshness") not in FRESH or found.get("retrievalPending"):
             return None
         historical = found.get("view") == "historical"
-        usable, unverified = [], False
+        usable, deprecated, unverified = [], [], False
         for item in found["results"]:
             ref = item.get("readRef")
             if item["score"] < MIN_SCORE:
@@ -193,6 +193,8 @@ def recall(vault: Path, prompt: str, max_results: int, token_budget: int, *, dea
                 if not historical:
                     continue
             elif not historical and assessment["status"] == "deprecated":
+                if assessment.get("replacementCandidate"):
+                    deprecated.append(item)
                 continue
             labels = []
             if historical:
@@ -209,17 +211,82 @@ def recall(vault: Path, prompt: str, max_results: int, token_budget: int, *, dea
             usable.append(selected)
         text = format_recall(usable[:max_results], token_budget)  # safe BM25 fallback before hybrid
         outcome["status"] = "assessment-unavailable" if unverified and not usable else "completed"
+        lexical_text = text
+        # Replacement work is optional and begins only after the policy-safe block exists.
+        promoted = []
+        if deprecated and snapshot and deadline - (time.monotonic() - started) > HYBRID_RESERVE_SECONDS:
+            try:
+                state = cli.recall_snapshot_state(vault, snapshot)
+                if state in {"stale", "stale-projection", "pending-content", "pending-refresh"}:
+                    outcome["status"] = "failed"
+                    return None
+                if state in FRESH:
+                    budget = cli.search_lifecycle.Budget()
+                    seen = set()
+                    for source in deprecated:
+                        item = cli.recall_terminal_item(vault, query, source, snapshot, budget)
+                        if item and (item['path'], item['readRef']['expectedHash']) not in seen:
+                            promoted.append(item)
+                            seen.add((item['path'], item['readRef']['expectedHash']))
+                    state = cli.recall_snapshot_state(vault, snapshot)
+                    if state in {"stale", "stale-projection", "pending-content", "pending-refresh"}:
+                        outcome["status"] = "failed"
+                        return None
+                    if state not in FRESH:
+                        promoted = []
+                    if promoted and deadline - (time.monotonic() - started) <= HYBRID_RESERVE_SECONDS:
+                        promoted = []
+                    if promoted:
+                        state = cli.recall_snapshot_state(vault, snapshot, whole_index=True)
+                        if state in {"stale", "stale-projection", "pending-content", "pending-refresh"}:
+                            outcome["status"] = "failed"
+                            return None
+                        if state not in FRESH:
+                            promoted = []
+            except cli.search_lifecycle.RecallSnapshotStale:
+                outcome["status"] = "failed"
+                return None
+            except BaseException:
+                return text
+        if promoted:
+            outcome["status"] = "completed"
+            keys = {(item['path'], item['readRef']['expectedHash']) for item in promoted}
+            combined = promoted + [item for item in usable if (item['path'], item['readRef']['expectedHash']) not in keys]
+            try:
+                text = format_recall(combined[:max_results], token_budget) or text
+            except BaseException:
+                return text
         if not (hybrid_config and usable and text):
             return text
         try:
             ordered = _hybrid_order(cli, vault, query, hybrid_config, usable, started, deadline, outcome)
-            if ordered:
-                text = format_recall(ordered[:max_results], token_budget) or text
-        except BaseException:  # includes the outer deadline: the BM25 block is already formatted
-            pass
+        except BaseException:
+            # Preserve a known invalidation even if the outer deadline interrupts it.
+            if outcome.get("hybrid", "").startswith("invalidated:"):
+                outcome["status"] = "failed"
+                return None
+            # The hybrid attempt did not finish: never emit an unchecked promotion.
+            return lexical_text if promoted else text
         if outcome.get("hybrid", "").startswith("invalidated:"):
             outcome["status"] = "failed"
             return None
+        if promoted:
+            try:
+                state = cli.recall_snapshot_state(vault, snapshot)
+            except BaseException:
+                return lexical_text
+            if state in {"stale", "stale-projection", "pending-content", "pending-refresh"}:
+                outcome["status"] = "failed"
+                return None
+            if state not in FRESH:
+                return lexical_text
+        if ordered:
+            try:
+                keys = {(item['path'], item['readRef']['expectedHash']) for item in promoted}
+                combined = promoted + [item for item in ordered if (item['path'], item['readRef']['expectedHash']) not in keys]
+                text = format_recall(combined[:max_results], token_budget) or text
+            except BaseException:
+                pass
         return text
     except BaseException:
         # Timeouts and any other failure fall back to no recall; the prompt proceeds.

@@ -541,7 +541,17 @@ unclosed or capped blocks are not treated as plain legacy. Draft and stale excer
 cannot be assessed are excluded from current recall. An ISO-date query retains the historical raw view;
 its excerpt is labelled historical and its lifecycle labels describe current
 source declarations, not historical status. Labels are advisory, not a correctness
-guarantee. Replacement promotion is not yet provided by this policy.
+guarantee.
+
+For a lexical-qualified deprecated current result with a locally actionable
+`superseded_by`, recall may instead prefer the terminal replacement, even if it is
+outside the BM25 pool. Each chain hop must be safely read and match the original
+index's source hash; the terminal must explicitly declare `status: stable` and
+any `stale_after` must be verifiably current, not stale or unknown. The terminal
+supplies its own excerpt and `readRef`; no lexical score is invented. This is
+evidence routing, not a guarantee of relevance. Missing, malformed, external or
+unsafe links and unverified terminals do not promote. Date-scoped historical
+recall does not follow replacements.
 
 Hybrid recall runs inside the same 3-second deadline. The BM25 result is computed
 first; the hybrid attempt then gets what is left of the deadline minus half a second
@@ -552,6 +562,11 @@ the BM25 result, so a prompt without lexical signal still recalls nothing and a
 hung Ollama is interrupted by the script timer, subject to uninterruptible operations.
 The BM25 block is formatted before the hybrid attempt and is the script’s fallback
 for a hybrid failure or timeout; explicit stale or pending invalidation discards it.
+A replacement is not itself made eligible for hybrid scoring: only the original
+qualified BM25 pool may be reordered. After a hybrid attempt, a cheap generation
+and lifecycle check guards any promoted text. Confirmed stale or pending state
+discards recall; an unavailable check or interrupted attempt keeps the already
+formatted policy-filtered BM25 block rather than the old promotion.
 Eligible BM25 candidates omitted by hybrid remain available after its results. Reading the cache
 is one uninterruptible `json.loads`, which no timer can cut short, so the hybrid
 attempt is skipped (BM25 result, no error) when `chunks.json` is larger than the
@@ -581,7 +596,14 @@ when its dependencies fail; the client timeout bounds the outer invocation. The 
 Cost: with recall disabled, the Claude hook uses a lightweight Python JSON check
 and skips full config validation and retrieval unless it must discard an interrupted run's snapshot. With recall enabled, every
 prompt pays the search latency, including one index JSON parse and a full source-hash
-freshness check for current indexes. Pending lifecycle work is checked before loading
+freshness check for current indexes (using stat fingerprints and hashing changed
+sources). Replacement traversal is bounded and starts only after the filtered
+fallback has been formatted. A locally actionable candidate with time remaining
+can require one additional whole-index freshness validation per prompt, but no
+additional ranked query for replacement; no actionable candidate performs no
+optional traversal or validation. A confirmed stale or pending snapshot discards
+recall, while unavailable or timed-out optional work keeps the filtered fallback.
+Pending lifecycle work is checked before loading
 the index, and stale indexes are rejected before ranking. That time is paid even when
 recall then times out and injects nothing. Large vaults can exceed the 3-second
 deadline even while `doctor` reports recall ready; `ready` means the index is fresh, not that
