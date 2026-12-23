@@ -693,6 +693,7 @@ class AutoRecallTests(unittest.TestCase):
         class CLI:
             INDEX_MODULE = type("Index", (), {"state_file": staticmethod(lambda *_: self.root / "missing")})
             RETRIEVAL_MODULE = type("Retrieval", (), {"DEFAULT_CHUNKS": "missing"})
+            recall_snapshot_state = staticmethod(lambda *_: "current-by-hash")
             @staticmethod
             def search(*args, **kwargs):
                 if kwargs.get("hybrid") is False:
@@ -939,13 +940,112 @@ class AutoRecallTests(unittest.TestCase):
                 validation.assert_not_called()
                 self.assertEqual(scans.call_count, 1)
 
+    def test_hybrid_rebuilt_generation_invalidates_original_without_promotion(self):
+        cli = load_source("recall_hybrid_rebuilt_generation_cli", str(CLI))
+        page = self.vault / "wiki/gateway-0.md"
+        stable = "---\ntype: note\nstatus: stable\n---\n\nquokka gateway original evidence.\n"
+        deprecated = stable.replace("status: stable", "status: deprecated")
+        for semantic in (True, False):
+            with self.subTest(semantic=semantic):
+                page.write_text(stable)
+                self.build_index()
+                original_search = cli.search
+                searches = []
+                def search(*args, **kwargs):
+                    if searches:
+                        page.write_text(deprecated)
+                        self.build_index()
+                    result = original_search(*args, **kwargs)
+                    searches.append(result)
+                    return result
+                def candidates(*args, **kwargs):
+                    if not semantic:
+                        return []
+                    source = (self.vault / "wiki/gateway-1.md").read_text()
+                    start = source.index("The quokka")
+                    return [("wiki/gateway-1.md", 0.9, 0,
+                             {"source": source, "start": start, "end": len(source)})]
+                outcome = {}
+                with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+                     mock.patch.object(cli, "search", side_effect=search), \
+                     mock.patch.object(cli, "recall_terminal_item") as terminal, \
+                     mock.patch.object(cli, "recall_snapshot_state", wraps=cli.recall_snapshot_state) as check, \
+                     mock.patch.object(cli.RETRIEVAL_MODULE, "semantic_candidates", side_effect=candidates):
+                    text = auto_recall.recall(self.vault, "quokka gateway", 5, 1600,
+                                              hybrid_config={"features": {}}, outcome=outcome)
+                self.assertEqual(len(searches), 2)
+                self.assertTrue(all(result["freshness"] in auto_recall.FRESH for result in searches))
+                self.assertTrue(any(item["path"] == "wiki/gateway-0.md" for item in searches[0]["results"]))
+                self.assertEqual(searches[1]["fallback"], "hybrid" if semantic else "bm25")
+                changed = next(item for item in searches[1]["results"] if item["path"] == "wiki/gateway-0.md")
+                self.assertEqual(changed["lifecycle"]["status"], "deprecated")
+                self.assertIsNone(text)
+                self.assertEqual(outcome["status"], "failed")
+                terminal.assert_not_called()
+                self.assertEqual(check.call_count, 1)
+                self.assertFalse(check.call_args.kwargs.get("whole_index", False))
+
+    def test_hybrid_completed_or_timed_out_generation_check_without_promotion(self):
+        cli = load_source("recall_hybrid_check_without_promotion_cli", str(CLI))
+        for hybrid_outcome, state, expect_text in (
+            ("used", "current-by-stat", True),
+            ("fallback: cache-missing", "current-by-stat", True),
+            ("used", "unknown", False),
+            ("fallback: cache-missing", "unknown", False),
+            ("used", "stale", False),
+            ("fallback: cache-missing", "pending-refresh", False),
+            ("failed: HybridTimeout", "unknown", True),
+            ("failed: HybridTimeout", "stale", False),
+            ("failed: HybridTimeout", "pending-content", False),
+        ):
+            with self.subTest(hybrid_outcome=hybrid_outcome, state=state):
+                def hybrid(_cli, _vault, _query, _config, pool, _started, _deadline, outcome):
+                    outcome["hybrid"] = hybrid_outcome
+                    return pool if hybrid_outcome == "used" else None
+                outcome = {}
+                with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+                     mock.patch.object(auto_recall, "_hybrid_order", side_effect=hybrid), \
+                     mock.patch.object(cli, "recall_snapshot_state", return_value=state) as check:
+                    text = auto_recall.recall(self.vault, QUERY, 5, 1600, hybrid_config={"features": {}}, outcome=outcome)
+                self.assertEqual(bool(text), expect_text)
+                self.assertEqual(outcome["status"], "completed" if expect_text else "failed")
+                check.assert_called_once()
+                self.assertFalse(check.call_args.kwargs.get("whole_index", False))
+
+    def test_hybrid_check_timeout_only_keeps_an_interrupted_attempt(self):
+        cli = load_source("recall_hybrid_check_timeout_cli", str(CLI))
+        for timed_out in (False, True):
+            with self.subTest(timed_out=timed_out):
+                def hybrid(_cli, _vault, _query, _config, pool, _started, _deadline, outcome):
+                    outcome["hybrid"] = "failed: HybridTimeout" if timed_out else "used"
+                    return None if timed_out else pool
+                outcome = {}
+                with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+                     mock.patch.object(auto_recall, "_hybrid_order", side_effect=hybrid), \
+                     mock.patch.object(cli, "recall_snapshot_state", side_effect=auto_recall.RecallTimeout):
+                    text = auto_recall.recall(self.vault, QUERY, 5, 1600, hybrid_config={"features": {}}, outcome=outcome)
+                self.assertEqual(bool(text), timed_out)
+                self.assertEqual(outcome["status"], "completed" if timed_out else "failed")
+
+    def test_internal_hybrid_timeout_preserves_valid_lexical_fallback(self):
+        cli = load_source("recall_internal_hybrid_timeout_cli", str(CLI))
+        outcome = {}
+        with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+             mock.patch.object(cli.RETRIEVAL_MODULE, "semantic_candidates", side_effect=auto_recall.HybridTimeout), \
+             mock.patch.object(cli, "recall_snapshot_state", wraps=cli.recall_snapshot_state) as check:
+            text = auto_recall.recall(self.vault, QUERY, 5, 1600, hybrid_config={"features": {}}, outcome=outcome)
+        self.assertIn("wiki/gateway-0.md", text)
+        self.assertEqual(outcome["hybrid"], "failed: HybridTimeout")
+        self.assertEqual(outcome["status"], "completed")
+        check.assert_called_once()
+
     def test_hybrid_generation_or_pending_change_after_real_promotion(self):
         cli = load_source("recall_hybrid_generation_cli", str(CLI))
         (self.vault / "wiki/gateway-0.md").write_text(
             "---\ntype: note\nstatus: deprecated\nsuperseded_by: /terminal.md\n---\n\nquokka gateway.\n")
         (self.vault / "wiki/terminal.md").write_text(
             "---\ntype: note\nstatus: stable\n---\n\nreplacement evidence.\n")
-        for transition in ("generation", "generation-fallback", "pending", "unknown", "timeout"):
+        for transition in ("generation", "generation-fallback", "pending", "unknown", "timeout", "inner-timeout"):
             with self.subTest(transition=transition):
                 state_file = self.vault / ".vault-meta/lifecycle/state.json"
                 if state_file.exists():
@@ -977,6 +1077,9 @@ class AutoRecallTests(unittest.TestCase):
                                                          "retrieval": {"owner": "test", "token": "retry", "reason": "refresh pending"}}))
                     elif transition == "timeout":
                         raise auto_recall.RecallTimeout()
+                    elif transition == "inner-timeout":
+                        _rest[-1]["hybrid"] = "failed: HybridTimeout"
+                        return None
                     return None if transition == "generation-fallback" else pool
                 with mock.patch.object(auto_recall, "load_source", return_value=cli), \
                      mock.patch.object(cli, "recall_terminal_item", side_effect=resolve) as terminal, \
@@ -988,7 +1091,7 @@ class AutoRecallTests(unittest.TestCase):
                 self.assertTrue(any(item and item['path'] == 'wiki/terminal.md' for item in terminals))
                 self.assertGreaterEqual(states.call_count, 3)
                 self.assertEqual(sum(bool(c.kwargs.get('whole_index')) for c in states.call_args_list), 1)
-                if transition in {"generation", "generation-fallback", "pending"}:
+                if transition in {"generation", "generation-fallback", "pending", "unknown"}:
                     self.assertIsNone(text)
                 else:
                     self.assertIn("wiki/gateway-1.md", text)

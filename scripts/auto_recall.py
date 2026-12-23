@@ -8,10 +8,10 @@ any network service. Only with ``features.autoRecall.hybrid`` and an enabled,
 valid ``features.semantic`` does it also use the cached semantic chunks, through
 the loopback endpoint of that config and inside the same deadline: the BM25
 result is computed first, hybrid only reorders the BM25 candidates that clear
-the score and lexical-evidence checks, and any hybrid failure or timeout keeps the BM25 result unless the search explicitly
-reports the retrieval snapshot has become stale or pending.
-The BM25 block is formatted before the hybrid attempt and is what every hybrid
-outcome falls back to except explicit invalidation. Parsing ``chunks.json`` is one uninterruptible call (a
+the score and lexical-evidence checks. A completed attempt rechecks the original
+generation before reusing its evidence; confirmed invalidation or an unavailable
+check yields no recall. An optional timeout keeps the formatted BM25 fallback
+unless invalidation was confirmed. Parsing ``chunks.json`` is one uninterruptible call (a
 signal handler only runs after it returns), so hybrid is skipped, with a reason
 in ``outcome``, when the cache is larger than what the remaining time can parse
 (``HYBRID_CACHE_BYTES_PER_SECOND``); no thread or child process is involved, so
@@ -339,16 +339,33 @@ def recall(vault: Path, prompt: str, max_results: int, token_budget: int, *, dea
         if outcome.get("hybrid", "").startswith("invalidated:"):
             outcome["status"] = "failed"
             return None
-        if promoted:
-            try:
-                state = cli.recall_snapshot_state(vault, snapshot)
-            except BaseException:
+        # Hybrid may have successfully searched a newer generation. Recheck the
+        # original snapshot before reusing *any* of its lexical evidence, not
+        # only when a replacement was promoted. No extra whole-index scan.
+        hybrid_timed_out = outcome.get("hybrid") == "failed: HybridTimeout"
+        if deadline - (time.monotonic() - started) <= 0:
+            if hybrid_timed_out:
                 return lexical_text
-            if state in {"stale", "stale-projection", "pending-content", "pending-refresh"}:
-                outcome["status"] = "failed"
-                return None
-            if state not in FRESH:
+            outcome["status"] = "failed"
+            return None
+        try:
+            state = cli.recall_snapshot_state(vault, snapshot)
+        except RecallTimeout:
+            if hybrid_timed_out:
                 return lexical_text
+            outcome["status"] = "failed"
+            return None
+        except BaseException:
+            state = "unknown"
+        if state in {"stale", "stale-projection", "pending-content", "pending-refresh"}:
+            outcome["status"] = "failed"
+            return None
+        if hybrid_timed_out:
+            # The interrupted optional attempt cannot authorize a promotion.
+            return lexical_text
+        if state not in FRESH:
+            outcome["status"] = "failed"
+            return None
         if ordered:
             try:
                 keys = {(item['path'], item['readRef']['expectedHash']) for item in promoted}

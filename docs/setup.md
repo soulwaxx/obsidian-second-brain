@@ -579,19 +579,21 @@ Hybrid recall runs inside the same 3-second deadline. The BM25 result is compute
 first; the hybrid attempt then gets what is left of the deadline minus half a second
 (and never more than `queryTimeout`), and only reorders the BM25 candidates that
 meet the score, relevance, and lifecycle requirements, with the same bound source hash, using the semantic cache and the same model-identity check
-as `search`. A hybrid failure, an unverified model, a missing cache or a timeout keeps
-the BM25 result, so a prompt without lexical signal still recalls nothing and a
+as `search`. A hybrid failure, an unverified model or a missing cache normally keeps
+the BM25 result after a generation check; an optional timeout keeps the formatted
+fallback unless invalidation is confirmed. A prompt without lexical signal still recalls nothing and a
 hung Ollama is interrupted by the script timer, subject to uninterruptible operations.
 The BM25 block is formatted before the hybrid attempt and is the script’s fallback
 for a hybrid failure or timeout; explicit stale or pending invalidation discards it.
 A replacement is not itself made eligible for hybrid scoring: only the original
-qualified BM25 pool may be reordered. After a hybrid attempt, a cheap generation
-and lifecycle check guards any promoted text. Confirmed stale or pending state
-discards recall; an unavailable check or interrupted attempt keeps the already
-formatted policy-filtered BM25 block rather than the old promotion.
+qualified BM25 pool may be reordered. After a completed hybrid attempt, a cheap
+generation and lifecycle check guards all reused BM25 evidence, with or without
+promotion. Confirmed stale or pending state, or an unavailable completed check,
+discards recall. An interrupted optional attempt keeps the already formatted
+policy-filtered BM25 block unless invalidation was confirmed, never an unchecked promotion.
 Eligible BM25 candidates omitted by hybrid remain available after its results. Reading the cache
 is one uninterruptible `json.loads`, which no timer can cut short, so the hybrid
-attempt is skipped (BM25 result, no error) when `chunks.json` is larger than the
+attempt is skipped when `chunks.json` is larger than the
 remaining budget can parse, at 24 MiB per second of budget (about 60 MB with the
 default deadline); a legacy cache of hundreds of MB always skips. The check is a file
 size test: no helper process or thread is started, so nothing outlives the recall. In
