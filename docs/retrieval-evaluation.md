@@ -158,6 +158,61 @@ before accepting extra latency or dependencies.
 
 The repository-only [knowledge-maintenance experiment](https://github.com/soulwaxx/obsidian-second-brain/blob/main/experiments/knowledge-maintenance/README.md) evaluates sequential synthetic wiki maintenance with paired source/wiki answer conditions. Its optional Pi runner is a development experiment, not an installed command, package feature, or normal test/release action. The [2026-11-06 native pilot draft](https://github.com/soulwaxx/obsidian-second-brain/blob/main/experiments/knowledge-maintenance/results/native-blocked-2026-11-06/README.md) is blocked before model HTTP dispatch and is not empirical benchmark evidence; #41 evidence remains outstanding.
 
+## Synthetic longitudinal recall baseline (#145 A04)
+
+Reproduce the tracked, agent-authored development fixture against the checked-out
+runtime (no model, network, private corpus, or frozen experiment artifact):
+
+```sh
+A04_REPORT=1 python3 -m unittest discover -s tests -p test_retrieval_evaluation.py -k a04 -v
+```
+
+The test builds separate temporary vaults and BM25 caches for two checkpoints,
+then calls the existing evaluator and actual offline `auto_recall.recall`. It
+checks repeatability and that evaluation leaves each vault/cache unchanged. It
+prints only synthetic observations, not paths or timings. The fixture includes a
+replacement with a retained old page (stable at checkpoint 1; deprecated with
+`superseded_by: /current.md` at checkpoint 2, pointing to the stable replacement),
+an explicit correction, and an ISO-date
+historical query with independently labelled old and current spans. Its EN/IT
+queries are deliberately identical mechanics probes, not translation evaluation.
+This is not a blind holdout, human review, a model-quality claim or a gate for
+promoting retrieval changes.
+
+Baseline measured with production runtime at `c045afda60330a5e51fcea7c06136a48adb1c6cc`:
+
+| Checkpoint | Negative false positives / judged | Negative silence / judged | Relevant hits / judged | Failures | Replacement exposed labels (rank order) | Stale before current | Correction label / answer hit | Historical label / answer hit |
+|---|---:|---:|---:|---:|---|---|---|---|
+| 1 | 1/2 | 1/2 | 1/1 | 0 | current, current | no | current / 1 | mixed / 1 |
+| 2 | 1/2 | 1/2 | 1/1 | 0 | stale, current | yes | mixed / 1 | mixed / 1 |
+
+Checkpoint 1 had one wrong-page injection and checkpoint 2 had two (the
+negative injection and the retained stale page on the positive query). Both had
+no relevant-case silence and three recall cases. A negative query shares a token with an unrelated page;
+the other has no matching terms. The historical answer hit is supported by the
+reviewed old span exposed in the raw date-scoped view, not by a claim that the
+old fact is current. The correction's whole reviewed mixed context supports the
+current answer. These tiny counts are descriptive and must be read alongside
+positive recall, not as evidence that increased silence is an improvement.
+The tracked test prints actual observations rather than asserting these baseline
+rankings, so it remains useful for comparing a later runtime. Metric arithmetic
+and failure handling are separately tested with controlled responses.
+
+The internal `recall_metrics(vault, cases)` helper accepts synthetic/reviewed
+cases with `id`, `query` and `acceptablePages`; an empty list explicitly expects
+silence. It counts negative injections and silence separately, positive hits and
+silence separately, and any injected page outside the acceptable set as a wrong
+page. A failed, stale, pending or mismatched recall is excluded from judged
+counts and reported as failed, not silent. It captures the actual BM25 response and completed formatting result without
+reimplementing recall selection. A mismatch or missing successful search/format
+is a failure, not silence. A future intentional early abstention that bypasses
+formatting needs an explicit runtime outcome seam before it can be judged as
+silence. This instrumentation is process-local and not suitable for concurrent
+calls.
+It does not change the existing positive gold schema, CLI, runtime recall, or
+search. Ambiguous or incompletely reviewed negatives should not be labelled as
+expected silence; this helper does not establish semantic relevance itself.
+
 ## Run against a prepared disposable snapshot
 
 Use an explicit vault root and gold path. The evaluator never installs models,

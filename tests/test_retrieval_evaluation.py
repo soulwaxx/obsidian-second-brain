@@ -8,12 +8,162 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from module_loading import load_source
 E = load_source("test_evaluation", os.environ.get("OSB_EVALUATOR_PATH") or str(Path(__file__).resolve().parents[1] / "scripts/evaluate-retrieval.py"))
 
 
 class EvaluationTests(unittest.TestCase):
+    def test_a04_synthetic_checkpoint_baseline(self):
+        """Replay isolated synthetic snapshots against unchanged production retrieval."""
+        reports = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.enterContext(patch.dict(os.environ, {"HOME": str(root), "XDG_STATE_HOME": str(root / "state"),
+                                                     "OBSIDIAN_AGENT_CONFIG": str(root / "missing-config.json")}, clear=False))
+            for checkpoint in (1, 2):
+                vault = root / str(checkpoint)
+                (vault / "wiki").mkdir(parents=True)
+                for i in range(30):
+                    (vault / f"wiki/filler-{i:02}.md").write_text(f"# Background {i}\nCommon unrelated notes.\n")
+                old_body = "# Zinnia archive\n\nZinnia quota zinnia quota zinnia quota was 10.\n"
+                current_body = ("# Zinnia current\n\nZinnia quota is 20.\n" if checkpoint == 2
+                                else "# Zinnia current\n\nZinnia quota is 10.\n")
+                correction_body = ("# Cobalt deadline\n\nCobalt deadline is Friday.\n" if checkpoint == 1 else
+                                   "# Cobalt deadline\n\nCobalt deadline was Friday. Correction: cobalt deadline is Monday.\n")
+                history_body = "# Lupin duration\n\n~~Lupin duration was 90 days.~~\nLupin duration is 30 days.\n"
+                bodies = {"wiki/archive.md": old_body, "wiki/current.md": current_body,
+                          "wiki/correction.md": correction_body, "wiki/history.md": history_body}
+                stable = "---\ntype: concept\nstatus: stable\n---\n"
+                deprecated = "---\ntype: concept\nstatus: deprecated\nsuperseded_by: /current.md\n---\n"
+                pages = {path: (deprecated if path == "wiki/archive.md" and checkpoint == 2 else stable) + body
+                         for path, body in bodies.items()}
+                for path, source in pages.items():
+                    (vault / path).write_text(source)
+                old_metadata = yaml.safe_load(pages["wiki/archive.md"].split("---", 2)[1])
+                new_metadata = yaml.safe_load(pages["wiki/current.md"].split("---", 2)[1])
+                self.assertEqual(new_metadata, {"type": "concept", "status": "stable"})
+                self.assertEqual(old_metadata, ({"type": "concept", "status": "deprecated", "superseded_by": "/current.md"}
+                                                if checkpoint == 2 else {"type": "concept", "status": "stable"}))
+                if checkpoint == 2:
+                    self.assertTrue((vault / "wiki" / old_metadata["superseded_by"].lstrip("/")).is_file())
+                E.CLI.INDEX_MODULE.build(vault)
+                def target(path, label):
+                    source, body = pages[path], bodies[path]
+                    text = body.split("\n\n", 1)[1]
+                    start = len(source) - len(text)
+                    return {"path": path, "hash": E.digest(source.encode()), "evidence": [
+                        {"start": start, "end": len(source), "text": text,
+                         "label": label, "supportsAnswer": label in {"current", "mixed"}}]}
+                history = pages["wiki/history.md"]
+                history_target = target("wiki/history.md", "mixed")
+                history_start = history.index("~~")
+                history_end = history.index("\n", history_start) + 1
+                history_target["evidence"] = [
+                    {"start": history_start, "end": history_end, "text": history[history_start:history_end],
+                     "label": "stale", "supportsAnswer": True},
+                    {"start": history_end, "end": len(history), "text": history[history_end:],
+                     "label": "current", "supportsAnswer": False}]
+                cases = [
+                    {"id": "replacement", "category": "replacement", "intent": "current",
+                     "split": "development", "queries": {"en": "zinnia quota", "it": "zinnia quota"},
+                     "targets": [target("wiki/archive.md", "stale" if checkpoint == 2 else "current"),
+                                 target("wiki/current.md", "current")]},
+                    {"id": "correction", "category": "correction", "intent": "current",
+                     "split": "development", "queries": {"en": "cobalt deadline", "it": "cobalt deadline"},
+                     "targets": [target("wiki/correction.md", "mixed" if checkpoint == 2 else "current")]},
+                    {"id": "history", "category": "history", "intent": "historical",
+                     "split": "development", "queries": {"en": "lupin duration 2025-01-01", "it": "lupin duration 2025-01-01"},
+                     "targets": [history_target]},
+                ]
+                gold = {"version": 1, "revision": f"synthetic-checkpoint-{checkpoint}", "intents": cases}
+                before = {p.relative_to(vault): p.read_bytes() for p in vault.rglob("*") if p.is_file()}
+                report = E.evaluate(vault, gold)
+                again = E.evaluate(vault, gold)
+                self.assertEqual([r["methods"] for r in report["queries"]], [r["methods"] for r in again["queries"]])
+                recall_cases = [
+                    {"id": "relevant", "query": "zinnia quota", "acceptablePages": (["wiki/archive.md", "wiki/current.md"] if checkpoint == 1 else ["wiki/current.md"])},
+                    {"id": "negative-match", "query": "cobalt bicycle repair", "acceptablePages": []},
+                    {"id": "negative-none", "query": "unfindablexylophone", "acceptablePages": []}]
+                recall = E.recall_metrics(vault, recall_cases)
+                self.assertEqual(recall, E.recall_metrics(vault, recall_cases))
+                evidence = {row["id"]: row["methods"]["bm25"]["evidence"] for row in report["queries"] if row["language"] == "en"}
+                result = {"checkpoint": checkpoint, "recall": recall["summary"],
+                          "replacementLabels": evidence["replacement"]["exposedLabels"],
+                          "staleBeforeCurrent": evidence["replacement"]["staleBeforeCurrent"],
+                          "correctionLabels": evidence["correction"]["exposedLabels"],
+                          "correctionAnswerHit": evidence["correction"]["answerHit"],
+                          "historicalLabels": evidence["history"]["exposedLabels"],
+                          "historicalAnswerHit": evidence["history"]["answerHit"]}
+                reports.append(result)
+                self.assertEqual(recall["summary"]["expected"], 3)
+                self.assertEqual(recall["summary"]["failed"], 0)
+                self.assertEqual(before, {p.relative_to(vault): p.read_bytes() for p in vault.rglob("*") if p.is_file()})
+                # Failed search cannot be classified as a silent negative.
+                with patch.object(E.CLI, "search", side_effect=RuntimeError("fixture failure")):
+                    failure = E.recall_metrics(vault, [recall_cases[-1]])
+                self.assertEqual(failure["summary"]["failed"], 1)
+                self.assertEqual(failure["summary"]["negativeJudged"], 0)
+                self.assertIsNone(failure["cases"][0]["silence"])
+                with patch.object(E.RECALL, "format_recall", side_effect=RuntimeError("fixture format failure")):
+                    failure = E.recall_metrics(vault, [recall_cases[-1]])
+                self.assertEqual(failure["summary"]["failed"], 1)
+                self.assertIsNone(failure["cases"][0]["falsePositive"])
+            if os.environ.get("A04_REPORT") == "1":
+                print("A04_BASELINE=" + json.dumps(reports, sort_keys=True))
+
+    def test_recall_metrics_exact_counts_and_failure(self):
+        item = {"path": "wiki/example.md", "score": 3, "lineStart": 1, "lineEnd": 1,
+                "excerpt": "Synthetic excerpt.", "readRef": {"page": "wiki/example.md"}}
+        def search(vault, query, *args, **kwargs):
+            if query == "failure":
+                raise RuntimeError("failed search")
+            return {"freshness": "current-by-hash", "fallback": "bm25", "results": [] if query == "none" else [item]}
+        cases = [{"id": "hit", "query": "hit", "acceptablePages": ["wiki/example.md"]},
+                 {"id": "miss", "query": "none", "acceptablePages": ["wiki/example.md"]},
+                 {"id": "false", "query": "false", "acceptablePages": []},
+                 {"id": "silent", "query": "none", "acceptablePages": []},
+                 {"id": "failed", "query": "failure", "acceptablePages": []}]
+        with patch.object(E.CLI, "search", side_effect=search):
+            result = E.recall_metrics(Path("."), cases)
+        self.assertEqual(result["summary"], {"expected": 5, "failed": 1, "negativeJudged": 2,
+            "falsePositive": 1, "negativeSilence": 1, "positiveJudged": 2, "relevantHit": 1,
+            "positiveSilence": 1, "wrongPageInjection": 1})
+        self.assertIsNone(result["cases"][-1]["silence"])
+        self.assertIsNone(result["cases"][-1]["falsePositive"])
+
+    def test_recall_measurement_accepts_runtime_selected_subset_and_rejects_mismatch(self):
+        def item(path):
+            return {"path": path, "score": 3, "lineStart": 1, "lineEnd": 1,
+                    "excerpt": "Synthetic excerpt.", "readRef": {"page": path}}
+        results = [item("wiki/omitted.md"), item("wiki/selected.md")]
+        response = {"freshness": "current-by-hash", "fallback": "bm25", "results": results}
+        cases = [{"id": "selected", "query": "synthetic", "acceptablePages": ["wiki/selected.md"]}]
+
+        def selected_recall(vault, query, max_results, token_budget, **kwargs):
+            found = E.RECALL.load_source("fixture", "unused").search(vault, query, max_results)
+            return E.RECALL.format_recall(found["results"][1:], token_budget)
+
+        with patch.object(E.CLI, "search", return_value=response), \
+             patch.object(E.RECALL, "recall", side_effect=selected_recall):
+            result = E.recall_metrics(Path("."), cases)
+        self.assertEqual(result["cases"][0]["pages"], ["wiki/selected.md"])
+        self.assertEqual(result["summary"]["relevantHit"], 1)
+        self.assertEqual(result["summary"]["wrongPageInjection"], 0)
+        self.assertEqual(result["summary"]["failed"], 0)
+
+        def mismatched_recall(*args, **kwargs):
+            selected_recall(*args, **kwargs)
+            return None
+
+        with patch.object(E.CLI, "search", return_value=response), \
+             patch.object(E.RECALL, "recall", side_effect=mismatched_recall):
+            result = E.recall_metrics(Path("."), cases)
+        self.assertEqual(result["summary"]["failed"], 1)
+        self.assertIsNone(result["cases"][0]["silence"])
+
     def test_exact_metrics_and_cutoff(self):
         results = [{"path": page} for page in ["wiki/x.md", "wiki/a.md", "wiki/b.md"]]
         score = E.page_metrics(results, ["wiki/a.md", "wiki/b.md"], [1, 2], 2)
