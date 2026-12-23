@@ -226,6 +226,59 @@ claim. The A04 replay after A02b retained the A02a figures above: 1/2 negative
 false positives and 1/1 relevant hit at each checkpoint, zero failures, and one
 wrong-page injection at each checkpoint. The original baseline table is unchanged.
 
+### A03a lexical-evidence development probes
+
+Automatic recall retains its existing BM25 score prefilter. For current results
+it then requires two distinct normalized whole prompt words (excluding a small
+English function-word list, numeric-only words, words shorter than three
+characters, and ISO dates) in the returned excerpt or filename. For a genuinely
+single-token prompt, an entire normalized filename stem qualifies, or the term
+must occur in both the excerpt and a simple leading top-level heading immediately
+following the frontmatter (or beginning a plain legacy page). The heading is
+read only from the already hash-bound source, within a 4,096-character body
+prefix and a 512-character heading limit; headings after other content, fenced
+code and headings containing link, HTML, code or escape markup are not subjects.
+No extra page read occurs. Qualification applies to a deprecated source before
+the existing verified replacement traversal, not to the terminal. Explicit
+ISO-date queries retain the pre-A03a score gate and raw historical view, without
+the new relevance gate. Public ranking is unchanged. Hybrid can only reorder
+the qualified candidates, though its own excerpt may differ.
+
+Reproduce the following synthetic, agent-judged probes with
+`A03A_REPORT=1 python3 -m unittest discover -s tests -p test_retrieval_evaluation.py -k a03a -v`.
+The baseline ran the actual unmodified runtime at
+`1d7be586ae615792f9c54410c3fa050cf4ef42ef` on the same fixed cases and fixture;
+both candidates ran the working-tree runtime. The original A04 baseline above
+is not replaced.
+
+| Measure | Baseline | Initial A03a | Revised A03a |
+|---|---:|---:|---:|
+| Negative injections / judged | 1/2 | 0/2 | 0/2 |
+| Negative silence / judged | 1/2 | 2/2 | 2/2 |
+| Relevant hits / judged | 5/5 | 4/5 | 5/5 |
+| Relevant silence / judged | 0/5 | 1/5 | 0/5 |
+| Wrong-page injections / all seven | 2 | 0 | 0 |
+| Failures | 0 | 0 | 0 |
+
+The mixed prompt kept the relevant page and dropped the unrelated cobalt page;
+the ISO-date case and exact `orchid` filename case remained hits. The initial
+candidate lost the relevant single-word `cobalt` query because its page was
+named `correction.md`; the revised candidate recovers it from its actual
+leading heading and excerpt. This does not resolve other single-subject misses:
+no subject evidence is taken from frontmatter titles, later headings, or a
+heading outside the prefix, and the excerpt must also contain the word. Prompts
+with only one substantive word plus function words still abstain, as do many
+short-word, CJK, synonym-only and excerpt-miss cases. Two coincidental matches
+or an incidental clause in a mixed-topic prompt can still inject an irrelevant
+page. Historical prompts keep the old gate and can still inject incidental
+matches. These seven cases are neither independent nor a blind or human-reviewed
+evaluation and do not establish general relevance or language quality.
+
+A04 replay after this change: both checkpoints have 0/2 negative injections,
+2/2 negative silence, 1/1 relevant hit and zero failures; public correction,
+historical and replacement search observations match the earlier replay. This
+is not evidence that broader prompt populations have improved.
+
 The internal `recall_metrics(vault, cases)` helper accepts synthetic/reviewed
 cases with `id`, `query` and `acceptablePages`; an empty list explicitly expects
 silence. It counts negative injections and silence separately, positive hits and

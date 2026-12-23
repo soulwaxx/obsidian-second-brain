@@ -114,6 +114,48 @@ class EvaluationTests(unittest.TestCase):
             if os.environ.get("A04_REPORT") == "1":
                 print("A04_BASELINE=" + json.dumps(reports, sort_keys=True))
 
+    def test_a03a_recall_evidence_probes(self):
+        """Fixed synthetic judgments; compare the actual runtime on both revisions."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.enterContext(patch.dict(os.environ, {"HOME": str(root), "XDG_STATE_HOME": str(root / "state"),
+                                                     "OBSIDIAN_AGENT_CONFIG": str(root / "missing.json")}, clear=False))
+            vault = root / "vault"
+            wiki = vault / "wiki"
+            wiki.mkdir(parents=True)
+            for i in range(30):
+                (wiki / f"filler-{i}.md").write_text(f"# Background {i}\nCommon unrelated notes.\n")
+            for name, body in {
+                "current.md": "# Zinnia quota\n\nZinnia quota is twenty.\n",
+                "correction.md": "# Cobalt deadline\n\nCobalt deadline is Monday.\n",
+                "orchid.md": "# Orchid\n\nOrchid is a project.\n",
+            }.items():
+                (wiki / name).write_text("---\ntype: note\nstatus: stable\n---\n" + body)
+            E.CLI.INDEX_MODULE.build(vault)
+            cases = [
+                {"id": "relevant", "query": "zinnia quota", "acceptablePages": ["wiki/current.md"]},
+                {"id": "irrelevant-shared", "query": "cobalt bicycle repair", "acceptablePages": []},
+                {"id": "irrelevant-none", "query": "unfindablexylophone", "acceptablePages": []},
+                {"id": "mixed", "query": "zinnia quota plus cobalt bicycle repair", "acceptablePages": ["wiki/current.md"]},
+                {"id": "single-path", "query": "orchid", "acceptablePages": ["wiki/orchid.md"]},
+                {"id": "single-content", "query": "cobalt", "acceptablePages": ["wiki/correction.md"]},
+                {"id": "historical", "query": "zinnia quota 2025-01-01", "acceptablePages": ["wiki/current.md"]},
+            ]
+            before = {p.relative_to(vault): p.read_bytes() for p in vault.rglob("*") if p.is_file()}
+            report = E.recall_metrics(vault, cases)
+            self.assertEqual(report, E.recall_metrics(vault, cases))
+            self.assertEqual(report["summary"]["failed"], 0)
+            rows = {row["id"]: row for row in report["cases"]}
+            self.assertTrue(rows["irrelevant-shared"]["silence"])
+            self.assertEqual(rows["mixed"]["pages"], ["wiki/current.md"])
+            self.assertTrue(rows["relevant"]["relevantHit"])
+            self.assertTrue(rows["single-path"]["relevantHit"])
+            self.assertTrue(rows["single-content"]["relevantHit"])
+            self.assertTrue(rows["historical"]["relevantHit"])
+            self.assertEqual(before, {p.relative_to(vault): p.read_bytes() for p in vault.rglob("*") if p.is_file()})
+            if os.environ.get("A03A_REPORT") == "1":
+                print("A03A_PROBES=" + json.dumps(report, sort_keys=True))
+
     def test_recall_metrics_replacement_in_and_out_of_lexical_pool(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -144,9 +186,9 @@ class EvaluationTests(unittest.TestCase):
             if query == "failure":
                 raise RuntimeError("failed search")
             return {"freshness": "current-by-hash", "fallback": "bm25", "results": [] if query == "none" else [item]}
-        cases = [{"id": "hit", "query": "hit", "acceptablePages": ["wiki/example.md"]},
+        cases = [{"id": "hit", "query": "synthetic excerpt", "acceptablePages": ["wiki/example.md"]},
                  {"id": "miss", "query": "none", "acceptablePages": ["wiki/example.md"]},
-                 {"id": "false", "query": "false", "acceptablePages": []},
+                 {"id": "false", "query": "synthetic excerpt", "acceptablePages": []},
                  {"id": "silent", "query": "none", "acceptablePages": []},
                  {"id": "failed", "query": "failure", "acceptablePages": []}]
         with patch.object(E.CLI, "search", side_effect=search):
@@ -192,7 +234,7 @@ class EvaluationTests(unittest.TestCase):
         item = {"path": "wiki/example.md", "score": 3, "lineStart": 1, "lineEnd": 1,
                 "excerpt": "Synthetic excerpt.", "readRef": {"page": "wiki/example.md", "expectedHash": "a" * 64}}
         response = {"freshness": "current-by-hash", "fallback": "bm25", "results": [item]}
-        cases = [{"id": "negative", "query": "synthetic", "acceptablePages": []}]
+        cases = [{"id": "negative", "query": "synthetic excerpt", "acceptablePages": []}]
         with patch.object(E.CLI, "search", return_value=response):
             result = E.recall_metrics(Path("."), cases)
         self.assertEqual(result["summary"]["failed"], 1)

@@ -481,7 +481,9 @@ class AutoRecallTests(unittest.TestCase):
             self.assertEqual(reads.call_count, public_reads)
         self.assertEqual(public, private)
         self.assertEqual(len(assessments), 5)
-        self.assertTrue(all(value == {"status": None, "hasStaleAfter": False} for value in assessments.values()))
+        self.assertTrue(all(value == {"status": None, "hasStaleAfter": False, "subjectHeading": f"Gateway {i}"}
+                            for i, value in ((int(Path(path).stem.split("-")[-1]), value)
+                                             for (path, _), value in assessments.items())))
         with mock.patch.object(cli.search_lifecycle, "recall_assessment", side_effect=ValueError("bad metadata")), \
              mock.patch.object(auto_recall, "load_source", return_value=cli):
             outcome = {}
@@ -520,9 +522,10 @@ class AutoRecallTests(unittest.TestCase):
         def item(page, digest, text, score=4):
             return {"path": page, "score": score, "lineStart": 1, "lineEnd": 1, "excerpt": text,
                     "readRef": {"page": page, "expectedHash": digest * 64, "view": "current", "start": 0, "end": 10}}
-        current = item("wiki/current.md", "a", "lexical evidence")
-        deprecated = item("wiki/old.md", "b", "obsolete evidence")
-        below = item("wiki/below.md", "c", "below score", score=1)
+        current = item("wiki/current.md", "a", "quokka gateway lexical evidence")
+        deprecated = item("wiki/old.md", "b", "quokka gateway obsolete evidence")
+        below = item("wiki/below.md", "c", "quokka gateway below score", score=1)
+        incidental = item("wiki/incidental.md", "e", "quokka bicycle evidence")
         changed = item("wiki/current.md", "d", "changed evidence")
         semantic = item("wiki/current.md", "a", "semantic evidence")
         class CLI:
@@ -532,10 +535,10 @@ class AutoRecallTests(unittest.TestCase):
             def search(*args, **kwargs):
                 if kwargs.get("hybrid") is False:
                     assessments = kwargs["_recall_assessments"]
-                    for entry, status in ((current, "draft"), (deprecated, "deprecated"), (below, "stable")):
+                    for entry, status in ((current, "draft"), (deprecated, "deprecated"), (below, "stable"), (incidental, "stable")):
                         assessments[(entry["path"], entry["readRef"]["expectedHash"])] = {"status": status, "hasStaleAfter": False}
-                    return {"freshness": "current-by-hash", "view": "current", "results": [current, deprecated, below]}
-                return {"freshness": "current-by-hash", "fallback": "hybrid", "results": [deprecated, changed, below, semantic]}
+                    return {"freshness": "current-by-hash", "view": "current", "results": [current, deprecated, below, incidental]}
+                return {"freshness": "current-by-hash", "fallback": "hybrid", "results": [deprecated, changed, below, incidental, semantic]}
         with mock.patch.object(auto_recall, "load_source", return_value=CLI):
             output = auto_recall.recall(self.vault, QUERY, 5, 800, hybrid_config={"features": {}})
         self.assertIn("semantic evidence", output)
@@ -543,6 +546,7 @@ class AutoRecallTests(unittest.TestCase):
         self.assertNotIn("obsolete evidence", output)
         self.assertNotIn("changed evidence", output)
         self.assertNotIn("below score", output)
+        self.assertNotIn("bicycle evidence", output)
         self.assertEqual(output.count("readRef:"), 1)
 
     def test_replacement_in_and_out_of_pool_has_own_bound_reference(self):
@@ -829,6 +833,64 @@ class AutoRecallTests(unittest.TestCase):
         self.assertEqual(self.context(self.recall("generic filler text shared by every page")), "", "terms present on most pages are not evidence")
         self.assertEqual(self.context(self.recall("completely unrelated astronomy question")), "")
         self.assertNotEqual(self.context(self.recall()), "")
+
+    def test_lexical_evidence_abstains_and_keeps_exact_subject(self):
+        (self.vault / "wiki/orchid.md").write_text("---\ntype: note\n---\n# Orchid\n\nOrchid project.\n")
+        self.build_index()
+        for prompt in ("quokka bicycle repair", "what is quokka", "quokka", "generic filler text"):
+            with self.subTest(prompt=prompt):
+                self.assertIsNone(auto_recall.recall(self.vault, prompt, 5, 800))
+        self.assertIn("wiki/orchid.md", auto_recall.recall(self.vault, "ORCHID", 5, 800))
+        self.assertIn("wiki/gateway-", auto_recall.recall(self.vault, "quokka gateway", 5, 800))
+        self.assertIn("wiki/gateway-", auto_recall.recall(self.vault, "quokka gateway 2024-01-01", 5, 800))
+
+    def test_lexical_evidence_uses_whole_normalized_words_not_fragments(self):
+        item = {"path": "wiki/example.md", "excerpt": "Ｆｏｏ barista"}
+        self.assertFalse(auto_recall._lexically_supported(item, {"foo", "bar"}, False))
+        item["excerpt"] = "Ｆｏｏ bar"
+        self.assertTrue(auto_recall._lexically_supported(item, {"foo", "bar"}, False))
+        self.assertTrue(auto_recall._lexically_supported(item, {"example"}, True))
+        self.assertFalse(auto_recall._lexically_supported(item, {"foo"}, True))
+
+    def test_single_subject_heading_is_bounded_and_hash_bound_without_extra_reads(self):
+        cli = load_source("recall_subject_cli", str(CLI))
+        pages = {
+            "heading": "# Cobalt deadline\n\ncobalt facts.\n",
+            "wrong-heading": "# Other topic\n\ncobalt facts.\n",
+            "later-heading": "Intro.\n\n# Cobalt deadline\n\ncobalt facts.\n",
+            "fence": "```\n# Cobalt deadline\n```\n\ncobalt facts.\n",
+            "link-heading": "# [Other](cobalt)\n\ncobalt facts.\n",
+            "long-prefix": "\n" * (cli.search_lifecycle.MAX_SUBJECT_PREFIX + 1) + "# Cobalt deadline\n\ncobalt facts.\n",
+            "heading-only": "# Cobalt deadline\n\nNo subject in this passage.\n",
+            "long-heading": "# Cobalt " + "x" * (cli.search_lifecycle.MAX_SUBJECT_HEADING + 1) + "\n\ncobalt facts.\n",
+        }
+        for name, body in pages.items():
+            (self.vault / f"wiki/{name}.md").write_text("---\ntype: note\n---\n" + body)
+        (self.vault / "wiki/legacy.md").write_text("# Cobalt legacy\n\ncobalt facts.\n")
+        self.build_index()
+        with mock.patch.object(cli.READS_MODULE, "read_snapshot", wraps=cli.READS_MODULE.read_snapshot) as reads:
+            cli.search(self.vault, "cobalt", 20, hybrid=False, fresh_only=True, _recall_assessments={})
+            expected_reads = reads.call_count
+            reads.reset_mock()
+            with mock.patch.object(auto_recall, "load_source", return_value=cli):
+                text = auto_recall.recall(self.vault, "cobalt", 20, 2000)
+            self.assertEqual(reads.call_count, expected_reads)
+        self.assertIn("wiki/heading.md", text)
+        self.assertIn("wiki/legacy.md", text)
+        for name in ("wrong-heading", "later-heading", "fence", "link-heading", "long-prefix", "heading-only", "long-heading"):
+            self.assertNotIn(f"wiki/{name}.md", text)
+        # Multi-topic queries do not use the single-subject exception.
+        self.assertIsNone(auto_recall.recall(self.vault, "cobalt bicycle repair", 20, 2000))
+
+    def test_historical_single_subject_uses_previous_score_gate_and_raw_ref(self):
+        (self.vault / "wiki/history.md").write_text("---\ntype: note\nstatus: deprecated\n---\n# Old\n\nCobalt record 2024-01-01.\n")
+        self.build_index()
+        self.assertIsNone(auto_recall.recall(self.vault, "cobalt", 5, 800))
+        text = auto_recall.recall(self.vault, "cobalt 2024-01-01", 5, 800)
+        self.assertIn("wiki/history.md", text)
+        ref = json.loads(next(line.split("readRef: ", 1)[1] for line in text.splitlines() if "readRef:" in line))
+        self.assertEqual(ref["view"], "raw")
+        self.assertEqual(ref["page"], "wiki/history.md")
 
     def test_deadline_yields_no_recall_without_raising(self):
         class SlowCli:

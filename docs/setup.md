@@ -532,14 +532,19 @@ contact the configured loopback endpoint. (The index itself is
 rebuilt at session start when missing or stale, see
 [Local retrieval](#local-retrieval); the prompt hook never does it.)
 
-For current prompts recall considers up to 20 ranked BM25 candidates above the
-existing score threshold. It excludes authored `deprecated` pages and pages whose
+For current prompts recall considers up to 20 ranked BM25 candidates. Above the
+existing score threshold, it also requires two distinct substantive prompt terms
+in the returned excerpt or filename. A single-token query can instead match the
+entire filename stem, or a token in both a simple leading page heading and its
+excerpt. Recall can therefore abstain on a relevant page whose evidence is not
+visible in the result. It excludes authored `deprecated` pages and pages whose
 bounded lifecycle assessment fails; plain Markdown without a leading `---` (after
 an optional BOM), or a successfully parsed page with no `status`, remains eligible.
 A leading `---` is treated conservatively as possible frontmatter: malformed,
 unclosed or capped blocks are not treated as plain legacy. Draft and stale excerpts are labelled as context. Pages whose declared freshness
-cannot be assessed are excluded from current recall. An ISO-date query retains the historical raw view;
-its excerpt is labelled historical and its lifecycle labels describe current
+cannot be assessed are excluded from current recall. An ISO-date query retains the historical raw view
+and the existing score gate without the additional current relevance check.
+Its excerpt is labelled historical and its lifecycle labels describe current
 source declarations, not historical status. Labels are advisory, not a correctness
 guarantee.
 
@@ -556,7 +561,7 @@ recall does not follow replacements.
 Hybrid recall runs inside the same 3-second deadline. The BM25 result is computed
 first; the hybrid attempt then gets what is left of the deadline minus half a second
 (and never more than `queryTimeout`), and only reorders the BM25 candidates that
-reach the minimum score and lifecycle policy, with the same bound source hash, using the semantic cache and the same model-identity check
+meet the score, relevance, and lifecycle requirements, with the same bound source hash, using the semantic cache and the same model-identity check
 as `search`. A hybrid failure, an unverified model, a missing cache or a timeout keeps
 the BM25 result, so a prompt without lexical signal still recalls nothing and a
 hung Ollama is interrupted by the script timer, subject to uninterruptible operations.
@@ -585,8 +590,7 @@ stale…`, or a pending refresh) and the reviewed `build` command that `doctor`
 reports (`doctor --json` `autoRecall.nextActions`). With recall disabled nothing
 is printed and the prompt hook's fast exit is unchanged. It injects nothing when
 the index is missing, stale or has a pending refresh, when the search exceeds a
-3-second deadline, or when no result reaches the minimum BM25 score (2.0, about
-one query term found on at most 13% of the pages). The script timer starts inside
+3-second deadline, or when no result reaches the score and evidence requirements. The script timer starts inside
 `recall`, after startup; Claude and Pi separately impose
 a 5-second outer hook timeout covering startup as well. If the outer timeout wins,
 the already formatted BM25 block is not guaranteed to be delivered. The hook fails quiet

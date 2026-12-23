@@ -15,6 +15,9 @@ MAX_COMPONENTS = 64
 MAX_PATH = 4096
 MAX_FILE_BYTES = 64 * 1024
 MAX_FRONTMATTER_CHARS = 64 * 1024
+# Only inspect a small already-read prefix for an immediately leading heading.
+MAX_SUBJECT_PREFIX = 4096
+MAX_SUBJECT_HEADING = 512
 MAX_METADATA_BYTES = 2 * 1024 * 1024
 MAX_DIRECTORY_ENTRIES = 20000
 _URI = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
@@ -274,13 +277,29 @@ def _recall_candidate(page, value):
             and parts[-1].casefold() not in {'index.md', 'log.md', '_plan.md'})
 
 
+def _recall_subject_heading(source, start):
+    """A complete, simple first body heading, never a later or fenced heading."""
+    prefix = source[start:start + MAX_SUBJECT_PREFIX + 1]
+    match = re.match(r"\A(?:[ \t]*\r?\n)*# +([^\r\n]+)(?:\r?\n|\Z)", prefix)
+    if not match or match.end() > MAX_SUBJECT_PREFIX:
+        return None
+    title = match.group(1).strip()
+    if not title or len(title) > MAX_SUBJECT_HEADING or any(char in title for char in "[]<>`\\"):
+        return None
+    return title
+
+
 def recall_assessment(source, *, budget, page=None):
-    """Assess only bounded authored frontmatter from an already hash-bound source."""
+    """Assess bounded frontmatter and leading subject from an already hash-bound source."""
     try:
         # A plain legacy page is different from an authored but incomplete or
         # malformed frontmatter block. Check only the opening, before any cap.
         if not source.lstrip("\ufeff").startswith("---"):
-            return {"status": None, "hasStaleAfter": False}
+            result = {"status": None, "hasStaleAfter": False}
+            heading = _recall_subject_heading(source, len(source) - len(source.lstrip("\ufeff")))
+            if heading:
+                result['subjectHeading'] = heading
+            return result
         block = _frontmatter_source(source, budget)
         if block is None:
             return None
@@ -291,6 +310,9 @@ def recall_assessment(source, *, budget, page=None):
         if 'status' in metadata and (not isinstance(status, str) or status not in {'draft', 'stable', 'deprecated'}):
             return None
         result = {'status': status, 'hasStaleAfter': 'stale_after' in metadata}
+        heading = _recall_subject_heading(source, len(block))
+        if heading:
+            result['subjectHeading'] = heading
         if page is not None and status == 'deprecated' and _recall_candidate(page, metadata.get('superseded_by')):
             result['replacementCandidate'] = True
         return result
