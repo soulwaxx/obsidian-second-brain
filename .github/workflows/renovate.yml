@@ -29,12 +29,12 @@ jobs:
             echo '::error::Set RENOVATE_TOKEN with repository and workflow permissions.'
             exit 1
           fi
-      - uses: renovatebot/github-action@0f8f1d776438c9c3eac685549bef128e74fc332d # v48.0.2
+      - uses: renovatebot/github-action@cd01a7e29b5091242878d716318b19d554f7ee30 # v48.0.3
         with:
           configurationFile: .github/renovate.json
           # A dedicated token lets update PRs trigger CI without manual approval.
           token: ${{ secrets.RENOVATE_TOKEN }}
           # renovate: datasource=docker depName=ghcr.io/renovatebot/renovate
-          renovate-version: '45.30.7@sha256:7f018b3669fe67ca0ca8b9d7cd01788ec1f1a4bbb808fa472bdc28ce15419492'
+          renovate-version: '45.43.5@sha256:56a9f35bddccdc57cd512db4c3e6a3a9f93cf2f875e12228c7bfdba41105c98c'
         env:
           RENOVATE_REPOSITORIES: ${{ github.repository }}

@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -26,7 +26,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Hosted macOS capacity must not delay PR evidence or merge queues.
+        os: >-
+          ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
         # Keep minimum-version coverage while Renovate advances the newest runtime.
         python-version: ['3.14', '3.15']
     runs-on: ${{ matrix.os }}
@@ -107,7 +109,7 @@ jobs:
           # renovate: datasource=npm depName=@earendil-works/pi-coding-agent
           PI_VERSION: '1.11.0'
           # renovate: datasource=npm depName=@anthropic-ai/claude-code
-          CLAUDE_VERSION: '2.1.346'
+          CLAUDE_VERSION: '2.1.353'
         run: |
           npm install --global --strict-allow-scripts \
             --allow-scripts=@anthropic-ai/claude-code,@google/genai,protobufjs \
@@ -120,7 +122,7 @@ jobs:
           bash tests/install-smoke.sh
 
   ci:
-    name: CI passed
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Manual platform checks' || 'CI passed' }}
     if: always()
     needs: [test]
     runs-on: ubuntu-latest

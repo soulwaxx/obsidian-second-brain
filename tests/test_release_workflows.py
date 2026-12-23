@@ -46,7 +46,10 @@ job = checks['jobs']['test']
 assert job['if'] == "github.event_name != 'pull_request' || !github.event.pull_request.draft"
 matrix = job['strategy']['matrix']
 assert set(matrix) == {'os', 'python-version'}
-assert matrix['os'] == ['ubuntu-latest', 'macos-latest']
+# Only an independent manual run can wait for macOS capacity.
+assert "${{ github.event_name }}" in checks['concurrency']['group']
+assert matrix['os'] == """${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}"""
+assert job['runs-on'] == '${{ matrix.os }}'
 python_versions = matrix['python-version']
 assert len(python_versions) == len(set(python_versions)) == 2
 assert python_versions[0] == '3.14', 'Keep testing the minimum supported Python version'
@@ -109,7 +112,7 @@ for value, succeeds in (
     assert (result.returncode == 0) == succeeds
 
 gate = checks['jobs']['ci']
-assert gate['name'] == 'CI passed'
+assert gate['name'] == "${{ github.event_name == 'workflow_dispatch' && 'Manual platform checks' || 'CI passed' }}"
 assert gate['if'] == 'always()'
 assert gate['needs'] == ['test']
 for result in ('success', 'failure', 'skipped', 'cancelled'):
