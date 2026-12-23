@@ -994,6 +994,11 @@ try {
     assert.equal((content.match(/readRef:/g) ?? []).length, Math.min(entry.maxResults, 5), `${entry.name}: result bound`);
     const recalled = content.slice(content.indexOf("Obsidian wiki recall:"));
     assert.ok(recalled.length <= entry.tokenBudget * 4, `${entry.name}: budget bound`);
+    assert.equal(!recalled.includes("   excerpt:"), entry.compact === true, `${entry.name}: compact presentation`);
+    const claude = JSON.parse(execFileSync("bash", [path.join(tmp, "hooks/wiki-session.sh"), "recall"], {
+      input: JSON.stringify({ prompt: recallPrompt }), encoding: "utf8",
+    })).hookSpecificOutput.additionalContext;
+    assert.equal(recalled, claude, `${entry.name}: Claude and Pi recall parity`);
     const second = await recallHandlers.get("before_agent_start")({ prompt: recallPrompt }, sessionCtx);
     assert.equal(second.message.customType, "obsidian-recall", "recall is per prompt; the locator is not repeated");
     assert.doesNotMatch(second.message.content, /Configured Obsidian wiki:/);

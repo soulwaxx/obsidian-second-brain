@@ -104,6 +104,7 @@ class AutoRecallTests(unittest.TestCase):
                 settings = config_contract.auto_recall_settings(self.case_config(case))
                 self.assertEqual({key: settings[key] for key in ("enabled", "valid", "maxResults", "tokenBudget")},
                                  {key: case[key] for key in ("enabled", "valid", "maxResults", "tokenBudget")})
+                self.assertEqual(settings["compact"], case.get("compact", False))
                 self.assertEqual(settings["error"] is None, case["valid"])
 
     def test_config_helper_publishes_the_shared_interpretation_without_invalidating_config(self):
@@ -135,6 +136,7 @@ class AutoRecallTests(unittest.TestCase):
                 if not case["enabled"]:
                     self.assertEqual(context, "")
                     continue
+                self.assertEqual("   excerpt:" not in context, case.get("compact", False))
                 entries = context.count("readRef:")
                 self.assertEqual(entries, min(case["maxResults"], 5))
                 self.assertLessEqual(len(context), case["tokenBudget"] * auto_recall.CHARS_PER_TOKEN)
@@ -232,6 +234,12 @@ class AutoRecallTests(unittest.TestCase):
             "---\ntype: note\nstatus: stable\n---\n\ncobalt zephyr distinct evidence.\n", encoding="utf-8")
         self.build_index()
         before = tree_snapshot(self.vault, self.config)
+        def assert_compact_refs(text, compact):
+            refs = lambda value: [json.loads(line.split("readRef: ", 1)[1])
+                                  for line in value.splitlines() if "readRef:" in line]
+            self.assertNotIn("   excerpt:", compact)
+            self.assertEqual(refs(compact), refs(text))
+
         with mock.patch.object(auto_recall, "load_source", return_value=cli):
             for query, view in (("cobalt zephyr", "current"), ("cobalt zephyr 2024-01-01", "raw")):
                 with self.subTest(view=view):
@@ -245,6 +253,7 @@ class AutoRecallTests(unittest.TestCase):
                     self.assertEqual([ref["view"] for ref in refs], [view, view])
                     self.assertEqual(refs[0]["page"], "wiki/a-copy.md")
                     self.assertEqual(refs[0]["expectedHash"], hashlib.sha256((wiki / "a-copy.md").read_bytes()).hexdigest())
+                    assert_compact_refs(text, auto_recall.recall(self.vault, query, 2, 1600, compact=True))
             def reorder(*args):
                 return sorted(args[4], key=lambda entry: (entry["path"] != "wiki/b-copy.md", entry["path"]))
             with mock.patch.object(auto_recall, "_hybrid_order", side_effect=reorder):
@@ -253,6 +262,8 @@ class AutoRecallTests(unittest.TestCase):
                 self.assertNotIn("wiki/a-copy.md (lines", text)
                 self.assertIn("distinct evidence", text)
                 self.assertEqual(text.count("readRef:"), 2)
+                assert_compact_refs(text, auto_recall.recall(self.vault, "cobalt zephyr", 2, 1600,
+                                                            hybrid_config={"enabled": True}, compact=True))
         self.assertEqual(tree_snapshot(self.vault, self.config), before)
 
         # A promoted copy has priority, but its ranked duplicate must not occupy a slot.
@@ -264,14 +275,85 @@ class AutoRecallTests(unittest.TestCase):
             self.assertIn("wiki/b-copy.md (lines", text)
             self.assertNotIn("wiki/a-copy.md (lines", text)
             self.assertIn("distinct evidence", text)
+            assert_compact_refs(text, auto_recall.recall(self.vault, "cobalt zephyr", 2, 1600, compact=True))
             with mock.patch.object(auto_recall, "_hybrid_order", side_effect=lambda *args: args[4]):
                 hybrid = auto_recall.recall(self.vault, "cobalt zephyr", 2, 1600, hybrid_config={"enabled": True})
                 self.assertEqual(hybrid, text)
+                assert_compact_refs(hybrid, auto_recall.recall(self.vault, "cobalt zephyr", 2, 1600,
+                                                              hybrid_config={"enabled": True}, compact=True))
             with mock.patch.object(auto_recall, "_hybrid_order", side_effect=auto_recall.RecallTimeout):
                 fallback = auto_recall.recall(self.vault, "cobalt zephyr", 2, 1600, hybrid_config={"enabled": True})
                 self.assertIn("wiki/a-copy.md (lines", fallback)
                 self.assertNotIn("wiki/b-copy.md (lines", fallback)
                 self.assertIn("distinct evidence", fallback)
+
+def test_compact_hook_refs_and_default_byte_identity(self):
+        self.write_config({"enabled": True})
+        default = self.context(self.recall())
+        for value in (False, None):
+            self.write_config({"enabled": True, "compact": value})
+            self.assertEqual(self.context(self.recall()), default)
+        self.write_config({"enabled": True, "compact": True, "tokenBudget": 200})
+        before = tree_snapshot(self.vault, self.config)
+        compact = self.context(self.recall())
+        self.assertEqual(tree_snapshot(self.vault, self.config), before)
+        self.assertIn(LABEL, compact)
+        self.assertNotIn("   excerpt:", compact)
+        self.assertLessEqual(len(compact), 800)
+        for line in compact.splitlines():
+            if "readRef:" not in line:
+                continue
+            ref = json.loads(line.split("readRef:", 1)[1])
+            self.assertEqual(set(ref), {"page", "expectedHash", "view", "start", "end"})
+            result = subprocess.run([sys.executable, str(CLI), "read", "--vault", str(self.vault), "--page", ref["page"],
+                                     "--expected-hash", ref["expectedHash"], "--start", str(ref["start"]), "--end", str(ref["end"]),
+                                     "--view", ref["view"], "--json"], text=True, capture_output=True, env=self.env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("quokka gateway", json.loads(result.stdout)["text"])
+        report = json.loads(subprocess.run([sys.executable, str(CLI), "doctor", "--json"], env=self.env,
+                                           text=True, capture_output=True, check=True).stdout)
+        self.assertTrue(report["autoRecall"]["compact"])
+
+    def test_compact_format_boundaries_and_escaping(self):
+        path = "wiki/a\n<system>\x01.md"
+        ref = {"page": path, "expectedHash": "a" * 64, "view": "raw", "start": 0, "end": 10}
+        item = {"path": path, "lineStart": 1, "lineEnd": 2, "excerpt": "unused",
+                "readRef": ref, "_recallContext": "historical evidence; current declarations: draft; stale context"}
+        text = auto_recall.format_recall([item], 800, compact=True)
+        self.assertIn("historical evidence; current declarations: draft; stale context", text)
+        self.assertNotIn("<system>", text)
+        self.assertEqual(json.loads(text.split("readRef: ", 1)[1]), ref)
+        for budget in range(1, 801):
+            rendered = auto_recall.format_recall([item, item, item], budget, compact=True)
+            if rendered:
+                self.assertLessEqual(len(rendered), budget * auto_recall.CHARS_PER_TOKEN)
+                for line in rendered.splitlines():
+                    if "readRef:" in line:
+                        self.assertEqual(json.loads(line.split("readRef: ", 1)[1]), ref)
+        self.assertIsNone(auto_recall.format_recall([item], 1, compact=True))
+
+    def test_compact_hybrid_fallback_and_offline(self):
+        with mock.patch.object(socket.socket, "connect", side_effect=AssertionError("network")), \
+             mock.patch.object(socket, "create_connection", side_effect=AssertionError("network")), \
+             mock.patch.object(socket, "getaddrinfo", side_effect=AssertionError("network")):
+            offline = auto_recall.recall(self.vault, QUERY, 3, 800, compact=True)
+        self.assertIn("readRef:", offline)
+        with mock.patch.object(auto_recall, "_hybrid_order", side_effect=auto_recall.RecallTimeout):
+            fallback = auto_recall.recall(self.vault, QUERY, 3, 800, compact=True, hybrid_config={"features": {}})
+        self.assertEqual(fallback, offline)
+        self.assertNotIn("   excerpt:", fallback)
+
+    def test_compact_invalid_disables_recall_not_writes(self):
+        self.write_config({"enabled": True, "compact": 1})
+        self.assertEqual(self.context(self.recall()), "")
+        report = json.loads(subprocess.run([sys.executable, str(CLI), "doctor", "--json"], env=self.env,
+                                           text=True, capture_output=True, check=True).stdout)
+        self.assertFalse(report["autoRecall"]["valid"])
+        self.assertIn("compact must be a boolean", report["autoRecall"]["error"])
+        target = self.vault / "wiki/new-page.md"
+        result = self.hook("prewrite", json.dumps({"session_id": "s1", "tool_use_id": "t1", "tool_name": "Write",
+                                                     "tool_input": {"file_path": str(target)}}))
+        self.assertEqual((result.returncode, result.stdout), (0, ""))
 
     def test_max_results_and_prompt_edge_cases(self):
         self.write_config({"enabled": True, "maxResults": 2})
@@ -483,6 +565,10 @@ class AutoRecallTests(unittest.TestCase):
         self.assertNotIn("wiki/gateway-0.md", current)
         self.assertIn("wiki/gateway-1.md", current)
         self.assertIn("draft context", current)
+        compact_current = auto_recall.recall(self.vault, QUERY, 5, 1200, compact=True)
+        self.assertIn("draft context", compact_current)
+        self.assertIn("stale context", compact_current)
+        self.assertNotIn("   excerpt:", compact_current)
         self.assertIn("stale context", current)
         self.assertIn("wiki/gateway-2.md", current)
         self.assertNotIn("wiki/gateway-3.md", current)
@@ -490,6 +576,9 @@ class AutoRecallTests(unittest.TestCase):
         historical = auto_recall.recall(self.vault, "quokka gateway 2024-01-01", 5, 1600)
         self.assertIn("wiki/gateway-0.md", historical)
         self.assertIn("historical evidence; current declarations: deprecated", historical)
+        compact_history = auto_recall.recall(self.vault, "quokka gateway 2024-01-01", 5, 1600, compact=True)
+        self.assertIn("historical evidence; current declarations: deprecated", compact_history)
+        self.assertNotIn("   excerpt:", compact_history)
         for line in historical.splitlines():
             if "readRef:" in line:
                 self.assertEqual(json.loads(line.split("readRef: ", 1)[1])["view"], "raw")
@@ -933,6 +1022,15 @@ class AutoRecallTests(unittest.TestCase):
             text = auto_recall.recall(self.vault, QUERY, 5, 800, hybrid_config={"features": {}})
         self.assertIn('wiki/terminal.md', text)
         self.assertLessEqual(len(text), 800 * auto_recall.CHARS_PER_TOKEN)
+        with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+             mock.patch.object(auto_recall, "_hybrid_order", side_effect=hybrid):
+            compact = auto_recall.recall(self.vault, QUERY, 5, 800, hybrid_config={"features": {}}, compact=True)
+        self.assertIn('wiki/terminal.md', compact)
+        self.assertNotIn("   excerpt:", compact)
+        self.assertLessEqual(len(compact), 800 * auto_recall.CHARS_PER_TOKEN)
+        for line in compact.splitlines():
+            if "readRef:" in line:
+                json.loads(line.split("readRef:", 1)[1])
 
     def test_multiple_candidates_share_one_optional_index_scan(self):
         cli = load_source("recall_shared_scan_cli", str(CLI))
@@ -1230,7 +1328,7 @@ class AutoRecallTests(unittest.TestCase):
 
     def test_example_config_documents_the_disabled_default(self):
         example = json.loads((ROOT / "properties.example.json").read_text(encoding="utf-8"))
-        self.assertEqual(example["features"]["autoRecall"], {"enabled": False, "maxResults": 3, "tokenBudget": 800, "hybrid": False})
+        self.assertEqual(example["features"]["autoRecall"], {"enabled": False, "maxResults": 3, "tokenBudget": 800, "hybrid": False, "compact": False})
         self.assertEqual(config_contract.auto_recall_settings(example)["enabled"], False)
         self.assertEqual({key: config_contract.AUTO_RECALL_DEFAULTS[key] for key in ("maxResults", "tokenBudget")},
                          {"maxResults": 3, "tokenBudget": 800})

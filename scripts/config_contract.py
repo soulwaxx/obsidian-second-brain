@@ -18,7 +18,7 @@ PI_TOOL_EXPOSURES = ("direct", "codemode", "deferred")
 # features.autoRecall is opt-in prompt-time recall. Hooks (Python), the Pi extension
 # (TypeScript) and doctor all consume auto_recall_settings() through this module,
 # so every reader interprets the value identically.
-AUTO_RECALL_DEFAULTS = {"enabled": False, "maxResults": 3, "tokenBudget": 800, "hybrid": False}
+AUTO_RECALL_DEFAULTS = {"enabled": False, "maxResults": 3, "tokenBudget": 800, "hybrid": False, "compact": False}
 AUTO_RECALL_BOUNDS = {"maxResults": (1, 5), "tokenBudget": (200, 2000)}
 # features.semantic is the opt-in local embedding search (Ollama on a loopback endpoint). Its model, endpoint,
 # timeouts, batching and prompt profile are read from here by every CLI, Pi, MCP, build and evaluation path
@@ -279,7 +279,7 @@ def auto_recall_settings(config: dict[str, Any] | None) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return invalid("must be an object or null")
     settings = dict(AUTO_RECALL_DEFAULTS)
-    for name in ("enabled", "hybrid"):
+    for name in ("enabled", "hybrid", "compact"):
         if raw.get(name) is not None:
             if not isinstance(raw[name], bool):
                 return invalid(f"{name} must be a boolean")

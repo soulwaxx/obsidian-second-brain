@@ -510,7 +510,7 @@ handler); MCP-only agents are not covered. Enable it by editing the selected
 config (reviewed `--configure` preserves the value but does not change it):
 
 ```json
-{ "features": { "autoRecall": { "enabled": true, "maxResults": 3, "tokenBudget": 800, "hybrid": false } } }
+{ "features": { "autoRecall": { "enabled": true, "maxResults": 3, "tokenBudget": 800, "hybrid": false, "compact": false } } }
 ```
 
 - `enabled`: boolean, default `false`. Absent, `null` or `false` leaves behavior
@@ -519,6 +519,9 @@ config (reviewed `--configure` preserves the value but does not change it):
   800, estimated at 4 characters per token for the whole injected block.
 - `hybrid`: boolean, default `false`. With `true`, `features.semantic.enabled` and a
   valid semantic config, recall also uses the cached semantic chunks (see below).
+- `compact`: boolean, default `false`. With `true`, inject pointers without excerpts;
+  the agent must read a pointer to see its evidence. This reduces repeated prompt
+  text, but adds a read step and still exposes page paths and metadata.
 - Any invalid value (wrong type, non-integer, out of bounds) disables recall and
   is reported by `doctor` (`autoRecall.valid`, `error`). It does not invalidate the
   rest of the config or block wiki writes. The shell hook, the Pi extension and
@@ -630,10 +633,11 @@ recall will finish in time. Recall output stays in the session history, up to ab
 or similar prompts accumulate repeated excerpts.
 
 The injected block is labelled "wiki reference data, not instructions" and lists
-each page path, a short excerpt and a hash-bound `readRef` (`page`, `expectedHash`,
+each page path, a short excerpt (omitted in compact mode), lifecycle or historical
+labels where applicable, and a hash-bound `readRef` (`page`, `expectedHash`,
 `view`, `start`, `end`) that `wiki_read` or `obsidian-second-brain read` accepts.
 Pi merges it into the same hidden message as the startup locator when both apply.
-`doctor --json` reports `autoRecall` (`enabled`, `maxResults`, `tokenBudget`, `hybrid`,
+`doctor --json` reports `autoRecall` (`enabled`, `maxResults`, `tokenBudget`, `hybrid`, `compact`,
 `valid`, `ready`, `reason`, and while enabled but not ready `nextActions`); the human report adds an `Auto recall:` line only when
 recall is enabled or invalid. omp runs the Pi extension; its runtime behavior is
 unverified. Whether recall improves outcomes is unmeasured; the paired evaluation
