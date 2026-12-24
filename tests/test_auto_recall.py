@@ -1238,9 +1238,54 @@ class AutoRecallTests(unittest.TestCase):
         old.write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: '/cafe\u0301.md'\n---\n\nquokka gateway.\n")
         target.write_text("---\ntype: note\nstatus: stable\n---\n\nterminal.\n")
         hashes = {f"wiki/{p.name}": hashlib.sha256(p.read_bytes()).hexdigest() for p in (old, target)}
-        result = cli.search_lifecycle.recall_terminal(self.vault, 'wiki/gateway-0.md', hashes['wiki/gateway-0.md'],
-                                                       hashes, budget=cli.search_lifecycle.Budget())
-        self.assertEqual(result[0], 'wiki/Café.md')
+        for selected in ((), ('wiki/Café.md',)):
+            with self.subTest(selected=selected):
+                result = cli.search_lifecycle.recall_terminal(self.vault, 'wiki/gateway-0.md', hashes['wiki/gateway-0.md'],
+                                                               hashes, budget=cli.search_lifecycle.Budget(selected_paths=selected))
+                self.assertEqual(result[0], 'wiki/Café.md')
+
+    def test_selected_three_spelling_rename_or_missing_discards_fallback_under_budget(self):
+        cli = load_source("recall_selected_alias_budget_cli", str(CLI))
+        wiki = self.vault / "wiki"
+        old, terminal = wiki / "gateway-0.md", wiki / "Onboarding.md"
+        renamed = wiki / "ONBOARDING.md"
+        for change in ('rename', 'missing'):
+            for hybrid in (False, True):
+                with self.subTest(change=change, hybrid=hybrid):
+                    old.write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: /onboarding.md\n---\n\nquokka gateway quokka gateway.\n")
+                    terminal.write_text("---\ntype: note\nstatus: stable\n---\n\nquokka gateway current evidence.\n")
+                    self.build_index()
+                    original_search, original_terminal = cli.search, cli.recall_terminal_item
+                    def search(*args, **kwargs):
+                        result = original_search(*args, **kwargs)
+                        self.assertIn('wiki/Onboarding.md', [item['path'] for item in result['results']])
+                        if change == 'rename':
+                            terminal.rename(renamed)
+                        else:
+                            terminal.unlink()
+                        return result
+                    def resolve(vault, query, item, snapshot, budget):
+                        snapshot['data']['sourceHashes'].update({f"wiki/extra-{i}.md": "a" * 64 for i in range(2048)})
+                        budget.entries_left = 1024
+                        try:
+                            return original_terminal(vault, query, item, snapshot, budget)
+                        finally:
+                            self.assertIsNone(budget.indexed_paths)
+                    try:
+                        with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+                             mock.patch.object(cli, "search", side_effect=search), \
+                             mock.patch.object(cli, "recall_terminal_item", side_effect=resolve), \
+                             mock.patch.object(auto_recall, "format_recall", wraps=auto_recall.format_recall) as formatted, \
+                             mock.patch.object(auto_recall, "_hybrid_order") as rerank:
+                            outcome = {}
+                            self.assertIsNone(auto_recall.recall(self.vault, QUERY, 5, 1600,
+                                              hybrid_config={"features": {}} if hybrid else None, outcome=outcome))
+                        self.assertIn('wiki/Onboarding.md', [item['path'] for item in formatted.call_args.args[0]])
+                        self.assertEqual(outcome['status'], 'failed')
+                        rerank.assert_not_called()
+                    finally:
+                        if renamed.exists():
+                            renamed.rename(terminal)
 
     def test_exact_indexed_case_rename_invalidates_before_alias_budget(self):
         cli = load_source("recall_rename_budget_cli", str(CLI))

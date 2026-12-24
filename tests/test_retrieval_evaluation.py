@@ -304,6 +304,51 @@ class EvaluationTests(unittest.TestCase):
                     self.assertEqual(result['summary']['failed'], 0)
                     self.assertTrue(result['cases'][0]['relevantHit'])
 
+    def test_terminal_version_unavailable_is_incomplete_not_policy_silence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.enterContext(patch.dict(os.environ, {"HOME": str(root), "XDG_STATE_HOME": str(root / "state"),
+                                                     "OBSIDIAN_AGENT_CONFIG": str(root / "missing.json")}, clear=False))
+            vault = root / "vault"
+            wiki = vault / "wiki"
+            wiki.mkdir(parents=True)
+            for i in range(40):
+                (wiki / f"filler-{i}.md").write_text("# Background\nCommon notes.\n")
+            (wiki / "old.md").write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: /new.md\n---\n\nzinnia quota zinnia quota.\n")
+            (wiki / "index.md").write_text('---\nokf_version: "0.3"\n---\n')
+            terminal = wiki / "new.md"
+            case = [{"id": "negative", "query": "zinnia quota", "acceptablePages": []}]
+            lifecycle = E.CLI.search_lifecycle
+            read_snapshot, matches = lifecycle.reads.read_snapshot, lifecycle._matches
+            def unreadable(vault, page, *args, **kwargs):
+                if page == 'wiki/index.md':
+                    raise PermissionError("fixture denied root version read")
+                return read_snapshot(vault, page, *args, **kwargs)
+            def ambiguous(fd, name, budget):
+                if name == 'index.md':
+                    return ['index.md', 'INDEX.md']
+                return matches(fd, name, budget)
+            for value in ('', '2999-01-01'):
+                for failure in ('permission', 'ambiguous'):
+                    with self.subTest(stale_after=value, failure=failure):
+                        terminal.write_text(f"---\ntype: note\nstatus: stable\nstale_after: {value}\n---\n\nindependent.\n")
+                        E.CLI.INDEX_MODULE.build(vault)
+                        target, name, side_effect = ((lifecycle.reads, 'read_snapshot', unreadable) if failure == 'permission'
+                                                     else (lifecycle, '_matches', ambiguous))
+                        with patch.object(target, name, side_effect=side_effect):
+                            result = E.recall_metrics(vault, case)
+                        self.assertEqual(result['summary']['failed'], 1)
+                        self.assertEqual(result['summary']['negativeJudged'], 0)
+                        self.assertIsNone(result['cases'][0]['silence'])
+                        current = wiki / 'current.md'
+                        current.write_text("---\ntype: note\nstatus: stable\n---\n\nzinnia quota evidence.\n")
+                        E.CLI.INDEX_MODULE.build(vault)
+                        with patch.object(target, name, side_effect=side_effect):
+                            result = E.recall_metrics(vault, case)
+                        self.assertEqual(result['summary']['failed'], 0)
+                        self.assertEqual(result['cases'][0]['pages'], ['wiki/current.md'])
+                        current.unlink()
+
     def test_hop_cap_incomplete_and_completed_rejection(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -32,7 +32,10 @@ class Budget:
     """One query's optional metadata work; the ordinary source read is unchanged."""
     file_limit = MAX_FILE_BYTES
 
-    def __init__(self):
+    def __init__(self, selected_paths=()):
+        self.selected_paths = {}
+        for path in selected_paths:
+            self.selected_paths.setdefault(_key(path), set()).add(path)
         self.bytes_left = MAX_METADATA_BYTES
         self.entries_left = MAX_DIRECTORY_ENTRIES
         self.version = None
@@ -124,7 +127,7 @@ def _lookup(vault, relative, budget, *, root_index=False, snapshot=False, hashes
                     missing = 'wiki/' + '/'.join(actual + parts[i:])
                     if missing in hashes or 'wiki/' + relative in hashes:
                         raise RecallSnapshotStale()
-                    if _indexed_alias(missing, hashes, budget):
+                    if _key(missing) in budget.selected_paths or _indexed_alias(missing, hashes, budget):
                         raise RecallSnapshotStale()
                 return 'missing', None
             if len(matches) != 1:
@@ -137,6 +140,9 @@ def _lookup(vault, relative, budget, *, root_index=False, snapshot=False, hashes
         if hashes is not None:
             requested = 'wiki/' + relative
             if page != requested and requested in hashes:
+                raise RecallSnapshotStale()
+            selected = budget.selected_paths.get(_key(page), set())
+            if any(path != page for path in selected):
                 raise RecallSnapshotStale()
             if page not in hashes and _indexed_alias(page, hashes, budget):
                 raise RecallSnapshotStale()
@@ -449,7 +455,7 @@ def recall_terminal(vault, page, expected_hash, hashes, *, budget):
             if hop == 0 or assessment['status'] != 'stable':
                 return None
             declared = declarations(vault, page, source, budget=budget, replacements=False)
-            if assessment['hasStaleAfter'] and budget.version == (None, 'cap'):
+            if assessment['hasStaleAfter'] and budget.version in {(None, 'cap'), (None, 'unsafe'), (None, 'ambiguous')}:
                 raise RecallUnavailable()
             if assessment['hasStaleAfter'] and declared.get('staleAfter', {}).get('state') != 'current-through-as-of':
                 return None

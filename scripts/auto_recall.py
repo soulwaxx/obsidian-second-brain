@@ -297,7 +297,10 @@ def recall(vault: Path, prompt: str, max_results: int, token_budget: int, *, dea
                     outcome["status"] = "failed"
                     return None
                 if state in FRESH:
-                    budget = cli.search_lifecycle.Budget()
+                    hashes = snapshot['data']['sourceHashes']
+                    # At most HYBRID_POOL indexed candidates were selected by this search.
+                    selected_paths = (item['path'] for item in found['results'] if item['path'] in hashes)
+                    budget = cli.search_lifecycle.Budget(selected_paths=selected_paths)
                     seen = set()
                     for source in deprecated:
                         item = cli.recall_terminal_item(vault, query, source, snapshot, budget)
