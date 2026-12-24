@@ -65,6 +65,8 @@ try {
   }
   assert.deepEqual(registeredTools.map((tool) => tool.parameters.properties.vault.kind), ["optional", "optional", "optional", "optional", "optional"]);
   const nativeSearch = registeredTools.find((tool) => tool.name === "wiki_search");
+  assert.equal(nativeSearch.parameters.properties.filters.kind, "optional");
+  assert.deepEqual(Object.keys(nativeSearch.parameters.properties.filters.schema.properties), ["type", "path", "status", "project", "date_from", "date_to"]);
   const alreadyAborted = new AbortController();
   alreadyAborted.abort();
   const preAbortedResult = await nativeSearch.execute("pre-aborted", { query: "fixture" }, alreadyAborted.signal, undefined, { cwd: vault });

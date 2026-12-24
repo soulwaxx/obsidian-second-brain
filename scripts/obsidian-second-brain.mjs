@@ -188,12 +188,17 @@ const hashPattern = "^[0-9a-f]{64}$";
 const READ_TOOLS = [
   { name: "wiki_search", title: "Wiki search", operation: "search",
     annotations: READ_ONLY,
-    description: "Search the selected wiki's existing BM25 index. Hybrid Ollama reranking runs by default only when features.semantic.enabled is set and the cached model verifies (hybrid:false forces BM25), uses only a bounded loopback endpoint, and falls back to BM25 with a fallbackReason; results report fallback, semanticCoverage and freshness without building or refreshing indexes.",
+    description: "Search the selected wiki's existing BM25 index. Hybrid Ollama reranking runs by default only when features.semantic.enabled is set and the cached model verifies (hybrid:false forces BM25), uses only a bounded loopback endpoint, and falls back to BM25 with a fallbackReason; results report fallback, semanticCoverage and freshness without building or refreshing indexes. Optional filters combine exact type, path prefix, status and project with inclusive date_from/date_to bounds on last_updated; invalid filters or unverifiable candidates never trigger an unfiltered search.",
     inputSchema: { type: "object", additionalProperties: false, required: ["query"], properties: {
       query: { type: "string", minLength: 1, maxLength: 4000 }, vault: vaultInput,
       limit: { type: "integer", minimum: 1, maximum: 100 }, hybrid: { type: "boolean" },
       ollamaUrl: { type: "string", minLength: 1, maxLength: 300 }, ollamaModel: { type: "string", minLength: 1, maxLength: 200 },
-      timeout: { type: "number", minimum: 0.1, maximum: 20 } } } },
+      timeout: { type: "number", minimum: 0.1, maximum: 20 },
+      filters: { type: "object", additionalProperties: false, properties: {
+        type: { type: "string", minLength: 1, maxLength: 256 }, path: { type: "string", minLength: 1, maxLength: 4096 },
+        status: { type: "string", enum: ["draft", "stable", "deprecated"] }, project: { type: "string", minLength: 1, maxLength: 256 },
+        date_from: { type: "string", pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        date_to: { type: "string", pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" } } } } } },
   { name: "wiki_catalog", title: "Wiki catalog", operation: "catalog",
     annotations: READ_ONLY,
     description: "List visible wiki page paths directly from disk, independently of search and generated indexes. Use an exact directory prefix to narrow scans; pass continuation offset and expectedSnapshot together. Scan limits and changes are reported without partial results.",

@@ -37,7 +37,7 @@ PARAMETERS = {
     "batch-inspect": {"operations"},
     "batch-apply": {"operations", "planHash"},
     "batch-recover": {"planHash", "batchId"},
-    "search": {"query", "vault", "limit", "hybrid", "ollamaUrl", "ollamaModel", "timeout"},
+    "search": {"query", "vault", "limit", "hybrid", "ollamaUrl", "ollamaModel", "timeout", "filters"},
     "outline": {"page", "vault", "expectedHash", "limit", "offset"},
     "catalog": {"vault", "prefix", "limit", "offset", "expectedSnapshot"},
     "read": {"page", "vault", "expectedHash", "section", "start", "end", "view", "maxChars", "cursor"},
@@ -83,6 +83,10 @@ def validate(operation: str, params: dict[str, Any]) -> None:
         if not isinstance(page, str) or len(page) > 1024:
             raise ValueError("page must be a canonical wiki-relative Markdown path")
     if operation == "search":
+        if "filters" in params:
+            if not isinstance(params["filters"], dict):
+                raise ValueError("filters must be an object")
+            cli.retrieval_filters.validate(params["filters"])
         if not isinstance(params.get("query"), str) or not 1 <= len(params["query"]) <= cli.RETRIEVAL_MODULE.MAX_QUERY_CHARS:
             raise ValueError(f"query must contain 1–{cli.RETRIEVAL_MODULE.MAX_QUERY_CHARS} characters")
         if "hybrid" in params and type(params["hybrid"]) is not bool:
@@ -184,7 +188,9 @@ def run(operation: str, params: dict[str, Any], client: str = "pi") -> dict[str,
         effective_timeout = min(params.get("timeout", cli.semantic_settings(None if config_error else config)["queryTimeout"]), 20)
         payload = cli.search(vault, query, params.get("limit", 10), params.get("hybrid"),
                              params.get("ollamaUrl"), params.get("ollamaModel"), effective_timeout,
-                             None if config_error else config, deadline_alarm=True)
+                             None if config_error else config, deadline_alarm=True, filters=params.get("filters"))
+        if payload.get("filterError"):
+            return fail(operation, "filter-unavailable", payload["reason"], payload)
         return {"operation": operation, "ok": True, "payload": payload}
     if operation == "catalog":
         module = load_source("pi_wiki_catalog", str(Path(__file__).with_name("wiki_catalog.py")))

@@ -1,4 +1,7 @@
 import sys
+import json
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -109,6 +112,53 @@ class FiltersTest(unittest.TestCase):
                 predicate('wiki/no.md')
         self.assertNotIn('private/os/path', str(caught.exception))
         self.assertTrue(caught.exception.__suppress_context__)
+
+    def test_cli_and_bridge_filters_and_errors(self):
+        config = self.vault / 'config.json'
+        config.write_text(json.dumps({'vaultPath': str(self.vault)}))
+        env = {**os.environ, 'HOME': str(self.vault), 'OBSIDIAN_AGENT_CONFIG': str(config), 'OBSIDIAN_VAULT_PATH': '', 'PYTHONDONTWRITEBYTECODE': '1'}
+        cli = [sys.executable, str(ROOT / 'scripts/obsidian-second-brain.py'), 'search', 'needle', '--vault', str(self.vault), '--no-hybrid', '--limit', '1', '--json']
+        options = ['--filter-type', 'note', '--filter-path', 'wiki/team', '--filter-status', 'stable', '--filter-project', 'alpha', '--filter-date-from', '2026-03-01', '--filter-date-to', '2026-03-01']
+        result = subprocess.run(cli + options, env=env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['results'][0]['path'], 'wiki/team/yes.md')
+        for extra in (['--filter-status', 'bad'], ['--filter-path', 'wiki/../secret'], ['--filter-date-from', '2026-02-30'], ['--filter-project', 'x', '--filter-project', 'y']):
+            with self.subTest(extra=extra):
+                result = subprocess.run(cli + extra, env=env, text=True, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(json.loads(result.stdout)['code'], 'invalid-filter')
+        historical_cli = cli.copy()
+        historical_cli[3] = 'oldword 2026-03-01'
+        historical = subprocess.run(historical_cli + ['--filter-status', 'stable'], env=env, text=True, capture_output=True, check=True)
+        self.assertEqual(json.loads(historical.stdout)['view'], 'historical')
+        self.assertEqual(json.loads(historical.stdout)['results'][0]['path'], 'wiki/team/yes.md')
+        nonsearch = subprocess.run([sys.executable, str(ROOT / 'scripts/obsidian-second-brain.py'), 'doctor', '--filter-type', 'note'], env=env, text=True, capture_output=True)
+        self.assertNotEqual(nonsearch.returncode, 0)
+        self.assertIn('require search', nonsearch.stderr)
+        bridge = [sys.executable, str(ROOT / 'scripts/pi_wiki_tools.py'), 'search']
+        params = {'query': 'needle', 'vault': str(self.vault), 'limit': 1, 'hybrid': False, 'filters': {'type': 'note', 'path': 'wiki/team', 'status': 'stable', 'project': 'alpha', 'date_from': '2026-03-01', 'date_to': '2026-03-01'}}
+        result = subprocess.run(bridge + [json.dumps(params)], env=env, text=True, capture_output=True, check=True)
+        self.assertEqual(json.loads(result.stdout)['payload']['results'][0]['path'], 'wiki/team/yes.md')
+        historical = subprocess.run(bridge + [json.dumps({**params, 'query': 'oldword 2026-03-01'})], env=env, text=True, capture_output=True, check=True)
+        self.assertEqual(json.loads(historical.stdout)['payload']['view'], 'historical')
+        self.assertEqual(json.loads(historical.stdout)['payload']['results'][0]['path'], 'wiki/team/yes.md')
+        for invalid in (None, [], {'type': 1}, {'unknown': 'x'}, {'date_to': '2026-02-30'}, {'status': 'bad'}):
+            with self.subTest(invalid=invalid):
+                result = subprocess.run(bridge + [json.dumps({**params, 'filters': invalid})], env=env, text=True, capture_output=True, check=True)
+                self.assertFalse(json.loads(result.stdout)['ok'])
+                self.assertEqual(json.loads(result.stdout)['code'], 'invalid-request')
+        self.page('wiki/team/yes.md', 'type: note\nstatus: stable', 'needle')
+        result = subprocess.run(cli + options, env=env, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout)['results'], [])
+        self.assertIn('filterError', json.loads(result.stdout))
+        result = subprocess.run(bridge + [json.dumps(params)], env=env, text=True, capture_output=True, check=True)
+        self.assertEqual(json.loads(result.stdout)['code'], 'filter-unavailable')
+        self.assertEqual(json.loads(result.stdout)['payload']['results'], [])
+        (self.vault / '.vault-meta/retrieval/bm25.json').unlink()
+        result = subprocess.run(bridge + [json.dumps(params)], env=env, text=True, capture_output=True, check=True)
+        self.assertEqual(json.loads(result.stdout)['code'], 'filter-unavailable')
+        self.assertEqual(json.loads(result.stdout)['payload']['results'], [])
 
     def test_bad_frontmatter_and_missing_date(self):
         for source in ('---\nstatus: [\n---\n', '---\ntype: note\n---\n'):

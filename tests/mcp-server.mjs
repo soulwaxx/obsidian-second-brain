@@ -211,6 +211,7 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
   const calls = [
     ["wiki_search", "search", { query: "espresso" }],
     ["wiki_search", "search", { query: "espresso", limit: 1 }],
+    ["wiki_search", "search", { query: "espresso", hybrid: false, filters: { type: "Note", path: "wiki/topic", status: "deprecated" } }],
     ["wiki_catalog", "catalog", { prefix: "wiki/topic" }],
     ["wiki_outline", "outline", { page: pageRel }],
     ["wiki_read", "read", { page: pageRel, expectedHash: sourceHash, section: outline.payload.entries.find((entry) => entry.kind === "heading").id }],
@@ -228,6 +229,28 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
     assert.deepEqual(JSON.parse(response.result.content[0].text), expected, `${name} text content mirrors structuredContent`);
     assert.equal(response.result.content.length, 1);
   }
+
+  const filtered = (await client.callTool("wiki_search", { query: "espresso", hybrid: false, filters: { type: "Note", path: "wiki/topic", status: "deprecated" } })).result.structuredContent;
+  assert.deepEqual(filtered.payload.results.map((item) => item.path), [pageRel]);
+  const historicalFiltered = (await client.callTool("wiki_search", { query: "espresso 2026-01-01", hybrid: false, filters: { status: "deprecated" } })).result.structuredContent;
+  assert.equal(historicalFiltered.payload.view, "historical");
+  assert.deepEqual(historicalFiltered.payload.results.map((item) => item.path), [pageRel]);
+  for (const filters of [null, [], { type: 1 }, { unknown: "x" }, { status: "unknown" }, { path: "wiki/../secret" }, { date_from: "2026-02-30" }]) {
+    const response = (await client.callTool("wiki_search", { query: "espresso", filters })).result;
+    assert.equal(response.isError, true);
+    assert.equal(response.structuredContent.code, "invalid-request");
+    assert.equal(response.structuredContent.payload, undefined);
+  }
+  const staleFilterVault = path.join(tmp, "filter-stale");
+  fs.mkdirSync(path.join(staleFilterVault, "wiki"), { recursive: true });
+  const staleFilterPage = path.join(staleFilterVault, "wiki", "a.md");
+  fs.writeFileSync(staleFilterPage, "---\ntype: note\n---\nneedle");
+  execFileSync(python, ["-B", path.join(root, "scripts/bm25-index.py"), "build", "--vault", staleFilterVault], { env: { ...process.env, ...baseEnv }, cwd });
+  fs.writeFileSync(staleFilterPage, "---\ntype: note\n---\nneedle changed");
+  const staleFilter = (await client.callTool("wiki_search", { vault: staleFilterVault, query: "needle", hybrid: false, filters: { type: "note" } })).result;
+  assert.equal(staleFilter.isError, true);
+  assert.equal(staleFilter.structuredContent.code, "filter-unavailable");
+  assert.deepEqual(staleFilter.structuredContent.payload.results, []);
 
   // Catalog remains available without a search cache and after a search miss.
   const noIndexVault = path.join(tmp, "catalog-no-index");

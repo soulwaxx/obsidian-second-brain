@@ -94,6 +94,20 @@ extension already uses the configured one.
   not readable through `wiki_read`, so when search finds nothing, refine the
   query or report what could not be located.
 
+### Search filters
+
+When the question specifies metadata, `wiki_search` accepts `filters` with exact
+`type`, `path`, `status`, `project`, `date_from`, and `date_to` fields combined
+with AND. `path` is a visible `wiki/` path or component-boundary prefix;
+`status` is `draft`, `stable`, or `deprecated`; date bounds are inclusive
+`YYYY-MM-DD` dates on frontmatter `last_updated`, not historical query dates.
+Missing metadata does not match. CLI equivalents are `--filter-type`,
+`--filter-path`, `--filter-status`, `--filter-project`, `--filter-date-from`,
+and `--filter-date-to`. Do not silently drop requested filters after an error;
+report the failure or ask before broadening. Catalog is path-only, not a
+filtered search: verify page metadata before treating catalog discoveries as
+matches.
+
 ## Writing
 
 **Hook-guarded clients (Claude Code, Pi, omp).** Write with the client's file

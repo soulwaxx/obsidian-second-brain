@@ -1053,9 +1053,13 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
     response: dict[str, Any] = {"query": query, "vault": str(vault) if vault else None, "results": [], "fallback": "navigation", "freshness": "unavailable"}
     if vault is None:
         response["reason"] = "no vault selected"
+        if filters:
+            response["filterError"] = response["reason"]
         return response
     if len(query) > RETRIEVAL_MODULE.MAX_QUERY_CHARS:
         response["reason"] = f"query exceeds {RETRIEVAL_MODULE.MAX_QUERY_CHARS} characters"
+        if filters:
+            response["filterError"] = response["reason"]
         return response
     retry = LIFECYCLE_MODULE.retrieval_status(vault)
     response["retrievalPending"] = retry.get("pending")
@@ -1209,7 +1213,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
             item.update(reference(rel.as_posix(), "raw" if date_match else "current", start, end, source_text))
             safe.append(item)
         if predicate is not None and any(item.get("sourceHash") != predicate.cache[item["path"]][1] for item in safe):
-            raise READS_MODULE.SourceChanged("filtered source changed during search")
+            raise retrieval_filters.FilterError("filtered source changed during search")
         # Validate the parsed snapshot only after ranking and reading excerpts. A cache
         # replacement/deletion makes reusing that snapshot unsafe even if sources match.
         freshness_state = freshness(data, vault)
@@ -1241,8 +1245,15 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
         elif wants_hybrid and not date_match:
             response["semanticCoverage"] = None
             response["semanticCoverageReason"] = f"coverage unknown: {semantic_error or 'the eligible pages could not be listed'}"
+    except retrieval_filters.FilterError as exc:
+        response["filterError"] = str(exc)
+        response["reason"] = f"filtered search unavailable ({exc}); no partial results"
     except (OSError, UnicodeError, ValueError, KeyError, TypeError, OverflowError, json.JSONDecodeError) as exc:
-        response["reason"] = f"retrieval unavailable ({exc}); use wiki/index.md navigation"
+        if filters:
+            response["filterError"] = "filtered retrieval unavailable"
+            response["reason"] = "filtered retrieval unavailable; check the search index and retry; no partial results"
+        else:
+            response["reason"] = f"retrieval unavailable ({exc}); use wiki/index.md navigation"
     return response
 
 
@@ -1339,6 +1350,8 @@ def main() -> int:
     parser.add_argument("--view", choices=("raw", "current"), default="raw", help="read raw or current-projected content")
     parser.add_argument("--max-chars", type=int, default=READS_MODULE.MAX_CHARS_DEFAULT, help="read budget (1–12000 decoded characters)")
     parser.add_argument("--cursor", type=int, help="absolute continuation cursor within the original selection")
+    for field in ("type", "path", "status", "project", "date-from", "date-to"):
+        parser.add_argument("--filter-" + field, action="append", help=f"search: exact {field} filter (date bounds are inclusive last_updated)")
     parser.add_argument("--answer-window", action="store_true", help="search: prefer a context window in semantic excerpts; does not enable hybrid retrieval")
     parser.add_argument("--hybrid", action="store_true", default=None, help="force cached semantic chunk + BM25 rank fusion (default: on when features.semantic.enabled and the cached model verifies)")
     parser.add_argument("--no-hybrid", dest="hybrid", action="store_false", default=None, help="force BM25 only, even with features.semantic.enabled")
@@ -1392,6 +1405,19 @@ def main() -> int:
         else:
             print(f"obsidian-second-brain: {message}", file=sys.stderr)
         return 1
+
+    filter_fields = ("type", "path", "status", "project", "date_from", "date_to")
+    filter_values = {field: getattr(args, "filter_" + field) for field in filter_fields
+                     if getattr(args, "filter_" + field) is not None}
+    if filter_values and args.command != "search":
+        parser.error("--filter-* options require search")
+    if any(len(values) != 1 for values in filter_values.values()):
+        return fail("each search filter may be specified only once", "invalid-filter")
+    search_filters = {field: values[0] for field, values in filter_values.items()}
+    try:
+        retrieval_filters.validate(search_filters)
+    except ValueError as exc:
+        return fail(str(exc), "invalid-filter")
 
     setup_options = {"command", "vault", "configure", "apply", "confirm", "json", "sync_owner"}
     if args.command == "setup":
@@ -1717,8 +1743,9 @@ def main() -> int:
         status = 0 if output["config"]["valid"] and output["dependencies"]["pythonSupported"] else 1
     elif args.command == "search":
         output = search(vault, args.query, args.limit, args.hybrid, args.ollama_url, args.ollama_model, args.timeout,
-                        None if error else config, args.prompt_profile, deadline_alarm=True, answer_window=args.answer_window)
-        status = 0
+                        None if error else config, args.prompt_profile, deadline_alarm=True, answer_window=args.answer_window,
+                        filters=search_filters)
+        status = 1 if output.get("filterError") else 0
     elif args.command == "build":
         if vault is None:
             output = {"vault": None, "indexed": 0, "semantic": None, "error": "no vault selected"}

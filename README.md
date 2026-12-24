@@ -324,6 +324,8 @@ obsidian-second-brain source-record --locator https://example.test/report --sour
 obsidian-second-brain okf-upgrade --vault "/absolute/path/to/vault" --to 0.3 --json
 ```
 
+Search can narrow results before ranking limits, for example `obsidian-second-brain search "launch" --filter-path wiki/projects --filter-status stable --filter-date-from 2026-01-01 --json`. The equivalent Pi/MCP `wiki_search` input is `filters: {path: "wiki/projects", status: "stable", date_from: "2026-01-01"}`. Filters combine with AND; date bounds apply inclusively to frontmatter `last_updated`. Invalid or unverifiable filters never silently fall back to unfiltered search. See [the filter contract](docs/pi-tools.md).
+
 For semantic results, the CLI's optional [`search --answer-window`](docs/retrieval-evaluation.md#opt-in-answer-windows-26)
 can show a later passage within the same chunk. It neither enables semantic
 search nor changes ranking. The prefix remains the default.

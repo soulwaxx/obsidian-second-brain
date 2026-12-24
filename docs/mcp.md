@@ -4,6 +4,8 @@
 
 Each `tools/call` runs the existing bounded `--pi-tool` bridge, so validation, the 30-second deadline, and the 256 KiB transport / 64 KiB result caps are the ones described in [the Pi tool contract](pi-tools.md). The call result's `structuredContent` is the bridge's result object, byte-for-byte the client-aware bridge JSON (`operation`, `ok`, `payload`, and on failure `code`/`message`, plus `processStatus`); the same JSON is the single `text` content item. `ok: false` results set `isError: true` and keep their diagnostics. Hybrid search may contact only the bounded loopback Ollama endpoint described there, and only when requested.
 
+`wiki_search` accepts the same optional structured `filters` object as Pi, including inclusive `date_from`/`date_to` bounds on `last_updated`. Invalid filters and source-verification failures are errors, never unfiltered retries. See [the search filter contract](pi-tools.md).
+
 `wiki_catalog` is a bounded, path-only scan independent of search and generated indexes; it can locate pages when search misses or has no index. Use an exact directory `prefix` to narrow a scan and pass its `continuation.offset` and `continuation.expectedSnapshot` on the next call with the same prefix. A changed snapshot or scan cap is reported rather than silently returning an incomplete catalog. See [the catalog contract](pi-tools.md).
 
 ## Configure a client
