@@ -1,0 +1,146 @@
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import wiki_catalog as catalog
+
+
+class CatalogTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.vault = Path(self.temp.name) / "vault"
+        (self.vault / "wiki").mkdir(parents=True)
+
+    def page(self, name):
+        target = self.vault / "wiki" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("page", encoding="utf-8")
+        return target
+
+    def scan(self, **kwargs):
+        return catalog.catalog(self.vault, **kwargs)
+
+    def test_visibility_independent_of_indexes_and_page_contents(self):
+        self.page("B.md")
+        self.page("sub/a.MD")
+        self.page("index.md")
+        self.page("sub/LOG.MD")
+        self.page("_plan.md")
+        self.page(".private/secret.md")
+        self.page("sub/.secret.md")
+        self.page("sub/attachment.txt")
+        self.page("back\\slash.md")
+        self.page("control\nname.md")
+        outside = Path(self.temp.name) / "outside"
+        outside.mkdir()
+        (outside / "secret.md").write_text("private")
+        (self.vault / "wiki" / "link").symlink_to(outside, target_is_directory=True)
+        (self.vault / "wiki" / "link.md").symlink_to(outside / "secret.md")
+        linked = self.page("hard.md")
+        os.link(linked, self.vault / "wiki" / "hard-alias.md")
+        self.assertEqual(self.scan()["paths"], ["wiki/B.md", "wiki/sub/a.MD"])
+        self.assertFalse((self.vault / ".vault-meta").exists())
+
+    def test_prefix_and_snapshot_pagination(self):
+        for name in ("b.md", "sub/c.md", "sub/a.md", "sub/b.md"):
+            self.page(name)
+        first = self.scan(prefix="wiki/sub", limit=1)
+        self.assertEqual(first["paths"], ["wiki/sub/a.md"])
+        continuation = first["continuation"]
+        second = self.scan(prefix="wiki/sub", limit=2, offset=continuation["offset"],
+                           expected_snapshot=continuation["expectedSnapshot"])
+        self.assertEqual(second["paths"], ["wiki/sub/b.md", "wiki/sub/c.md"])
+        self.assertIsNone(second["continuation"])
+        with self.assertRaises(catalog.CatalogChanged):
+            self.scan(offset=1, expected_snapshot=first["snapshot"])
+        self.page("sub/new.md")
+        with self.assertRaises(catalog.CatalogChanged):
+            self.scan(prefix="wiki/sub", offset=1, expected_snapshot=first["snapshot"])
+
+    def test_unsafe_prefix_and_collisions_never_leak_paths(self):
+        self.page("foo/a.md")
+        self.page("foo/x.md")
+        self.page("other/secret.md")
+        # Avoid relying on a case-sensitive filesystem for directory aliases.
+        with patch.object(catalog, "_identity", side_effect=lambda n: "alias" if n in {"foo", "other"} else n.casefold()):
+            self.assertEqual(self.scan()["paths"], [])
+            with self.assertRaises(catalog.CatalogError) as caught:
+                self.scan(prefix="wiki/foo")
+            self.assertNotIn("foo", str(caught.exception))
+        for prefix in ("wiki/../other", "wiki/.private", "wiki//foo", "wiki/foo/", "wiki/LOG.md", "/wiki", "wiki/foo\\bar", "wiki/no-such-secret"):
+            with self.subTest(prefix=prefix), self.assertRaises(catalog.CatalogError) as caught:
+                self.scan(prefix=prefix)
+            self.assertNotIn(prefix, str(caught.exception))
+        with patch.object(catalog, "_identity", side_effect=lambda n: "alias" if n in {"a.md", "x.md"} else n.casefold()):
+            self.assertEqual(self.scan(prefix="wiki/foo")["paths"], [])
+
+    def test_limits_are_explicit_and_count_hidden_and_attachments(self):
+        self.page(".hidden")
+        self.page("attachment.txt")
+        self.page("page.md")
+        with patch.object(catalog, "MAX_ENTRIES", 3):
+            with self.assertRaises(catalog.CatalogLimit):
+                self.scan()
+        self.page("sub/deep/page.md")
+        with patch.object(catalog, "MAX_DEPTH", 1):
+            with self.assertRaises(catalog.CatalogLimit):
+                self.scan()
+        with patch.object(catalog, "MAX_PATH_CHARS", 10):
+            with self.assertRaises(catalog.CatalogLimit):
+                self.scan()
+
+    def test_serialized_page_limit_continues_without_omissions(self):
+        for name in ("aa.md", "bb.md", "cc.md"):
+            self.page(name)
+        with patch.object(catalog, "MAX_PAGE_BYTES", 28):
+            result = self.scan(limit=3)
+            self.assertEqual(result["paths"], ["wiki/aa.md", "wiki/bb.md"])
+            continuation = result["continuation"]
+            result = self.scan(limit=3, offset=continuation["offset"], expected_snapshot=continuation["expectedSnapshot"])
+            self.assertEqual(result["paths"], ["wiki/cc.md"])
+            self.assertIsNone(result["continuation"])
+
+    def test_invalid_inputs_and_sanitized_os_errors(self):
+        for kwargs in ({"limit": True}, {"limit": 0}, {"limit": 101}, {"offset": -1},
+                       {"offset": 1}, {"expected_snapshot": "x"}, {"prefix": None}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(catalog.CatalogError):
+                self.scan(**kwargs)
+        with patch.object(catalog.os, "scandir", side_effect=PermissionError("private/path")):
+            with self.assertRaises(catalog.CatalogError) as caught:
+                self.scan()
+            self.assertNotIn("private/path", str(caught.exception))
+
+    def test_detects_mutation_during_scan(self):
+        self.page("a.md")
+        original = catalog.os.stat
+        mutated = False
+
+        def changing_stat(path, *args, **kwargs):
+            nonlocal mutated
+            result = original(path, *args, **kwargs)
+            if path == "a.md" and not mutated:
+                mutated = True
+                self.page("new.md")
+            return result
+
+        with patch.object(catalog.os, "stat", side_effect=changing_stat):
+            with self.assertRaises(catalog.CatalogChanged):
+                self.scan()
+
+    def test_output_is_bounded_and_json_serializable(self):
+        for i in range(100):
+            self.page(f"{i:03d}" + "é" * 80 + ".md")
+        result = self.scan(limit=100)
+        self.assertLess(len(json.dumps(result, ensure_ascii=True).encode()), 64 * 1024)
+        self.assertIsNotNone(result["continuation"])
+
+
+if __name__ == "__main__":
+    unittest.main()
