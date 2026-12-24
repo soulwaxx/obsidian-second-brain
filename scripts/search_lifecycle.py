@@ -122,7 +122,7 @@ def _lookup(vault, relative, budget, *, root_index=False, snapshot=False, hashes
                     return 'unsafe', None
                 if hashes is not None:
                     missing = 'wiki/' + '/'.join(actual + parts[i:])
-                    if missing in hashes:
+                    if missing in hashes or 'wiki/' + relative in hashes:
                         raise RecallSnapshotStale()
                     if _indexed_alias(missing, hashes, budget):
                         raise RecallSnapshotStale()
@@ -134,8 +134,12 @@ def _lookup(vault, relative, budget, *, root_index=False, snapshot=False, hashes
             if i < len(parts) - 1:
                 opened.append(reads._open_dir(opened[-1], name))
         page = 'wiki/' + '/'.join(actual)
-        if hashes is not None and page not in hashes and _indexed_alias(page, hashes, budget):
-            raise RecallSnapshotStale()
+        if hashes is not None:
+            requested = 'wiki/' + relative
+            if page != requested and requested in hashes:
+                raise RecallSnapshotStale()
+            if page not in hashes and _indexed_alias(page, hashes, budget):
+                raise RecallSnapshotStale()
         raw, digest = reads.read_snapshot(vault, page, budget=budget, allow_root_index=root_index)
         text = raw.decode('utf-8', errors='replace')
         return 'resolved', (page, text, digest) if snapshot else (page, text)
@@ -445,6 +449,8 @@ def recall_terminal(vault, page, expected_hash, hashes, *, budget):
             if hop == 0 or assessment['status'] != 'stable':
                 return None
             declared = declarations(vault, page, source, budget=budget, replacements=False)
+            if assessment['hasStaleAfter'] and budget.version == (None, 'cap'):
+                raise RecallUnavailable()
             if assessment['hasStaleAfter'] and declared.get('staleAfter', {}).get('state') != 'current-through-as-of':
                 return None
             return page, source, digest, assessment

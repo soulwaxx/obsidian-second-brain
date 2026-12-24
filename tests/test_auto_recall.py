@@ -1242,6 +1242,47 @@ class AutoRecallTests(unittest.TestCase):
                                                        hashes, budget=cli.search_lifecycle.Budget())
         self.assertEqual(result[0], 'wiki/Café.md')
 
+    def test_exact_indexed_case_rename_invalidates_before_alias_budget(self):
+        cli = load_source("recall_rename_budget_cli", str(CLI))
+        wiki = self.vault / "wiki"
+        old, terminal = wiki / "gateway-0.md", wiki / "terminal.md"
+        old.write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: /terminal.md\n---\n\nquokka gateway.\n")
+        terminal.write_text("---\ntype: note\nstatus: stable\n---\n\nterminal.\n")
+        self.build_index()
+        original_search, original_terminal = cli.search, cli.recall_terminal_item
+        renamed = wiki / "TERMINAL.MD"
+        def search(*args, **kwargs):
+            result = original_search(*args, **kwargs)
+            terminal.rename(renamed)
+            return result
+        def resolve(vault, query, item, snapshot, budget):
+            snapshot['data']['sourceHashes'].update({f"wiki/extra-{i}.md": "a" * 64 for i in range(2048)})
+            budget.entries_left = 1024
+            return original_terminal(vault, query, item, snapshot, budget)
+        with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+             mock.patch.object(cli, "search", side_effect=search), \
+             mock.patch.object(cli, "recall_terminal_item", side_effect=resolve):
+            outcome = {}
+            self.assertIsNone(auto_recall.recall(self.vault, QUERY, 5, 1600, outcome=outcome))
+        self.assertEqual(outcome['status'], 'failed')  # the formatted lexical fallback is discarded
+
+    def test_missing_after_directory_case_rename_checks_requested_indexed_path(self):
+        cli = load_source("recall_renamed_directory_missing_cli", str(CLI))
+        wiki = self.vault / "wiki"
+        directory = wiki / "nested"
+        directory.mkdir()
+        target = directory / "terminal.md"
+        target.write_text("terminal\n")
+        hashes = {f"wiki/extra-{i}.md": "a" * 64 for i in range(2048)}
+        hashes['wiki/nested/terminal.md'] = hashlib.sha256(target.read_bytes()).hexdigest()
+        directory.rename(wiki / "NESTED")
+        (wiki / "NESTED/terminal.md").unlink()
+        budget = cli.search_lifecycle.Budget()
+        budget.entries_left = 1024
+        with self.assertRaises(cli.search_lifecycle.RecallSnapshotStale):
+            cli.search_lifecycle._lookup(self.vault, 'nested/terminal.md', budget, snapshot=True, hashes=hashes)
+        self.assertIsNone(budget.indexed_paths)
+
     def test_exact_indexed_deletion_does_not_spend_alias_scan_budget(self):
         cli = load_source("recall_exact_missing_cli", str(CLI))
         old = self.vault / "wiki/gateway-0.md"

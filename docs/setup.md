@@ -578,7 +578,9 @@ unsafe links and unverified terminals do not promote. A case or Unicode rename
 of an indexed chain page invalidates the search snapshot, even when the renamed
 path resolves. A valid indexed next hop beyond the eight-hop limit is incomplete
 optional work, not a completed rejection; a missing or syntactically ineligible
-link remains a completed rejection. Date-scoped historical recall does not follow replacements.
+link remains a completed rejection. A metadata cap while reading the bundle version
+needed to assess terminal freshness is also incomplete optional work. Date-scoped
+historical recall does not follow replacements.
 
 Hybrid recall runs inside the same 3-second deadline. The BM25 result is computed
 first; the hybrid attempt then gets what is left of the deadline minus half a second

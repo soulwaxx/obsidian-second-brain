@@ -259,6 +259,51 @@ class EvaluationTests(unittest.TestCase):
             self.assertEqual(result['summary']['failed'], 0)
             self.assertTrue(result['cases'][0]['silence'])
 
+    def test_terminal_version_cap_is_incomplete_not_policy_silence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.enterContext(patch.dict(os.environ, {"HOME": str(root), "XDG_STATE_HOME": str(root / "state"),
+                                                     "OBSIDIAN_AGENT_CONFIG": str(root / "missing.json")}, clear=False))
+            vault = root / "vault"
+            wiki = vault / "wiki"
+            wiki.mkdir(parents=True)
+            for i in range(40):
+                (wiki / f"filler-{i}.md").write_text("# Background\nCommon notes.\n")
+            (wiki / "old.md").write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: /new.md\n---\n\nzinnia quota zinnia quota.\n")
+            terminal = wiki / "new.md"
+            index = wiki / "index.md"
+            case = [{"id": "negative", "query": "zinnia quota", "acceptablePages": []}]
+            for value in ("", "2999-01-01"):
+                with self.subTest(stale_after=value):
+                    terminal.write_text(f"---\ntype: note\nstatus: stable\nstale_after: {value}\n---\n\nindependent.\n")
+                    index.write_text('---\nokf_version: "0.3"\n---\n' + 'x' * (E.CLI.search_lifecycle.MAX_FILE_BYTES + 1))
+                    E.CLI.INDEX_MODULE.build(vault)
+                    result = E.recall_metrics(vault, case)
+                    self.assertEqual(result['summary']['failed'], 1)
+                    self.assertEqual(result['summary']['negativeJudged'], 0)
+                    self.assertIsNone(result['cases'][0]['silence'])
+                    # A delivered lexical fallback stays usable on optional cap.
+                    current = wiki / "current.md"
+                    current.write_text("---\ntype: note\nstatus: stable\n---\n\nzinnia quota evidence.\n")
+                    E.CLI.INDEX_MODULE.build(vault)
+                    result = E.recall_metrics(vault, case)
+                    self.assertEqual(result['summary']['failed'], 0)
+                    self.assertEqual(result['cases'][0]['pages'], ['wiki/current.md'])
+                    current.unlink()
+                    # Invalid version remains a completed conservative rejection.
+                    index.write_text('---\nokf_version: "invalid"\n---\n')
+                    E.CLI.INDEX_MODULE.build(vault)
+                    result = E.recall_metrics(vault, case)
+                    self.assertEqual(result['summary']['failed'], 0)
+                    self.assertTrue(result['cases'][0]['silence'])
+                    # A readable v0.3 index admits the fresh terminal.
+                    index.write_text('---\nokf_version: "0.3"\n---\n')
+                    E.CLI.INDEX_MODULE.build(vault)
+                    positive = [{"id": "positive", "query": "zinnia quota", "acceptablePages": ['wiki/new.md']}]
+                    result = E.recall_metrics(vault, positive)
+                    self.assertEqual(result['summary']['failed'], 0)
+                    self.assertTrue(result['cases'][0]['relevantHit'])
+
     def test_hop_cap_incomplete_and_completed_rejection(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
