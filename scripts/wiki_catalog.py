@@ -101,15 +101,20 @@ def catalog(vault: Path, *, prefix: str = "wiki", limit: int = 10,
             raise CatalogChanged("wiki changed during catalog scan")
         return fd
 
-    def walk(fd: int, path: str, depth: int) -> list:
+    def walk(fd: int, path: str, depth: int) -> tuple[list, list]:
         before = _stamp(os.fstat(fd))
         directories = []
+        terminals = []
         names = listing(fd)
         collisions = groups(names)
         for name in sorted(names):
             if not filters.visible_component(name) or collisions[_identity(name)] != 1:
                 continue
             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            # Include ineligible Markdown terminals: an external hardlink can
+            # change their eligibility without changing this directory's stamp.
+            if not stat.S_ISDIR(info.st_mode) and name.casefold().endswith(".md"):
+                terminals.append((name, _stamp(info)))
             if not (stat.S_ISDIR(info.st_mode) or (stat.S_ISREG(info.st_mode)
                     and info.st_nlink == 1 and name.casefold().endswith(".md"))):
                 continue
@@ -131,11 +136,18 @@ def catalog(vault: Path, *, prefix: str = "wiki", limit: int = 10,
                 found.append(child_path)
         if _stamp(os.fstat(fd)) != before:
             raise CatalogChanged("wiki changed during catalog scan")
-        return directories
+        return directories, terminals
 
-    def verify_directories(fd: int, directories: list) -> None:
+    def verify_directories(fd: int, tree: tuple[list, list]) -> None:
         # Reopen the bounded visited tree after the walk: a move from a finished
         # sibling to a later sibling must not publish both names as one snapshot.
+        directories, terminals = tree
+        for name, original in terminals:
+            try:
+                if _stamp(os.stat(name, dir_fd=fd, follow_symlinks=False)) != original:
+                    raise CatalogChanged("wiki changed during catalog scan")
+            except OSError:
+                raise CatalogChanged("wiki changed during catalog scan") from None
         for name, original, children in directories:
             try:
                 info = os.stat(name, dir_fd=fd, follow_symlinks=False)

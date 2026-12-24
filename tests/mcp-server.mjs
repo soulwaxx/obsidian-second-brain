@@ -271,6 +271,35 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
   assert.equal(changedCatalog.isError, true);
   assert.equal(changedCatalog.structuredContent.code, "catalog-changed");
 
+  // Exact explicit vault identity survives catalog -> outline -> read, even when
+  // another vault with the same page path differs only by a trailing space.
+  const exactVault = path.join(tmp, "trailing-vault");
+  const spacedVault = exactVault + " ";
+  for (const [selectedVault, content] of [[exactVault, "# Plain\nplain evidence\n"], [spacedVault, "# Spaced\nspaced evidence\n"]]) {
+    fs.mkdirSync(path.join(selectedVault, "wiki"), { recursive: true });
+    fs.writeFileSync(path.join(selectedVault, "wiki/shared.md"), content);
+    const cliCall = (operation, ...args) => JSON.parse(execFileSync(process.execPath, [launcher, operation, "--vault", selectedVault, "--json", ...args], { cwd, encoding: "utf8", env: { ...process.env, ...baseEnv } }));
+    const cliCatalog = cliCall("catalog");
+    assert.deepEqual(cliCatalog.paths, ["wiki/shared.md"]);
+    const outlineInput = { vault: selectedVault, page: cliCatalog.paths[0] };
+    const cliOutline = cliCall("outline", "--page", outlineInput.page);
+    const readInput = { ...outlineInput, expectedHash: cliOutline.sourceHash, start: 0, end: content.length };
+    const cliRead = cliCall("read", "--page", readInput.page, "--expected-hash", readInput.expectedHash, "--start", "0", "--end", String(content.length));
+    assert.equal(cliRead.text, content);
+    for (const [tool, operation, input, expected] of [
+      ["wiki_catalog", "catalog", { vault: selectedVault }, cliCatalog],
+      ["wiki_outline", "outline", outlineInput, cliOutline],
+      ["wiki_read", "read", readInput, cliRead],
+    ]) {
+      const native = bridge(operation, input);
+      assert.equal(native.ok, true, JSON.stringify(native));
+      assert.deepEqual(native.payload, expected);
+      const actual = (await client.callTool(tool, input)).result;
+      assert.equal(actual.isError, false);
+      assert.deepEqual(actual.structuredContent.payload, expected);
+    }
+  }
+
   // YAML escapes may decode to lone surrogates: omit only the optional metadata.
   const surrogateVault = path.join(tmp, "surrogate-vault");
   fs.mkdirSync(path.join(surrogateVault, "wiki"), { recursive: true });

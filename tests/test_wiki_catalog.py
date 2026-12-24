@@ -171,6 +171,50 @@ class CatalogTests(unittest.TestCase):
         self.assertTrue(moved)
         self.assertEqual(self.scan()["paths"], ["wiki/b/new.md"])
 
+    def test_external_hardlink_changes_refuse_mixed_or_incomplete_inventory(self):
+        a = self.page("a/shared.md")
+        b = self.page("b/shared.md")
+        external_a = Path(self.temp.name) / "external-a"
+        external_b = Path(self.temp.name) / "external-b"
+        b_info = b.parent.stat()
+        directory_stamps = [catalog._stamp(parent.stat()) for parent in (a.parent, b.parent)]
+        original_scandir = catalog.os.scandir
+        original_open = catalog.os.open
+
+        def no_page_open(name, *args, **kwargs):
+            if isinstance(name, str) and name.casefold().endswith(".md"):
+                raise AssertionError("catalog must not open page content")
+            return original_open(name, *args, **kwargs)
+
+        for initially_excluded in (False, True):
+            with self.subTest(initially_excluded=initially_excluded):
+                os.link(b, external_b)
+                if initially_excluded:
+                    os.link(a, external_a)
+                moved = False
+
+                def change_before_b_scan(fd):
+                    nonlocal moved
+                    info = os.fstat(fd)
+                    if not moved and (info.st_dev, info.st_ino) == (b_info.st_dev, b_info.st_ino):
+                        if initially_excluded:
+                            external_a.unlink()
+                        else:
+                            os.link(a, external_a)
+                        external_b.unlink()
+                        moved = True
+                    return original_scandir(fd)
+
+                with patch.object(catalog.os, "scandir", side_effect=change_before_b_scan), \
+                     patch.object(catalog.os, "open", side_effect=no_page_open):
+                    with self.assertRaises(catalog.CatalogChanged):
+                        self.scan()
+                self.assertTrue(moved)
+                self.assertEqual([catalog._stamp(parent.stat()) for parent in (a.parent, b.parent)], directory_stamps)
+                if external_a.exists():
+                    external_a.unlink()
+                self.assertEqual(self.scan()["paths"], ["wiki/a/shared.md", "wiki/b/shared.md"])
+
     def test_output_is_bounded_and_json_serializable(self):
         for i in range(100):
             self.page(f"{i:03d}" + "é" * 80 + ".md")
