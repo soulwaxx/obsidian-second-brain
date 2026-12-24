@@ -29,6 +29,7 @@ OPERATIONS = {"search", "outline", "read", "doctor"} | BATCH_OPERATIONS
 # (JSON framing and escaping differences) and, with the bounded review summary, below the launcher's 64 KiB result cap.
 MAX_BATCH_BYTES = 48 * 1024
 MAX_BATCH_STDIN = 256 * 1024
+MAX_TOOL_STDOUT = 256 * 1024
 MAX_BATCH_OPERATIONS = 20
 MAX_REVIEW_BYTES = 56 * 1024
 JOURNAL_PERSISTED = "osb-journal-persisted"  # stderr marker: the launcher stops its 30 s deadline once an apply is recoverable
@@ -273,6 +274,17 @@ def main() -> int:
         encoded = json.dumps(result, ensure_ascii=False, sort_keys=True, allow_nan=False)
     except (TypeError, ValueError):
         encoded = json.dumps(fail(operation, "invalid-result", "Wiki operation returned non-JSON result data"), sort_keys=True)
+    # The launcher must receive the envelope before it can apply its exact 64 KiB
+    # JSON budget. Shed only optional search annotations before its stdout cap.
+    if operation == "search" and result.get("ok") and isinstance(result.get("payload"), dict):
+        results = result["payload"].get("results")
+        if isinstance(results, list):
+            for item in reversed(results):
+                if len(encoded.encode("utf-8")) + 1 <= MAX_TOOL_STDOUT:
+                    break
+                if isinstance(item, dict) and "lifecycle" in item:
+                    del item["lifecycle"]
+                    encoded = json.dumps(result, ensure_ascii=False, sort_keys=True, allow_nan=False)
     print(encoded)
     return 0
 

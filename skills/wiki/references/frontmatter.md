@@ -111,6 +111,14 @@ leniently.
   set to the new path, so stored links keep working.
 - `stale_after` (date) — the date past which the concept should be treated as
   stale.
+- `x-osb-recall-role: archive` — optional, directly authored package extension
+  marking a page as archival evidence for current automatic recall. Use the
+  exact string `archive` as a top-level value; aliases, YAML merges and other
+  values do not declare it. Among otherwise eligible, relevant results, recall
+  stably prefers unmarked pages, but can still return an archive when needed.
+  Unmarked does not mean canonical or factually current. ISO-date historical
+  recall and public search are unchanged. This is not a privacy or exclusion
+  control and does not change `status` or source provenance.
 
 **Timestamps.** `generated.at`, `verified[].at`, `stale_after`,
 `sources[].last_modified`, and `usage_window.from`/`to` take a date-only value

@@ -4,7 +4,7 @@
   "features": {
     "guard": true,
     "retrievalRefresh": true,
-    "autoRecall": { "enabled": false, "maxResults": 3, "tokenBudget": 800, "hybrid": false },
+    "autoRecall": { "enabled": false, "maxResults": 3, "tokenBudget": 800, "hybrid": false, "compact": false },
     "semantic": {
       "enabled": false,
       "model": "embeddinggemma-2:270m",

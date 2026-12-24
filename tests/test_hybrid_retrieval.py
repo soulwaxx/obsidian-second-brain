@@ -221,6 +221,18 @@ class HybridRetrievalTests(unittest.TestCase):
         self.assertEqual(self.retrieve("--no-hybrid")["results"],
                          self.retrieve("--no-hybrid", "--answer-window")["results"])
 
+    def test_hybrid_annotations_use_the_verified_semantic_snapshot(self):
+        target = self.vault / "wiki/semantic-target.md"
+        target.write_text("---\ntype: note\nstatus: draft\nstale_after: 2000-01-01\n---\n# Semantic Target\nuncomplicated cure explanation\n")
+        self.build_index()
+        CHUNKS.build(self.vault, self.url, "fixture")
+        result = self.retrieve("--hybrid", "--ollama-url", self.url, "--ollama-model", "fixture")
+        item = next(item for item in result["results"] if item["path"] == "wiki/semantic-target.md")
+        self.assertEqual(item["match"], "semantic")
+        self.assertEqual(item["lifecycle"]["status"], "draft")
+        self.assertEqual(item["lifecycle"]["staleAfter"]["state"], "stale")
+        self.assertEqual(item["sourceHash"], hashlib.sha256(target.read_bytes()).hexdigest())
+
     def test_explicit_hybrid_finds_semantic_page_outside_lexical_candidates_and_groups_pages(self):
         lexical = self.retrieve("--limit", "1")
         self.assertEqual(QueryEmbedding.calls, 0, "default lexical search is service-free")

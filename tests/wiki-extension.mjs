@@ -18,9 +18,14 @@ try {
   fs.mkdirSync(path.join(tmp, "hooks"), { recursive: true });
   fs.mkdirSync(path.join(tmp, "scripts"), { recursive: true });
   fs.copyFileSync(hook, path.join(tmp, "hooks", "wiki-session.sh"));
-  for (const script of ["config_contract.py", "hook_json.py", "module_loading.py", "retrieval_projection.py", "retrieval_tokenizer.py", "semantic_profiles.py", "loopback_url.py", "wiki_lifecycle.py", "bm25-index.py", "bm25_history.py", "bm25_postings.py", "bm25_sources.py", "drive_hygiene.py", "auto_recall.py", "obsidian-second-brain.py", "retrieval.py", "retrieval_reads.py", "bash_wiki_warning.py", "connect.py"]) {
+  for (const script of ["config_contract.py", "hook_json.py", "module_loading.py", "retrieval_projection.py", "retrieval_tokenizer.py", "semantic_profiles.py", "loopback_url.py", "wiki_lifecycle.py", "bm25-index.py", "bm25_history.py", "bm25_postings.py", "bm25_sources.py", "drive_hygiene.py", "auto_recall.py", "obsidian-second-brain.py", "retrieval.py", "retrieval_reads.py", "search_lifecycle.py", "declared_freshness.py", "bash_wiki_warning.py", "connect.py"]) {
     fs.copyFileSync(path.resolve(path.dirname(source), `../scripts/${script}`), path.join(tmp, "scripts", script));
   }
+  // Search loads the validator from the package-relative middleware layout.
+  fs.mkdirSync(path.join(tmp, "skills/wiki/scripts"), { recursive: true });
+  fs.cpSync(path.resolve(middleware), path.join(tmp, "skills/wiki/scripts/okf_mw"), {
+    recursive: true, filter: (entry) => path.basename(entry) !== "__pycache__",
+  });
   // doctor (the not-ready recall notice) loads the connect adapters.
   fs.cpSync(path.resolve(path.dirname(source), "../scripts/connect_adapters"), path.join(tmp, "scripts/connect_adapters"), { recursive: true });
   process.env.OBSIDIAN_AGENT_CONFIG = path.join(tmp, "properties.json");
@@ -989,6 +994,11 @@ try {
     assert.equal((content.match(/readRef:/g) ?? []).length, Math.min(entry.maxResults, 5), `${entry.name}: result bound`);
     const recalled = content.slice(content.indexOf("Obsidian wiki recall:"));
     assert.ok(recalled.length <= entry.tokenBudget * 4, `${entry.name}: budget bound`);
+    assert.equal(!recalled.includes("   excerpt:"), entry.compact === true, `${entry.name}: compact presentation`);
+    const claude = JSON.parse(execFileSync("bash", [path.join(tmp, "hooks/wiki-session.sh"), "recall"], {
+      input: JSON.stringify({ prompt: recallPrompt }), encoding: "utf8",
+    })).hookSpecificOutput.additionalContext;
+    assert.equal(recalled, claude, `${entry.name}: Claude and Pi recall parity`);
     const second = await recallHandlers.get("before_agent_start")({ prompt: recallPrompt }, sessionCtx);
     assert.equal(second.message.customType, "obsidian-recall", "recall is per prompt; the locator is not repeated");
     assert.doesNotMatch(second.message.content, /Configured Obsidian wiki:/);

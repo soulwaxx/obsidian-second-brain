@@ -21,5 +21,9 @@
   {"name": "results-boolean", "features": {"autoRecall": {"enabled": true, "maxResults": true}}, "enabled": false, "valid": false, "maxResults": 3, "tokenBudget": 800},
   {"name": "budget-too-small", "features": {"autoRecall": {"enabled": true, "tokenBudget": 199}}, "enabled": false, "valid": false, "maxResults": 3, "tokenBudget": 800},
   {"name": "budget-too-large", "features": {"autoRecall": {"enabled": true, "tokenBudget": 2001}}, "enabled": false, "valid": false, "maxResults": 3, "tokenBudget": 800},
-  {"name": "budget-negative", "features": {"autoRecall": {"enabled": true, "tokenBudget": -1}}, "enabled": false, "valid": false, "maxResults": 3, "tokenBudget": 800}
+  {"name": "budget-negative", "features": {"autoRecall": {"enabled": true, "tokenBudget": -1}}, "enabled": false, "valid": false, "maxResults": 3, "tokenBudget": 800},
+  {"name": "compact-on", "features": {"autoRecall": {"enabled": true, "compact": true}}, "enabled": true, "valid": true, "maxResults": 3, "tokenBudget": 800, "compact": true},
+  {"name": "compact-false", "features": {"autoRecall": {"enabled": true, "compact": false}}, "enabled": true, "valid": true, "maxResults": 3, "tokenBudget": 800},
+  {"name": "compact-null", "features": {"autoRecall": {"enabled": true, "compact": null}}, "enabled": true, "valid": true, "maxResults": 3, "tokenBudget": 800},
+  {"name": "compact-invalid", "features": {"autoRecall": {"enabled": true, "compact": "true"}}, "enabled": false, "valid": false, "maxResults": 3, "tokenBudget": 800}
 ]

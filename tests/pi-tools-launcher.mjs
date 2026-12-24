@@ -42,7 +42,7 @@ try {
   const fake = path.join(tmp, "python shim");
   const pidFile = path.join(tmp, "descendant.pid");
   const largePidFile = path.join(tmp, "large-python.pid");
-  fs.writeFileSync(fake, `#!/bin/sh\ncase "$MODE" in\nnormal) printf '%s\\n' '{"operation":"search","ok":true,"payload":{"results":[]}}' ;;\nmalformed) printf '{not-json' ;;\nunknown-field) printf '%s\\n' '{"operation":"search","ok":true,"rawArgs":["secret"]}' ;;\nfailed) printf '%s\\n' '{"operation":"search","ok":true,"payload":{"retained":true}}'; exit 7 ;;\nlarge) echo $$ > '${largePidFile}'; head -c 300000 /dev/zero | tr '\\000' x ;;\ntimeout) sh -c 'trap "" TERM; echo $$ > "${pidFile}"; while :; do sleep 1; done' & wait ;;\nnoisy) head -c 10000 /dev/zero | tr '\\000' x >&2; printf '%s\\n' '{"operation":"search","ok":true}' ;;\nesac\n`);
+  fs.writeFileSync(fake, `#!/bin/sh\ncase "$MODE" in\nnormal) printf '%s\\n' '{"operation":"search","ok":true,"payload":{"results":[]}}' ;;\nmalformed) printf '{not-json' ;;\nunknown-field) printf '%s\\n' '{"operation":"search","ok":true,"rawArgs":["secret"]}' ;;\nfailed) printf '%s\\n' '{"operation":"search","ok":true,"payload":{"retained":true}}'; exit 7 ;;\nlarge) echo $$ > '${largePidFile}'; head -c 300000 /dev/zero | tr '\\000' x ;;\ncore-large) printf '%s' '{"operation":"search","ok":true,"payload":{"results":[{"excerpt":"'; head -c 70000 /dev/zero | tr '\\000' x; printf '%s\\n' '"}]}}' ;;\ntimeout) sh -c 'trap "" TERM; echo $$ > "${pidFile}"; while :; do sleep 1; done' & wait ;;\nnoisy) head -c 10000 /dev/zero | tr '\\000' x >&2; printf '%s\\n' '{"operation":"search","ok":true}' ;;\nesac\n`);
   fs.chmodSync(fake, 0o755);
   const launcher = path.join(root, "scripts/obsidian-second-brain.mjs");
   const run = (mode, deadline) => spawnSync(process.execPath, [launcher, "--pi-tool", "search", "{}"], {
@@ -66,6 +66,7 @@ try {
     env: { ...process.env, PYTHON: path.join(tmp, "missing-python"), OSB_PI_TOOL_DEADLINE_MS: "1000" },
   });
   assert.equal(JSON.parse(missingPython.stdout).code, "process-start");
+  assert.equal(JSON.parse(run("core-large").stdout).code, "output-limit", "oversized evidence without optional metadata still fails");
   const large = run("large");
   assert.equal(JSON.parse(large.stdout).code, "output-limit");
   assert.ok(fs.existsSync(largePidFile));

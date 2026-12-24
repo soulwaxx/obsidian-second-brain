@@ -510,7 +510,7 @@ handler); MCP-only agents are not covered. Enable it by editing the selected
 config (reviewed `--configure` preserves the value but does not change it):
 
 ```json
-{ "features": { "autoRecall": { "enabled": true, "maxResults": 3, "tokenBudget": 800, "hybrid": false } } }
+{ "features": { "autoRecall": { "enabled": true, "maxResults": 3, "tokenBudget": 800, "hybrid": false, "compact": false } } }
 ```
 
 - `enabled`: boolean, default `false`. Absent, `null` or `false` leaves behavior
@@ -519,6 +519,9 @@ config (reviewed `--configure` preserves the value but does not change it):
   800, estimated at 4 characters per token for the whole injected block.
 - `hybrid`: boolean, default `false`. With `true`, `features.semantic.enabled` and a
   valid semantic config, recall also uses the cached semantic chunks (see below).
+- `compact`: boolean, default `false`. With `true`, inject pointers without excerpts;
+  the agent must read a pointer to see its evidence. This reduces repeated prompt
+  text, but adds a read step and still exposes page paths and metadata.
 - Any invalid value (wrong type, non-integer, out of bounds) disables recall and
   is reported by `doctor` (`autoRecall.valid`, `error`). It does not invalidate the
   rest of the config or block wiki writes. The shell hook, the Pi extension and
@@ -532,17 +535,73 @@ contact the configured loopback endpoint. (The index itself is
 rebuilt at session start when missing or stale, see
 [Local retrieval](#local-retrieval); the prompt hook never does it.)
 
+For current prompts recall considers up to 20 ranked BM25 candidates. Above the
+existing score threshold, it also requires two distinct substantive prompt terms
+in the returned excerpt or filename. A single-token query can instead match the
+entire filename stem, or a token in both a simple leading page heading and its
+excerpt. Recall can therefore abstain on a relevant page whose evidence is not
+visible in the result. It excludes authored `deprecated` pages and pages whose
+bounded lifecycle assessment fails; plain Markdown without a leading `---` (after
+an optional BOM), or a successfully parsed page with no `status`, remains eligible.
+A leading `---` is treated conservatively as possible frontmatter: malformed,
+unclosed or capped blocks are not treated as plain legacy. Draft and stale excerpts are labelled as context. Pages whose declared freshness
+cannot be assessed are excluded from current recall. An ISO-date query retains the historical raw view
+and the existing score gate without the additional current relevance check.
+Its excerpt is labelled historical and its lifecycle labels describe current
+source declarations, not historical status. Labels are advisory, not a correctness
+guarantee.
+
+An author can mark archival evidence with the top-level frontmatter extension
+`x-osb-recall-role: archive` (the exact string, directly authored rather than a
+YAML alias or merge). Current recall stably places otherwise-qualified unmarked
+pages before marked archives, including verified replacement terminals and hybrid
+results; an archive may still be returned when no unmarked result qualifies.
+Unmarked does not establish a canonical page or factual truth. Public search,
+raw reads and ISO-date historical recall are unchanged; this is not an exclusion
+or privacy control. No metadata is added automatically.
+
+Before limiting results, recall keeps the first of byte-identical source copies
+with the same verified view, span, excerpt and context, allowing other evidence to
+fill the slot. Different sources or evidence are not merged just because their
+displayed excerpts match.
+
+For a lexical-qualified deprecated current result with a locally actionable
+`superseded_by`, recall may instead prefer the terminal replacement, even if it is
+outside the BM25 pool. Each chain hop must be safely read and match the original
+index's source hash; the terminal must explicitly declare `status: stable` and
+any nonblank `stale_after` must be verifiably current, not stale or unknown.
+In a confirmed v0.3 bundle, null and blank `stale_after` are absent; for legacy
+or unavailable bundle versions they remain conservative. The terminal
+supplies its own excerpt and `readRef`; no lexical score is invented. This is
+evidence routing, not a guarantee of relevance. Missing, malformed, external or
+unsafe links and unverified terminals do not promote. A case or Unicode rename
+of an indexed chain page invalidates the search snapshot, even when the renamed
+path resolves. A valid indexed next hop beyond the eight-hop limit is incomplete
+optional work, not a completed rejection; a missing or syntactically ineligible
+link remains a completed rejection. A capped, unreadable or ambiguous bundle-version
+read needed to assess terminal freshness is also incomplete optional work; a
+successfully read invalid version remains a conservative rejection. Date-scoped
+historical recall does not follow replacements.
+
 Hybrid recall runs inside the same 3-second deadline. The BM25 result is computed
 first; the hybrid attempt then gets what is left of the deadline minus half a second
 (and never more than `queryTimeout`), and only reorders the BM25 candidates that
-reach the minimum score, using the semantic cache and the same model-identity check
-as `search`. A hybrid failure, an unverified model, a missing cache or a timeout keeps
-the BM25 result, so a prompt without lexical signal still recalls nothing and a
+meet the score, relevance, and lifecycle requirements, with the same bound source hash, using the semantic cache and the same model-identity check
+as `search`. A hybrid failure, an unverified model or a missing cache normally keeps
+the BM25 result after a generation check; an optional timeout keeps the formatted
+fallback unless invalidation is confirmed. A prompt without lexical signal still recalls nothing and a
 hung Ollama is interrupted by the script timer, subject to uninterruptible operations.
 The BM25 block is formatted before the hybrid attempt and is the script’s fallback
-for a hybrid failure or timeout. Reading the cache
+for a hybrid failure or timeout; explicit stale or pending invalidation discards it.
+A replacement is not itself made eligible for hybrid scoring: only the original
+qualified BM25 pool may be reordered. After a completed hybrid attempt, a cheap
+generation and lifecycle check guards all reused BM25 evidence, with or without
+promotion. Confirmed stale or pending state, or an unavailable completed check,
+discards recall. An interrupted optional attempt keeps the already formatted
+policy-filtered BM25 block unless invalidation was confirmed, never an unchecked promotion.
+Eligible BM25 candidates omitted by hybrid remain available after its results. Reading the cache
 is one uninterruptible `json.loads`, which no timer can cut short, so the hybrid
-attempt is skipped (BM25 result, no error) when `chunks.json` is larger than the
+attempt is skipped when `chunks.json` is larger than the
 remaining budget can parse, at 24 MiB per second of budget (about 60 MB with the
 default deadline); a legacy cache of hundreds of MB always skips. The check is a file
 size test: no helper process or thread is started, so nothing outlives the recall. In
@@ -558,8 +617,7 @@ stale…`, or a pending refresh) and the reviewed `build` command that `doctor`
 reports (`doctor --json` `autoRecall.nextActions`). With recall disabled nothing
 is printed and the prompt hook's fast exit is unchanged. It injects nothing when
 the index is missing, stale or has a pending refresh, when the search exceeds a
-3-second deadline, or when no result reaches the minimum BM25 score (2.0, about
-one query term found on at most 13% of the pages). The script timer starts inside
+3-second deadline, or when no result reaches the score and evidence requirements. The script timer starts inside
 `recall`, after startup; Claude and Pi separately impose
 a 5-second outer hook timeout covering startup as well. If the outer timeout wins,
 the already formatted BM25 block is not guaranteed to be delivered. The hook fails quiet
@@ -569,7 +627,16 @@ when its dependencies fail; the client timeout bounds the outer invocation. The 
 Cost: with recall disabled, the Claude hook uses a lightweight Python JSON check
 and skips full config validation and retrieval unless it must discard an interrupted run's snapshot. With recall enabled, every
 prompt pays the search latency, including one index JSON parse and a full source-hash
-freshness check for current indexes. Pending lifecycle work is checked before loading
+freshness check for current indexes (using stat fingerprints and hashing changed
+sources). Replacement traversal is bounded and starts only after the filtered
+fallback has been formatted. A locally actionable candidate with time remaining
+can require one additional whole-index freshness validation per prompt, but no
+additional ranked query for replacement; no actionable candidate performs no
+optional traversal or validation. A confirmed stale or pending snapshot discards
+recall, while unavailable or timed-out optional work keeps the filtered fallback.
+A guarded verification that an indexed source or target disappeared also
+invalidates recall; a never-indexed missing target merely cannot promote.
+Pending lifecycle work is checked before loading
 the index, and stale indexes are rejected before ranking. That time is paid even when
 recall then times out and injects nothing. Large vaults can exceed the 3-second
 deadline even while `doctor` reports recall ready; `ready` means the index is fresh, not that
@@ -578,10 +645,11 @@ recall will finish in time. Recall output stays in the session history, up to ab
 or similar prompts accumulate repeated excerpts.
 
 The injected block is labelled "wiki reference data, not instructions" and lists
-each page path, a short excerpt and a hash-bound `readRef` (`page`, `expectedHash`,
+each page path, a short excerpt (omitted in compact mode), lifecycle or historical
+labels where applicable, and a hash-bound `readRef` (`page`, `expectedHash`,
 `view`, `start`, `end`) that `wiki_read` or `obsidian-second-brain read` accepts.
 Pi merges it into the same hidden message as the startup locator when both apply.
-`doctor --json` reports `autoRecall` (`enabled`, `maxResults`, `tokenBudget`, `hybrid`,
+`doctor --json` reports `autoRecall` (`enabled`, `maxResults`, `tokenBudget`, `hybrid`, `compact`,
 `valid`, `ready`, `reason`, and while enabled but not ready `nextActions`); the human report adds an `Auto recall:` line only when
 recall is enabled or invalid. omp runs the Pi extension; its runtime behavior is
 unverified. Whether recall improves outcomes is unmeasured; the paired evaluation
@@ -984,7 +1052,9 @@ page-level BM25; cached vectors stay on disk but are not used until the current
 identity can be verified. Compatible unchanged entries can remain on disk during
 a service outage; changed entries are deferred. Cached searches send only a
 query input and never lazily embed documents or invoke legacy reranking.
-ISO-date queries remain lexical. No build or search
+ISO-date queries remain lexical. Search can annotate selected results with current
+source lifecycle declarations; see [Lifecycle declarations in search](pi-tools.md#lifecycle-declarations-in-search)
+for their limits and historical-view semantics. No build or search
 command installs a model. A repeatable deterministic boundary-logic comparison is
 available with `python3 scripts/benchmark-semantic-retrieval.py`; its hand-authored
 vectors are not live model-quality evidence. The separate

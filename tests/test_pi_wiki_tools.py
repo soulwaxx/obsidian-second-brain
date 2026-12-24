@@ -65,6 +65,22 @@ class PiWikiToolTests(unittest.TestCase):
         self.assertEqual(bridge.run("search", {"query": "espresso", "vault": str(self.vault)})["payload"]["vault"], str(self.vault.resolve()))
         self.assertEqual(self.snapshot(), before, "native reads preserve bytes and mtimes of vault/config/cache")
 
+    def test_search_intermediate_cap_sheds_lowest_rank_annotations(self):
+        items = [{'path': f'wiki/{i}.md', 'readRef': {'page': f'wiki/{i}.md'},
+                  'lifecycle': {'status': 'é\\"' * 1800}} for i in range(100)]
+        original = json.loads(json.dumps(items))
+        payload = {'operation': 'search', 'ok': True, 'payload': {'results': items}}
+        output = io.StringIO()
+        with patch.object(sys, 'argv', ['pi_wiki_tools.py', 'search', '{"query":"x"}']), \
+             patch.object(bridge, 'run', return_value=payload), contextlib.redirect_stdout(output):
+            self.assertEqual(bridge.main(), 0)
+        self.assertLessEqual(len(output.getvalue().encode()), bridge.MAX_TOOL_STDOUT)
+        result = json.loads(output.getvalue())['payload']['results']
+        self.assertEqual([x['readRef'] for x in result], [x['readRef'] for x in original])
+        included = [i for i, item in enumerate(result) if 'lifecycle' in item]
+        self.assertTrue(included and len(included) < len(items))
+        self.assertEqual(included, list(range(len(included))))
+
     def test_search_timeout_limit_and_configured_budget(self):
         bridge.validate("search", {"query": "coffee", "timeout": 20})
         with self.assertRaisesRegex(ValueError, "0.1 and 20"):

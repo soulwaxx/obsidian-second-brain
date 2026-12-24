@@ -158,6 +158,145 @@ before accepting extra latency or dependencies.
 
 The repository-only [knowledge-maintenance experiment](https://github.com/soulwaxx/obsidian-second-brain/blob/main/experiments/knowledge-maintenance/README.md) evaluates sequential synthetic wiki maintenance with paired source/wiki answer conditions. Its optional Pi runner is a development experiment, not an installed command, package feature, or normal test/release action. The [2026-11-06 native pilot draft](https://github.com/soulwaxx/obsidian-second-brain/blob/main/experiments/knowledge-maintenance/results/native-blocked-2026-11-06/README.md) is blocked before model HTTP dispatch and is not empirical benchmark evidence; #41 evidence remains outstanding.
 
+## Synthetic longitudinal recall baseline (#145 A04)
+
+Reproduce the tracked, agent-authored development fixture against the checked-out
+runtime (no model, network, private corpus, or frozen experiment artifact):
+
+```sh
+A04_REPORT=1 python3 -m unittest discover -s tests -p test_retrieval_evaluation.py -k a04 -v
+```
+
+The test builds separate temporary vaults and BM25 caches for two checkpoints,
+then calls the existing evaluator and actual offline `auto_recall.recall`. It
+checks repeatability and that evaluation leaves each vault/cache unchanged. It
+prints only synthetic observations, not paths or timings. The fixture includes a
+replacement with a retained old page (stable at checkpoint 1; deprecated with
+`superseded_by: /current.md` at checkpoint 2, pointing to the stable replacement),
+an explicit correction, and an ISO-date
+historical query with independently labelled old and current spans. Its EN/IT
+queries are deliberately identical mechanics probes, not translation evaluation.
+This is not a blind holdout, human review, a model-quality claim or a gate for
+promoting retrieval changes.
+
+Baseline measured with production runtime at `c045afda60330a5e51fcea7c06136a48adb1c6cc`:
+
+| Checkpoint | Negative false positives / judged | Negative silence / judged | Relevant hits / judged | Failures | Replacement exposed labels (rank order) | Stale before current | Correction label / answer hit | Historical label / answer hit |
+|---|---:|---:|---:|---:|---|---|---|---|
+| 1 | 1/2 | 1/2 | 1/1 | 0 | current, current | no | current / 1 | mixed / 1 |
+| 2 | 1/2 | 1/2 | 1/1 | 0 | stale, current | yes | mixed / 1 | mixed / 1 |
+
+Checkpoint 1 had one wrong-page injection and checkpoint 2 had two (the
+negative injection and the retained stale page on the positive query). Both had
+no relevant-case silence and three recall cases. A negative query shares a token with an unrelated page;
+the other has no matching terms. The historical answer hit is supported by the
+reviewed old span exposed in the raw date-scoped view, not by a claim that the
+old fact is current. The correction's whole reviewed mixed context supports the
+current answer. These tiny counts are descriptive and must be read alongside
+positive recall, not as evidence that increased silence is an improvement.
+The tracked test prints actual observations rather than asserting these baseline
+rankings, so it remains useful for comparing a later runtime. Metric arithmetic
+and failure handling are separately tested with controlled responses.
+
+A02a replay on `baa7a819e37c95e58408e62640fe0d81c90bdc14` plus the
+working-tree policy changes retained 1/2 negative false positives, 1/2 negative
+silence and 1/1 relevant hit at each checkpoint, with zero failures. Wrong-page
+injections were 1 at each checkpoint (previously 1 and 2). Search evidence labels
+and historical/correction hits were unchanged; those numbers did not establish
+replacement promotion.
+
+A02b routes evidence from a lexical-qualified deprecated source through its
+indexed, safely read replacement chain, preferring only a terminal explicitly
+declared stable with no stale or unknown declared freshness. The terminal's own
+excerpt and hash-bound reference may be used even outside the BM25 pool; this
+does not change public search ranking or qualify that terminal for hybrid
+scoring. Historical queries retain their raw evidence routing. A confirmed stale
+or pending snapshot, including a guarded verified missing indexed chain page,
+discards recall; unavailable or timed-out optional work retains any formatted
+policy-filtered fallback, never the deprecated page. If no fallback was actually
+delivered, incomplete optional replacement work is measured as a failure, not
+as correct silence; completed policy silence remains judgeable. After
+hybrid, an unavailable generation check also prevents emission of an old
+promotion.
+
+The bounded synthetic tests cover both in-pool and outside-pool terminals. In
+the 66-page auto-recall fixture they count one ranked query and two freshness
+scans for successful promotion (initial plus one optional whole-index scan);
+multiple candidates share that second scan. A deprecated result without an
+actionable local declaration performs no optional traversal or validation.
+These operation counts are fixture-specific, not a general latency or quality
+claim. The A04 replay after A02b retained the A02a figures above: 1/2 negative
+false positives and 1/1 relevant hit at each checkpoint, zero failures, and one
+wrong-page injection at each checkpoint. The original baseline table is unchanged.
+
+### A03a lexical-evidence development probes
+
+Automatic recall retains its existing BM25 score prefilter. For current results
+it then requires two distinct normalized whole prompt words (excluding a small
+English function-word list, numeric-only words, words shorter than three
+characters, and ISO dates) in the returned excerpt or filename. For a genuinely
+single-token prompt, an entire normalized filename stem qualifies, or the term
+must occur in both the excerpt and a simple leading top-level heading immediately
+following the frontmatter (or beginning a plain legacy page). The heading is
+read only from the already hash-bound source, within a 4,096-character body
+prefix and a 512-character heading limit; headings after other content, fenced
+code and headings containing link, HTML, code or escape markup are not subjects.
+No extra page read occurs. Qualification applies to a deprecated source before
+the existing verified replacement traversal, not to the terminal. Explicit
+ISO-date queries retain the pre-A03a score gate and raw historical view, without
+the new relevance gate. Public ranking is unchanged. Hybrid can only reorder
+the qualified candidates, though its own excerpt may differ.
+
+Reproduce the following synthetic, agent-judged probes with
+`A03A_REPORT=1 python3 -m unittest discover -s tests -p test_retrieval_evaluation.py -k a03a -v`.
+The baseline ran the actual unmodified runtime at
+`1d7be586ae615792f9c54410c3fa050cf4ef42ef` on the same fixed cases and fixture;
+both candidates ran the working-tree runtime. The original A04 baseline above
+is not replaced.
+
+| Measure | Baseline | Initial A03a | Revised A03a |
+|---|---:|---:|---:|
+| Negative injections / judged | 1/2 | 0/2 | 0/2 |
+| Negative silence / judged | 1/2 | 2/2 | 2/2 |
+| Relevant hits / judged | 5/5 | 4/5 | 5/5 |
+| Relevant silence / judged | 0/5 | 1/5 | 0/5 |
+| Wrong-page injections / all seven | 2 | 0 | 0 |
+| Failures | 0 | 0 | 0 |
+
+The mixed prompt kept the relevant page and dropped the unrelated cobalt page;
+the ISO-date case and exact `orchid` filename case remained hits. The initial
+candidate lost the relevant single-word `cobalt` query because its page was
+named `correction.md`; the revised candidate recovers it from its actual
+leading heading and excerpt. This does not resolve other single-subject misses:
+no subject evidence is taken from frontmatter titles, later headings, or a
+heading outside the prefix, and the excerpt must also contain the word. Prompts
+with only one substantive word plus function words still abstain, as do many
+short-word, CJK, synonym-only and excerpt-miss cases. Two coincidental matches
+or an incidental clause in a mixed-topic prompt can still inject an irrelevant
+page. Historical prompts keep the old gate and can still inject incidental
+matches. These seven cases are neither independent nor a blind or human-reviewed
+evaluation and do not establish general relevance or language quality.
+
+A04 replay after this change: both checkpoints have 0/2 negative injections,
+2/2 negative silence, 1/1 relevant hit and zero failures; public correction,
+historical and replacement search observations match the earlier replay. This
+is not evidence that broader prompt populations have improved.
+
+The internal `recall_metrics(vault, cases)` helper accepts synthetic/reviewed
+cases with `id`, `query` and `acceptablePages`; an empty list explicitly expects
+silence. It counts negative injections and silence separately, positive hits and
+silence separately, and any injected page outside the acceptable set as a wrong
+page. A failed, stale, pending or mismatched recall is excluded from judged
+counts and reported as failed, not silent. It captures the actual BM25 response and completed formatting result without
+reimplementing recall selection. A mismatch or missing successful search/format
+is a failure, not silence. The runtime reports whether policy and formatting
+completed: intentional exclusion can be silence, whereas a wholly unavailable
+lifecycle assessment is a failure. This instrumentation is process-local and not suitable for concurrent
+calls.
+It does not change the existing positive gold schema, CLI, runtime recall, or
+search. Ambiguous or incompletely reviewed negatives should not be labelled as
+expected silence; this helper does not establish semantic relevance itself.
+
 ## Run against a prepared disposable snapshot
 
 Use an explicit vault root and gold path. The evaluator never installs models,
@@ -300,3 +439,28 @@ A zero detected stale-regression count does not clear temporal safety when
 context is unjudgeable. Ordinary CI remains deterministic, service-free and
 uses synthetic sources/fake loopback endpoints; live quality is an explicitly
 scoped private experiment, not an installation or release prerequisite.
+
+### Authored archive preference probe (#145 A03b)
+
+The separate `test_a03b_archive_recall_comparison` uses a disposable synthetic
+vault with a higher-scoring explicitly marked archive, an unmarked current
+page, one positive query and one judged negative. It measures the actual
+`recall_metrics` output at one slot and the ordered pages at two slots, checks
+that neither run writes to the vault or cache, and retains the A04 replay above.
+By default its baseline disables only the new stable partition. To compare with
+the actual pre-A03b runtime instead, from a checkout containing the baseline:
+
+```sh
+baseline=$(mktemp /tmp/a03b-baseline.XXXXXX.py)
+git show 6118bf54bbb8ea1ec3523539684e2520252765f6:scripts/auto_recall.py > "$baseline"
+OSB_A03B_BASELINE_RECALL="$baseline" A03B_REPORT=1 python3 -m unittest discover -s tests -p test_retrieval_evaluation.py -k a03b -v
+rm "$baseline"
+```
+
+On the synthetic fixture the pre-A03b runtime returned archive then current,
+with 0/1 relevant hit and 1 wrong-page injection at one slot. The candidate
+returned current then archive, with 1/1 relevant hit and no wrong-page
+injections. Both had 1/1 negative silence, no false positives, no positive
+silence and no failures. The old recall module runs against the same current
+search implementation and fixture; this is a controlled policy comparison,
+not a blind evaluation or a claim that unmarked pages are generally correct.

@@ -16,6 +16,7 @@ import statistics
 import subprocess
 import sys
 import time
+from unittest.mock import patch
 
 import bm25_history
 from config_contract import SEMANTIC_DEFAULTS
@@ -26,6 +27,7 @@ HERE = Path(__file__).resolve().parent
 CLI = load_source("evaluation_cli", str(HERE / "obsidian-second-brain.py"))
 R = CLI.RETRIEVAL_MODULE
 CHUNKS = load_source("evaluation_chunks", str(HERE / "semantic-chunks.py"))
+RECALL = load_source("evaluation_recall", str(HERE / "auto_recall.py"))
 LABELS = {"current", "stale", "mixed", "neither", "unjudgeable"}
 
 
@@ -250,6 +252,88 @@ def evidence_metrics(results, case, vault):
             "fullSpanAnswerHit": _hit(span_answers, span_labels),
             "staleBeforeCurrent": stale is not None and (current is None or stale < current),
             "mixedBeforeCurrent": mixed is not None and (current is None or mixed < current)}
+
+
+def recall_metrics(vault, cases, *, max_results=3, token_budget=2000, deadline=10):
+    """Measure actual offline recall, distinguishing failures from silence.
+
+    Cases contain id, query and acceptablePages (empty means expected silence).
+    This separate opt-in measurement does not relax the positive gold schema.
+    """
+    rows = []
+    for case in cases:
+        query, acceptable = case["query"], case["acceptablePages"]
+        if (not isinstance(case.get("id"), str) or not case["id"].strip()
+                or not isinstance(query, str) or not query.strip() or not isinstance(acceptable, list)
+                or any(not isinstance(p, str) or not p.startswith("wiki/") or ".." in Path(p).parts
+                       for p in acceptable)):
+            raise ValueError("recall case requires a nonempty query and acceptablePages list")
+        observed = {}
+
+        class CapturedCLI:
+            search_lifecycle = CLI.search_lifecycle
+            recall_snapshot_state = staticmethod(CLI.recall_snapshot_state)
+            recall_terminal_item = staticmethod(CLI.recall_terminal_item)
+
+            @staticmethod
+            def search(*args, **kwargs):
+                try:
+                    response = CLI.search(*args, **kwargs)
+                    observed["response"] = response
+                    return response
+                except BaseException:
+                    observed["failed"] = True
+                    raise
+
+        original_format = RECALL.format_recall
+
+        def captured_format(*args, **kwargs):
+            value = original_format(*args, **kwargs)
+            observed["formatted"] = True
+            observed.setdefault("formattedTexts", []).append(value)
+            return value
+
+        outcome = {}
+        try:
+            with patch.object(RECALL, "load_source", return_value=CapturedCLI), \
+                    patch.object(RECALL, "format_recall", side_effect=captured_format):
+                text = RECALL.recall(Path(vault).resolve(), query, max_results, token_budget, deadline=deadline, outcome=outcome)
+        except BaseException:
+            text = None
+            observed["failed"] = True
+        response = observed.get("response")
+        valid = (outcome.get("status") == "completed" and not observed.get("failed") and observed.get("formatted") and isinstance(response, dict)
+                 and response.get("freshness") in RECALL.FRESH and not response.get("retrievalPending")
+                 and not (response.get("fallback") == "navigation" and
+                          response.get("reason", "").startswith("retrieval unavailable")))
+        # Judge the actual completed format call; never duplicate runtime selection.
+        try:
+            formatted = observed.get("formattedTexts", [])
+            valid = valid and ((text in formatted) if text is not None
+                               else bool(formatted) and all(value is None for value in formatted))
+            refs = [json.loads(line.strip()[len("readRef: "):]) for line in text.splitlines()
+                    if line.strip().startswith("readRef: ")] if text else []
+            pages = [ref["page"] for ref in refs]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            valid, pages = False, []
+        if valid and text and not pages:
+            valid = False
+        hits = bool(set(pages) & set(acceptable)) if valid else None
+        rows.append({"id": case["id"], "status": "ok" if valid else "failed",
+                     "expected": "relevant" if acceptable else "silence", "pages": pages if valid else None,
+                     "silence": not bool(text) if valid else None,
+                     "relevantHit": hits if acceptable else None,
+                     "falsePositive": bool(pages) if valid and not acceptable else None,
+                     "wrongPageInjection": bool(set(pages) - set(acceptable)) if valid else None})
+    valid_rows = [r for r in rows if r["status"] == "ok"]
+    negatives = [r for r in valid_rows if r["expected"] == "silence"]
+    positives = [r for r in valid_rows if r["expected"] == "relevant"]
+    return {"cases": rows, "summary": {"expected": len(rows), "failed": len(rows) - len(valid_rows),
+            "negativeJudged": len(negatives), "falsePositive": sum(r["falsePositive"] for r in negatives),
+            "negativeSilence": sum(r["silence"] for r in negatives),
+            "positiveJudged": len(positives), "relevantHit": sum(r["relevantHit"] for r in positives),
+            "positiveSilence": sum(r["silence"] for r in positives),
+            "wrongPageInjection": sum(r["wrongPageInjection"] for r in valid_rows)}}
 
 
 def paired_interval(rows, samples=2000):

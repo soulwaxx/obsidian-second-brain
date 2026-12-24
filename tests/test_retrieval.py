@@ -448,5 +448,243 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(sentinel.read_text(encoding="utf-8"), "unchanged")
 
 
+class SearchLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        from module_loading import load_source
+        import search_lifecycle
+        self.lifecycle = search_lifecycle
+        self.cli = load_source("lifecycle_search_tests", str(ROOT / "scripts/obsidian-second-brain.py"))
+        self.temp = tempfile.TemporaryDirectory()
+        self.vault = Path(self.temp.name).resolve()
+        (self.vault / "wiki").mkdir()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def page(self, name, extra="", text="needle 2026-01-01"):
+        page = self.vault / 'wiki' / name
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(f'---\ntype: note\n{extra}---\n{text}\n', encoding='utf-8')
+        return page
+
+    def annotations(self, name='old.md'):
+        return self.lifecycle.declarations(self.vault, 'wiki/' + name, (self.vault / 'wiki' / name).read_text())
+
+    def test_dates_follow_report_rules(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 6, 1, 10, 0, tzinfo=timezone.utc)
+        (self.vault / 'wiki/index.md').write_text('---\nokf_version: "0.3"\n---\n')
+        for value, expected in [('2026-05-31', 'stale'), ('2026-06-01', 'current-through-as-of'),
+                                ('2026-06-01T12:00:00+02:00', 'current-through-as-of'),
+                                ('2026-06-01T11:59:59+02:00', 'stale'),
+                                ('2026-06-01T12:00:00.0000001+02:00', 'current-through-as-of'),
+                                ('yesterday', 'unknown'), ('2026-06-01T09:00:00', 'unknown')]:
+            with self.subTest(value=value):
+                page = self.page('old.md', f'stale_after: {value}\n')
+                result = self.lifecycle.declarations(self.vault, 'wiki/old.md', page.read_text(), now=now)
+                self.assertEqual(result['staleAfter']['state'], expected)
+        (self.vault / 'wiki/index.md').unlink()
+        page = self.page('old.md', 'stale_after: 2026-06-01T00:00:00+02:00\n')
+        self.assertEqual(self.lifecycle.declarations(self.vault, 'wiki/old.md', page.read_text(), now=now)['staleAfter']['state'], 'current-through-as-of')
+        self.assertNotIn('staleAfter', self.lifecycle.declarations(self.vault, 'wiki/old.md', '---\ntype: note\n---\n'))
+
+    def test_blank_dates_and_invalid_root_version(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+        index = self.vault / 'wiki/index.md'
+        for root, blank_is_absent in [('---\nokf_version: "0.3"\n---\n', True),
+                                      ('---\nokf_version: "0.2"\n---\n', False),
+                                      ('---\nokf_version:\n---\n', False),
+                                      ('---\ntype: index\n---\n', False)]:
+            index.write_text(root)
+            for value in ('', 'null', '""', '"   "'):
+                with self.subTest(root=root, value=value):
+                    page = self.page('old.md', f'status: stable\nstale_after: {value}\n')
+                    source = page.read_text()
+                    declarations = self.lifecycle.declarations(self.vault, 'wiki/old.md', source, now=now)
+                    assessment = self.lifecycle.recall_assessment(source, budget=self.lifecycle.Budget(), vault=self.vault)
+                    self.assertEqual('staleAfter' not in declarations, blank_is_absent)
+                    self.assertEqual(assessment['hasStaleAfter'], not blank_is_absent)
+                    if not blank_is_absent:
+                        self.assertEqual(declarations['staleAfter']['state'], 'unknown')
+        index.write_text('---\nokf_version:\n---\n')
+        page = self.page('old.md', 'stale_after: 2999-01-01\n')
+        self.assertEqual(self.lifecycle.declarations(self.vault, 'wiki/old.md', page.read_text(), now=now)['staleAfter']['state'], 'unknown')
+        index.unlink()
+        self.assertEqual(self.lifecycle.declarations(self.vault, 'wiki/old.md', page.read_text(), now=now)['staleAfter']['state'], 'current-through-as-of')
+        blank = self.page('old.md', 'status: stable\nstale_after: null\n').read_text()
+        with patch.object(self.lifecycle, '_version', return_value=(None, 'cap')):
+            self.assertTrue(self.lifecycle.recall_assessment(blank, budget=self.lifecycle.Budget(), vault=self.vault)['hasStaleAfter'])
+            self.assertEqual(self.lifecycle.declarations(self.vault, 'wiki/old.md', blank)['staleAfter']['state'], 'unknown')
+
+    def test_blank_recall_and_declarations_share_query_version_lookup(self):
+        (self.vault / 'wiki/index.md').write_text('---\nokf_version: "0.3"\n---\n')
+        self.page('one.md', 'status: stable\nstale_after: null\n')
+        self.page('two.md', 'status: stable\nstale_after: ""\n')
+        self.cli.INDEX_MODULE.build(self.vault)
+        assessments = {}
+        with patch.object(self.lifecycle, '_lookup', wraps=self.lifecycle._lookup) as lookup:
+            found = self.cli.search(self.vault, 'needle', 10, hybrid=False, fresh_only=True,
+                                    _recall_assessments=assessments)
+        self.assertEqual(len(found['results']), 2)
+        self.assertTrue(all(not entry['hasStaleAfter'] for entry in assessments.values()))
+        self.assertEqual(sum(call.kwargs.get('root_index', False) for call in lookup.call_args_list), 1)
+
+    def test_replacement_resolution_and_cycles(self):
+        self.page('nested/old.md', 'status: deprecated\nsuperseded_by: ../new.md\n')
+        self.page('new.md', 'status: stable\n')
+        self.assertEqual(self.annotations('nested/old.md')['replacement'], {'declared': '../new.md', 'target': 'wiki/new.md', 'state': 'resolved'})
+        self.page('nested/old.md', 'superseded_by: new.md\n')
+        self.assertEqual(self.annotations('nested/old.md')['replacement']['target'], 'wiki/new.md')
+        self.page('nested/old.md', 'superseded_by: ../new.md\n')
+        self.page('new.md', 'superseded_by: /nested/old.md\n')
+        self.assertEqual(self.annotations('nested/old.md')['replacement']['state'], 'cycle')
+        self.page('new.md', 'superseded_by: /new.md\n')
+        self.assertEqual(self.annotations('new.md')['replacement']['state'], 'cycle')
+        for value, state in [('missing.md', 'missing'), ('https://example.test/x', 'external'),
+                             ('../../outside.md', 'external'), ('/index.md', 'unsafe'), ('/hidden/.private.md', 'unsafe')]:
+            with self.subTest(value=value):
+                self.page('nested/old.md', f'superseded_by: {value}\n')
+                self.assertEqual(self.annotations('nested/old.md')['replacement']['state'], state)
+        self.page('a.md')
+        self.page('old.md', 'superseded_by: /a.md\n')
+        with patch.object(self.lifecycle, '_matches', return_value=['a.md', 'A.md']):
+            self.assertEqual(self.annotations()['replacement']['state'], 'ambiguous')
+        (self.vault / 'wiki/link.md').symlink_to(self.vault / 'wiki/new.md')
+        self.page('old.md', 'superseded_by: /link.md\n')
+        self.assertEqual(self.annotations()['replacement']['state'], 'unsafe')
+        (self.vault / 'wiki/dirlink').symlink_to(self.vault / 'wiki/nested', target_is_directory=True)
+        self.page('old.md', 'superseded_by: /dirlink/old.md\n')
+        self.assertEqual(self.annotations()['replacement']['state'], 'unsafe')
+        os.link(self.vault / 'wiki/new.md', self.vault / 'wiki/hard.md')
+        self.page('old.md', 'superseded_by: /hard.md\n')
+        self.assertEqual(self.annotations()['replacement']['state'], 'unsafe')
+        (self.vault / 'wiki/hard.md').unlink()
+        for i in range(self.lifecycle.MAX_REPLACEMENTS + 1):
+            self.page(f'chain{i}.md', f'superseded_by: /chain{i+1}.md\n')
+        self.page('old.md', 'superseded_by: /chain0.md\n')
+        self.assertEqual(self.annotations()['replacement']['state'], 'cap')
+
+    def test_metadata_caps_keep_verified_refs(self):
+        import hashlib
+        old = self.page('old.md', 'status: deprecated\nsuperseded_by: /big.md\n')
+        self.page('big.md', text='x' * (self.lifecycle.MAX_FILE_BYTES + 1))
+        source = old.read_text()
+        ref = self.cli.read_reference(self.vault, 'wiki/old.md', 'current', 0, 1, source)
+        self.assertEqual(ref['readRef']['expectedHash'], hashlib.sha256(old.read_bytes()).hexdigest())
+        self.assertEqual(ref['lifecycle']['replacement']['state'], 'cap')
+        self.assertNotIn('target', ref['lifecycle']['replacement'])
+        self.cli.INDEX_MODULE.build(self.vault)
+        selected = next(x for x in self.cli.search(self.vault, 'needle', 10, hybrid=False)['results'] if x['path'] == 'wiki/old.md')
+        self.assertEqual(selected['lifecycle']['replacement']['state'], 'cap')
+        self.assertEqual(selected['readRef']['expectedHash'], hashlib.sha256(old.read_bytes()).hexdigest())
+        self.assertGreater(len(self.lifecycle.reads.read_snapshot(self.vault, 'wiki/big.md')[0]), self.lifecycle.MAX_FILE_BYTES)
+
+        for i in range(250):
+            (self.vault / 'wiki' / f'filler-{i}.md').write_text('unrelated')
+        budget = self.lifecycle.Budget()
+        budget.entries_left = 50
+        ref = self.cli.read_reference(self.vault, 'wiki/old.md', 'current', 0, 1, source, metadata_budget=budget)
+        self.assertEqual(ref['readRef']['expectedHash'], hashlib.sha256(old.read_bytes()).hexdigest())
+        self.assertEqual(ref['lifecycle']['replacement']['state'], 'cap')
+
+        huge = self.page('huge.md', 'status: draft\ncomment: ' + 'x' * self.lifecycle.MAX_FRONTMATTER_CHARS + '\n')
+        source = huge.read_text()
+        ref = self.cli.read_reference(self.vault, 'wiki/huge.md', 'current', 0, 1, source)
+        self.assertIn('readRef', ref)
+        self.assertNotIn('lifecycle', ref)
+
+    def test_bounded_snapshot_handles_short_reads_at_exact_budget(self):
+        page = self.page('short.md', 'status: draft\n')
+        reads = self.lifecycle.reads
+        budget = self.lifecycle.Budget()
+        budget.bytes_left = page.stat().st_size
+        original_read = os.read
+        with patch.object(reads.os, 'read', side_effect=lambda fd, size: original_read(fd, min(size, 7))):
+            raw, _ = reads.read_snapshot(self.vault, 'wiki/short.md', budget=budget)
+        self.assertEqual(raw, page.read_bytes())
+        self.assertEqual(budget.bytes_left, 0)
+
+    def test_version_read_once_and_large_index_is_unknown(self):
+        for name in ('one.md', 'two.md'):
+            self.page(name, 'status: draft\nstale_after: 2000-01-01\n', text='versionneedle')
+        index = self.vault / 'wiki/index.md'
+        self.cli.INDEX_MODULE.build(self.vault)
+        for contents, expected in [(None, 'stale'), ('---\nokf_version: "0.2"\n---\n', 'stale'),
+                                   ('---\nokf_version: "0.3"\n---\n' + 'x' * self.lifecycle.MAX_FILE_BYTES, 'unknown')]:
+            if contents is None:
+                index.unlink(missing_ok=True)
+            else:
+                index.write_text(contents)
+            with self.subTest(contents=contents and contents[:30]), patch.object(self.lifecycle, '_lookup', wraps=self.lifecycle._lookup) as lookup:
+                results = self.cli.search(self.vault, 'versionneedle', 10, hybrid=False)['results']
+                self.assertEqual(len(results), 2)
+                self.assertTrue(all(x['lifecycle']['staleAfter']['state'] == expected for x in results))
+                self.assertTrue(all('readRef' in x for x in results))
+                self.assertEqual(sum(call.args[1] == 'index.md' for call in lookup.call_args_list), 1)
+
+    def test_surrogate_declarations_keep_ranked_refs_in_cli_and_bridge(self):
+        import hashlib
+        for name, declaration in (
+                ('status', 'status: "\\uD800"\n'),
+                ('stale', 'stale_after: "\\uDFFF"\n'),
+                ('replacement', 'superseded_by: "https://example.test/\\uD800"\n')):
+            self.page(name + '.md', declaration, text='surrogateneedle evidence ' * 3)
+        self.page('valid.md', 'status: "café 😀"\n', text='surrogateneedle evidence')
+        self.cli.INDEX_MODULE.build(self.vault)
+        command = [sys.executable, str(ROOT / 'scripts/obsidian-second-brain.py'),
+                   'search', 'surrogateneedle', '--vault', str(self.vault), '--no-hybrid']
+        human = subprocess.run(command, capture_output=True, text=True, check=True)
+        self.assertIn('wiki/status.md', human.stdout)
+        output = json.loads(subprocess.run(command + ['--json'], capture_output=True, text=True, check=True).stdout)
+        results = output['results']
+        self.assertEqual(len(results), 4)
+        with patch.object(self.lifecycle, 'declarations', return_value={}):
+            baseline = self.cli.search(self.vault, 'surrogateneedle', 10, hybrid=False)['results']
+        self.assertEqual([{k: v for k, v in item.items() if k != 'lifecycle'} for item in results], baseline)
+        for item in results:
+            source = (self.vault / item['path']).read_bytes()
+            self.assertEqual(item['readRef']['expectedHash'], hashlib.sha256(source).hexdigest())
+            if item['path'] == 'wiki/valid.md':
+                self.assertEqual(item['lifecycle']['status'], 'café 😀')
+            else:
+                self.assertNotIn('lifecycle', item)
+        bridge = subprocess.run(['node', str(ROOT / 'scripts/obsidian-second-brain.mjs'),
+                                 '--pi-tool', 'search', json.dumps({'query': 'surrogateneedle',
+                                 'vault': str(self.vault), 'hybrid': False})],
+                                capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(bridge.stdout)['payload']['results'], results)
+
+    def test_search_snapshot_history_human_and_bridge(self):
+        import hashlib
+        self.page('old.md', 'status: deprecated\nstale_after: 2000-01-01\nsuperseded_by: /new.md\n')
+        self.page('new.md', 'status: draft\n')
+        self.cli.INDEX_MODULE.build(self.vault)
+        for query in ('needle', 'needle 2026-01-01'):
+            response = self.cli.search(self.vault, query, 10, hybrid=False)
+            item = next(x for x in response['results'] if x['path'] == 'wiki/old.md')
+            self.assertEqual(item['sourceHash'], hashlib.sha256((self.vault / 'wiki/old.md').read_bytes()).hexdigest())
+            self.assertEqual(item['lifecycle']['status'], 'deprecated')
+            self.assertEqual(item['lifecycle']['replacement']['state'], 'resolved')
+            self.assertEqual(item['readRef']['view'], 'raw' if '2026' in query else 'current')
+        self.page('old.md', 'status: draft\nstale_after: 2000-01-01\nsuperseded_by: /new.md\n')
+        historical = self.cli.search(self.vault, 'needle 2026-01-01', 10, hybrid=False)
+        old = next(x for x in historical['results'] if x['path'] == 'wiki/old.md')
+        self.assertEqual(old['lifecycle']['status'], 'draft')
+        self.assertEqual(historical['freshness'], 'stale')
+        self.assertEqual(old['readRef']['view'], 'raw')
+        self.page('old.md', 'status: deprecated\nstale_after: 2000-01-01\nsuperseded_by: /new.md\n')
+        self.cli.INDEX_MODULE.build(self.vault)
+        self.assertEqual(self.cli.read_reference(self.vault, 'wiki/old.md', 'current', 0, 1, 'different snapshot'), {})
+        source = (self.vault / 'wiki/old.md').read_text()
+        with patch.object(self.cli.READS_MODULE, 'read_snapshot', side_effect=ValueError('unsafe')):
+            self.assertEqual(self.cli.read_reference(self.vault, 'wiki/old.md', 'current', 0, 1, source), {})
+        result = subprocess.run([sys.executable, str(ROOT / 'scripts/obsidian-second-brain.py'), 'search', 'needle', '--vault', str(self.vault)], capture_output=True, text=True, check=True)
+        self.assertIn('status="deprecated"', result.stdout)
+        self.assertIn('superseded_by="/new.md" (resolved)', result.stdout)
+        result = subprocess.run(['node', str(ROOT / 'scripts/obsidian-second-brain.mjs'), '--pi-tool', 'search', json.dumps({'query': 'needle', 'vault': str(self.vault), 'hybrid': False})], capture_output=True, text=True, check=True)
+        bridged = json.loads(result.stdout)
+        self.assertEqual(bridged['payload']['results'], self.cli.search(self.vault, 'needle', 10, hybrid=False)['results'])
+
 if __name__ == "__main__":
     unittest.main()

@@ -116,6 +116,13 @@ if (!native && !mcp) {
         result.code ??= "process-failed";
         result.message ??= "Wiki operation process exited unsuccessfully";
       }
+      // Preserve ranked search evidence and refs before optional lifecycle annotations.
+      if (args[1] === "search" && result.ok && Array.isArray(result.payload?.results)) {
+        for (let i = result.payload.results.length - 1; i >= 0 && Buffer.byteLength(JSON.stringify(result), "utf8") > MAX_RESULT; i--) {
+          const item = result.payload.results[i];
+          if (item && typeof item === "object" && !Array.isArray(item)) delete item.lifecycle;
+        }
+      }
       if (Buffer.byteLength(JSON.stringify(result), "utf8") > MAX_RESULT) return finish(failure("output-limit", "Wiki result exceeds 64 KiB; request fewer results or a smaller read", code));
       // stderr is deliberately not returned: it may contain paths or exception details.
       finish(result);

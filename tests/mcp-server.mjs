@@ -64,7 +64,7 @@ try {
   fs.mkdirSync(home);
   fs.mkdirSync(cwd);
   fs.mkdirSync(path.join(vault, "wiki/topic"), { recursive: true });
-  const source = "---\ntype: Note\n---\n# Coffee 😀\nEspresso evidence.\n";
+  const source = "---\ntype: Note\nstatus: deprecated\nsuperseded_by: /missing.md\n---\n# Coffee 😀\nEspresso evidence.\n";
   const pageRel = "wiki/topic/coffee ü.md";
   fs.writeFileSync(path.join(vault, pageRel), source);
   const sourceHash = createHash("sha256").update(source).digest("hex");
@@ -205,6 +205,8 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
   const outline = bridge("outline", { page: pageRel });
   const search = bridge("search", { query: "espresso" });
   assert.equal(search.payload.results[0].path, pageRel);
+  assert.equal(search.payload.results[0].lifecycle.status, "deprecated");
+  assert.equal(search.payload.results[0].lifecycle.replacement.state, "missing");
   const readRef = search.payload.results[0].readRef;
   const calls = [
     ["wiki_search", "search", { query: "espresso" }],
@@ -225,6 +227,62 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
     assert.deepEqual(JSON.parse(response.result.content[0].text), expected, `${name} text content mirrors structuredContent`);
     assert.equal(response.result.content.length, 1);
   }
+
+  // YAML escapes may decode to lone surrogates: omit only the optional metadata.
+  const surrogateVault = path.join(tmp, "surrogate-vault");
+  fs.mkdirSync(path.join(surrogateVault, "wiki"), { recursive: true });
+  for (const [name, status, body] of [
+    ["bad", '"\\uD800"', "surrogateneedle ".repeat(4)],
+    ["good", '"café 😀"', "surrogateneedle"],
+  ]) {
+    fs.writeFileSync(path.join(surrogateVault, "wiki", `${name}.md`),
+      `---\ntype: note\nstatus: ${status}\n---\n${body}\n`);
+  }
+  execFileSync(python, ["-B", path.join(root, "scripts/bm25-index.py"), "build", "--vault", surrogateVault], { env: { ...process.env, ...baseEnv }, cwd });
+  const surrogateCli = JSON.parse(execFileSync(python, ["-B", path.join(root, "scripts/obsidian-second-brain.py"), "search", "surrogateneedle", "--vault", surrogateVault, "--no-hybrid", "--json"], { env: { ...process.env, ...baseEnv }, cwd, encoding: "utf8" }));
+  const surrogateInput = { query: "surrogateneedle", vault: surrogateVault, hybrid: false };
+  const surrogatePi = bridge("search", surrogateInput);
+  const surrogateMcp = (await client.callTool("wiki_search", surrogateInput)).result;
+  assert.equal(surrogateMcp.isError, false);
+  assert.deepEqual(surrogateMcp.structuredContent, surrogatePi);
+  assert.deepEqual(surrogatePi.payload.results, surrogateCli.results);
+  assert.equal(surrogateCli.results.length, 2);
+  assert.equal(surrogateCli.results[0].path, "wiki/bad.md");
+  assert.ok(!Object.hasOwn(surrogateCli.results[0], "lifecycle"));
+  for (const item of surrogateCli.results) {
+    assert.equal(item.readRef.expectedHash, createHash("sha256").update(fs.readFileSync(path.join(surrogateVault, item.path))).digest("hex"));
+  }
+  assert.equal(surrogateCli.results[1].lifecycle.status, "café 😀");
+
+  // Real ranked search: optional UTF-8/escaped declarations exceed the tool
+  // envelope, but the same evidence and references fit without annotations.
+  const boundaryVault = path.join(tmp, "boundary-vault");
+  fs.mkdirSync(path.join(boundaryVault, "wiki"), { recursive: true });
+  const longStatus = ('é"\\'.repeat(300));
+  for (let i = 0; i < 100; i++) {
+    fs.writeFileSync(path.join(boundaryVault, "wiki", `page-${String(i).padStart(3, "0")}.md`),
+      `---\ntype: note\nstatus: ${JSON.stringify(longStatus)}\n---\n\nboundaryneedle evidence ${i}.\n`);
+  }
+  execFileSync(python, ["-B", path.join(root, "scripts/bm25-index.py"), "build", "--vault", boundaryVault], { env: { ...process.env, ...baseEnv }, cwd });
+  const cliOutput = JSON.parse(execFileSync(python, ["-B", path.join(root, "scripts/obsidian-second-brain.py"), "search", "boundaryneedle", "--vault", boundaryVault, "--limit", "100", "--no-hybrid", "--json"], { env: { ...process.env, ...baseEnv }, cwd, encoding: "utf8" }));
+  const fullEnvelope = { operation: "search", ok: true, payload: cliOutput, processStatus: { code: 0, signal: null } };
+  assert.equal(cliOutput.results.length, 100);
+  assert.ok(Buffer.byteLength(JSON.stringify(fullEnvelope)) > 64 * 1024);
+  assert.ok(Buffer.byteLength(JSON.stringify(fullEnvelope)) < 256 * 1024);
+  const evidenceOnly = structuredClone(fullEnvelope);
+  for (const item of evidenceOnly.payload.results) delete item.lifecycle;
+  assert.ok(Buffer.byteLength(JSON.stringify(evidenceOnly)) < 64 * 1024);
+  const boundaryInput = { query: "boundaryneedle", vault: boundaryVault, limit: 100, hybrid: false };
+  const piBoundary = bridge("search", boundaryInput);
+  assert.equal(piBoundary.ok, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(piBoundary)) <= 64 * 1024);
+  const mcpBoundary = (await client.callTool("wiki_search", boundaryInput)).result.structuredContent;
+  assert.deepEqual(mcpBoundary, piBoundary);
+  const boundaryResults = piBoundary.payload.results;
+  assert.deepEqual(boundaryResults.map(({ lifecycle, ...item }) => item), evidenceOnly.payload.results);
+  const lifecycleIndices = boundaryResults.flatMap((item, i) => item.lifecycle ? [i] : []);
+  assert.ok(lifecycleIndices.length > 0 && lifecycleIndices.length < 100);
+  assert.deepEqual(lifecycleIndices, Array.from({ length: lifecycleIndices.length }, (_, i) => i));
 
   const piDoctor = bridge("doctor", {}).payload;
   assert.deepEqual(bridge("doctor", {}, { OSB_TOOL_CLIENT: "mcp-all" }).payload, piDoctor, "launcher assigns Pi client kind regardless of inherited environment");
