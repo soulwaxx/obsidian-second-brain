@@ -1,0 +1,100 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+from module_loading import load_source
+import retrieval_filters as filters
+import retrieval
+
+CLI = load_source('filter_test_cli', str(ROOT / 'scripts/obsidian-second-brain.py'))
+
+
+class FiltersTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.vault = Path(self.temp.name).resolve()
+        (self.vault / 'wiki/team').mkdir(parents=True)
+        self.page('wiki/no.md', 'type: note\nstatus: draft\nproject: other\nlast_updated: 2026-01-01', 'needle ' * 20)
+        self.page('wiki/team/yes.md', 'type: note\nstatus: stable\nproject: [alpha, beta]\nlast_updated: 2026-03-01', 'needle ~~oldword~~')
+        CLI.INDEX_MODULE.build(self.vault)
+
+    def page(self, name, metadata, body):
+        (self.vault / name).write_text(f'---\n{metadata}\n---\n# Title\n{body}\n', encoding='utf-8')
+
+    def search(self, query='needle', **kw):
+        return CLI.search(self.vault, query, 1, hybrid=False, **kw)
+
+    def test_contract(self):
+        spec = filters.validate({'type': 'note', 'path': 'wiki/team', 'status': 'stable', 'project': 'alpha', 'date_from': '2026-03-01', 'date_to': '2026-03-01'})
+        self.assertTrue(filters.matches(spec, 'wiki/team/yes.md', (self.vault / 'wiki/team/yes.md').read_text()))
+        self.assertFalse(filters.matches(spec, 'wiki/teammate/yes.md', (self.vault / 'wiki/team/yes.md').read_text()))
+        result = self.search(filters={'type': 'note', 'path': 'wiki/team', 'status': 'stable', 'project': 'alpha', 'date_from': '2026-03-01', 'date_to': '2026-03-01'})
+        self.assertEqual([x['path'] for x in result['results']], ['wiki/team/yes.md'])
+        self.assertEqual(self.search()['results'][0]['path'], 'wiki/no.md')
+        self.assertEqual(self.search(filters={}), self.search())
+
+    def test_historical_and_stale(self):
+        self.assertEqual(self.search('oldword', filters={'status': 'stable'})['results'], [])
+        historical = self.search('oldword 2026-03-01', filters={'status': 'stable'})
+        self.assertEqual(historical['view'], 'historical')
+        self.assertEqual(historical['results'][0]['path'], 'wiki/team/yes.md')
+        self.page('wiki/no.md', 'type: note\nstatus: stable', 'needle')
+        result = self.search(filters={'status': 'stable'})
+        self.assertEqual(result['results'], [])
+        self.assertIn('differs from index', result['reason'])
+
+    def test_invalid(self):
+        for value in ([], {'wat': 'x'}, {'status': 'unknown'}, {'path': 'wiki/../secret'}, {'path': '/wiki'}, {'project': ''}, {'type': 'x' * 257}, {'date_from': '2026-02-30'}, {'date_from': '2026-05-01', 'date_to': '2026-01-01'}):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.search(filters=value)
+
+    def test_hybrid_filter_before_fusion(self):
+        def semantic(*args, page_filter, **kwargs):
+            pages = ['wiki/no.md', 'wiki/team/yes.md']
+            self.assertEqual([p for p in pages if page_filter(p)], ['wiki/team/yes.md'])
+            page = pages[1]
+            source = (self.vault / page).read_text()
+            return [(page, 0.9, 0, {'source': source, 'start': 0, 'end': len(source)})]
+        with patch.object(CLI.RETRIEVAL_MODULE, 'semantic_candidates', side_effect=semantic):
+            result = CLI.search(self.vault, 'needle', 1, hybrid=True, filters={'status': 'stable'})
+        self.assertEqual(result['fallback'], 'hybrid')
+        self.assertEqual(result['results'][0]['path'], 'wiki/team/yes.md')
+
+    def test_snapshot_change_fails_closed(self):
+        original = CLI.read_reference
+        def changed(*args, **kwargs):
+            result = original(*args, **kwargs)
+            result['sourceHash'] = 'different'
+            return result
+        with patch.object(CLI, 'read_reference', side_effect=changed):
+            result = self.search(filters={'path': 'wiki/team'})
+        self.assertEqual(result['results'], [])
+        self.assertIn('changed during search', result['reason'])
+
+    def test_budgets_and_unsafe_source(self):
+        predicate = filters.VerifiedPredicate(self.vault, filters.validate({'type': 'note'}))
+        with patch.object(filters, 'MAX_CANDIDATES', 0), self.assertRaises(filters.FilterError):
+            predicate('wiki/no.md')
+        (self.vault / 'wiki/link.md').symlink_to(self.vault / 'wiki/no.md')
+        with self.assertRaises(filters.FilterError):
+            predicate('wiki/link.md')
+
+    def test_bad_frontmatter_and_missing_date(self):
+        for source in ('---\nstatus: [\n---\n', '---\ntype: note\n---\n'):
+            self.assertFalse(filters.matches(filters.validate({'date_from': '2026-01-01'}), 'wiki/a.md', source))
+
+    def test_semantic_filters_before_cap(self):
+        pages = {f'wiki/{i:03}.md': [{'vector': [1.0], 'pageHash': 'hash'}] for i in range(102)}
+        with patch.object(retrieval._index_module, 'eligible', return_value=True), patch.object(retrieval._index_module.projection, 'read_source', return_value='x'), patch.object(retrieval.hashlib, 'sha256') as sha:
+            sha.return_value.hexdigest.return_value = 'hash'
+            result = retrieval.score_semantic_pages(pages, [1.0], self.vault, page_filter=lambda p: p.endswith('101.md'))
+        self.assertEqual([r[0] for r in result], ['wiki/101.md'])
+
+
+if __name__ == '__main__':
+    unittest.main()

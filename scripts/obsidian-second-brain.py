@@ -25,6 +25,7 @@ from module_loading import load_source
 import drive_hygiene
 import semantic_profiles
 import search_lifecycle
+import retrieval_filters
 
 INDEX_MODULE = load_source("wiki_cli_bm25", str(Path(__file__).with_name("bm25-index.py")))
 RETRIEVAL_MODULE = load_source("wiki_cli_retrieve", str(Path(__file__).with_name("retrieval.py")))
@@ -1039,12 +1040,13 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
            ollama_url: str | None = None, ollama_model: str | None = None,
            timeout: float | None = None, config: dict[str, Any] | None = None,
            prompt_profile: str | None = None, *, fresh_only: bool = False, deadline_alarm: bool = False,
-           answer_window: bool = False, _recall_assessments=None, _recall_snapshot=None) -> dict[str, Any]:
+           answer_window: bool = False, filters: dict | None = None, _recall_assessments=None, _recall_snapshot=None) -> dict[str, Any]:
     """BM25 search, hybrid with cached semantic chunks when requested or, by default, when `features.semantic`
     is enabled in ``config`` (and the cache's model identity verifies). An explicit ``hybrid`` wins either way.
 
     ``ollama_url``, ``ollama_model``, ``timeout`` and ``prompt_profile`` default to `features.semantic`; an
     explicit value wins. A BM25-only answer names its reason in ``fallbackReason``."""
+    filters = retrieval_filters.validate(filters)
     semantic_config = semantic_settings(config)
     options = semantic_profiles.resolve(semantic_config, url=ollama_url, model=ollama_model, timeout=timeout, profile=prompt_profile)
     wants_hybrid = options["enabled"] if hybrid is None else hybrid
@@ -1070,6 +1072,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
         index_identity = _search_index_identity(index)
         date_match = INDEX_MODULE.projection.date_match(query)
         data = INDEX_MODULE.load_index(index, historical=True) if date_match else INDEX_MODULE.load_index(index)
+        predicate = retrieval_filters.VerifiedPredicate(vault, filters, data["sourceHashes"]) if filters else None
         groups = [[], []]
         lexical_limit = max(0, min(limit, 100)) if not date_match and not wants_hybrid else None
         remaining = lexical_limit
@@ -1082,7 +1085,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
                     continue
                 # Dates sort before truncation. Check only pages eligible for a
                 # date promotion or selected for a result, not every year hit.
-                if date_match or INDEX_MODULE.eligible(vault / relative, vault):
+                if (date_match or INDEX_MODULE.eligible(vault / relative, vault)) and (predicate is None or predicate(page)):
                     group.append((page, score))
                     if remaining is not None:
                         remaining -= 1
@@ -1105,7 +1108,8 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
                 def candidates_with_semantics():
                     return RETRIEVAL_MODULE.semantic_candidates(
                         query, vault, options["url"], options["model"], options["timeout"], coverage, options["prompt"], status,
-                        follow_cache=options["enabled"] and options["modelFromConfig"] and prompt_profile is None)
+                        follow_cache=options["enabled"] and options["modelFromConfig"] and prompt_profile is None,
+                        **({"page_filter": predicate} if predicate is not None else {}))
                 if deadline_alarm:
                     with _hybrid_deadline(options["timeout"]):
                         semantic = candidates_with_semantics()
@@ -1120,6 +1124,8 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
                         semantic_error += "; run `build --semantic-chunks` with matching model, profile and endpoint options, or retry without overrides"
                     else:
                         semantic_error += "; use the same model, profile and endpoint for build and search, or retry without overrides"
+            except retrieval_filters.FilterError:
+                raise
             except _HybridDeadline:
                 semantic_error = "hybrid search deadline exceeded"
                 fallback_reason = "timeout"
@@ -1202,6 +1208,8 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
             end = lines[line_end - 1][1]
             item.update(reference(rel.as_posix(), "raw" if date_match else "current", start, end, source_text))
             safe.append(item)
+        if predicate is not None and any(item.get("sourceHash") != predicate.cache[item["path"]][1] for item in safe):
+            raise READS_MODULE.SourceChanged("filtered source changed during search")
         # Validate the parsed snapshot only after ranking and reading excerpts. A cache
         # replacement/deletion makes reusing that snapshot unsafe even if sources match.
         freshness_state = freshness(data, vault)
