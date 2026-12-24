@@ -1,6 +1,7 @@
 """Bounded, source-grounded predicates shared by search and page discovery."""
 from datetime import date, datetime
 import re
+import unicodedata
 
 import retrieval_reads as reads
 import search_lifecycle
@@ -8,6 +9,23 @@ import search_lifecycle
 MAX_VALUE_CHARS = 256
 MAX_PATH_CHARS = 4096
 MAX_CANDIDATES = 1000
+_RESERVED = {'index.md', 'log.md', '_plan.md'}
+
+
+def visible_component(name):
+    """Whether one canonical path component is eligible for wiki discovery."""
+    return (bool(name) and not name.startswith('.') and '\\' not in name
+            and name.casefold() not in _RESERVED
+            and all(unicodedata.category(char) not in {'Cc', 'Cs'} for char in name))
+
+
+def canonical_wiki_prefix(path):
+    return (isinstance(path, str) and path.split('/')[0] == 'wiki'
+            and all(visible_component(part) for part in path.split('/')))
+
+
+def _in_prefix(page, prefix):
+    return not prefix or page == prefix or page.startswith(prefix + '/')
 
 
 def _date(value):
@@ -35,8 +53,7 @@ def validate(filters):
         elif not isinstance(value, str) or not value or value != value.strip() or len(value) > (MAX_PATH_CHARS if key == 'path' else MAX_VALUE_CHARS) or any(ord(c) < 32 for c in value):
             raise ValueError(f'invalid {key} filter')
         elif key == 'path':
-            parts = value.split('/')
-            if parts[0] != 'wiki' or any(not p or p.startswith('.') or '\\' in p for p in parts):
+            if not canonical_wiki_prefix(value):
                 raise ValueError('path filter must be a canonical visible wiki path prefix')
             result[key] = value
         else:
@@ -51,7 +68,7 @@ def validate(filters):
 def matches(filters, page, source):
     """Match one verified source. Date bounds apply inclusively to last_updated."""
     path = filters.get('path')
-    if path and page != path and not page.startswith(path + '/'):
+    if not _in_prefix(page, path):
         return False
     if not (set(filters) - {'path'}):
         return True
@@ -95,13 +112,16 @@ class VerifiedPredicate:
         self.cache = {}
 
     def __call__(self, page):
+        if (not _in_prefix(page, self.filters.get('path'))
+                or not canonical_wiki_prefix(page) or not page.casefold().endswith('.md')):
+            return False
         if page not in self.cache:
             if len(self.cache) >= MAX_CANDIDATES:
                 raise FilterError('filter candidate budget exhausted')
             try:
                 raw, digest = reads.read_snapshot(self.vault, page, budget=self.budget)
-            except (OSError, ValueError) as exc:
-                raise FilterError(f'filter source unavailable: {exc}') from exc
+            except (OSError, ValueError):
+                raise FilterError('filter source unavailable') from None
             if self.hashes is not None and self.hashes.get(page) != digest:
                 raise FilterError('filtered source differs from index')
             self.cache[page] = (matches(self.filters, page, raw.decode('utf-8', errors='replace')), digest)

@@ -9,6 +9,7 @@ import re
 import stat
 import unicodedata
 
+import retrieval_filters as filters
 import retrieval_reads as reads
 
 MAX_ENTRIES = 10000
@@ -16,7 +17,6 @@ MAX_DEPTH = 32
 MAX_PATH_CHARS = 1024
 MAX_PAGE_BYTES = 48 * 1024
 MAX_LIMIT = 100
-_RESERVED = {"index.md", "log.md", "_plan.md"}
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
@@ -36,13 +36,6 @@ def _identity(name: str) -> str:
     return unicodedata.normalize("NFC", name).casefold()
 
 
-def _visible(name: str) -> bool:
-    # Kept local pending integration with A05's shared visibility predicate.
-    return (bool(name) and not name.startswith(".") and "\\" not in name
-            and name.casefold() not in _RESERVED
-            and all(unicodedata.category(char) not in {"Cc", "Cs"} for char in name))
-
-
 def _stamp(info: os.stat_result) -> tuple[int, ...]:
     return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_size,
             info.st_mtime_ns, info.st_ctime_ns)
@@ -52,8 +45,7 @@ def _prefix_parts(prefix: str) -> list[str]:
     if not isinstance(prefix, str) or len(prefix) > MAX_PATH_CHARS:
         raise CatalogError("invalid catalog prefix")
     parts = prefix.split("/")
-    if (parts[0] != "wiki" or len(parts) > MAX_DEPTH + 1
-            or any(not _visible(part) for part in parts)):
+    if (len(parts) > MAX_DEPTH + 1 or not filters.canonical_wiki_prefix(prefix)):
         raise CatalogError("invalid catalog prefix")
     return parts
 
@@ -114,7 +106,7 @@ def catalog(vault: Path, *, prefix: str = "wiki", limit: int = 10,
         names = listing(fd)
         collisions = groups(names)
         for name in sorted(names):
-            if not _visible(name) or collisions[_identity(name)] != 1:
+            if not filters.visible_component(name) or collisions[_identity(name)] != 1:
                 continue
             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if not (stat.S_ISDIR(info.st_mode) or (stat.S_ISREG(info.st_mode)

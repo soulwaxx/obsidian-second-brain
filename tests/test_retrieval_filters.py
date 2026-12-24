@@ -84,6 +84,32 @@ class FiltersTest(unittest.TestCase):
         with self.assertRaises(filters.FilterError):
             predicate('wiki/link.md')
 
+    def test_canonical_paths_and_prefix_budget(self):
+        for path in ('wiki/LOG.md', 'wiki/_PLAN.MD/a', 'wiki/.hidden', 'wiki/a//b',
+                     'wiki/a\\b', 'wiki/a\x7fb', 'wiki/a\ud800b', 'wiki/./a'):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                filters.validate({'path': path})
+        predicate = filters.VerifiedPredicate(self.vault, filters.validate({'path': 'wiki/team', 'type': 'note'}))
+        with patch.object(filters.reads, 'read_snapshot', wraps=filters.reads.read_snapshot) as read:
+            for i in range(filters.MAX_CANDIDATES + 1):
+                self.assertFalse(predicate(f'wiki/unrelated/{i}.md'))
+            self.assertFalse(predicate('wiki/teammate/a.md'))
+            self.assertFalse(predicate('wiki/team/LOG.md'))
+            read.assert_not_called()
+            self.assertTrue(predicate('wiki/team/yes.md'))
+            read.assert_called_once()
+        predicate = filters.VerifiedPredicate(self.vault, filters.validate({'path': 'wiki/team'}), hashes={})
+        with self.assertRaisesRegex(filters.FilterError, 'differs from index'):
+            predicate('wiki/team/yes.md')
+
+    def test_filter_os_errors_are_sanitized(self):
+        predicate = filters.VerifiedPredicate(self.vault, filters.validate({'type': 'note'}))
+        with patch.object(filters.reads, 'read_snapshot', side_effect=PermissionError('private/os/path')):
+            with self.assertRaises(filters.FilterError) as caught:
+                predicate('wiki/no.md')
+        self.assertNotIn('private/os/path', str(caught.exception))
+        self.assertTrue(caught.exception.__suppress_context__)
+
     def test_bad_frontmatter_and_missing_date(self):
         for source in ('---\nstatus: [\n---\n', '---\ntype: note\n---\n'):
             self.assertFalse(filters.matches(filters.validate({'date_from': '2026-01-01'}), 'wiki/a.md', source))

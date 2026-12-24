@@ -81,6 +81,21 @@ class CatalogTests(unittest.TestCase):
         with patch.object(catalog, "_identity", side_effect=lambda n: "alias" if n in {"a.md", "x.md"} else n.casefold()):
             self.assertEqual(self.scan(prefix="wiki/foo")["paths"], [])
 
+    def test_shared_path_validation_and_no_content_reads(self):
+        self.page('team/page.md')
+        for prefix in ('wiki/LOG.md', 'wiki/_PLAN.MD/a', 'wiki/.hidden', 'wiki/a//b',
+                       'wiki/a\\b', 'wiki/a\x7fb', 'wiki/a\ud800b', 'wiki/./a'):
+            with self.subTest(prefix=prefix), self.assertRaises(catalog.CatalogError):
+                self.scan(prefix=prefix)
+        with patch.object(catalog.reads, 'read_snapshot', side_effect=AssertionError('content read')):
+            self.assertEqual(self.scan(prefix='wiki/team')['paths'], ['wiki/team/page.md'])
+        with patch.object(catalog, 'MAX_DEPTH', 1):
+            with self.assertRaises(catalog.CatalogError):
+                self.scan(prefix='wiki/team/sub')
+        with patch.object(catalog, 'MAX_PATH_CHARS', 8):
+            with self.assertRaises(catalog.CatalogError):
+                self.scan(prefix='wiki/team')
+
     def test_limits_are_explicit_and_count_hidden_and_attachments(self):
         self.page(".hidden")
         self.page("attachment.txt")
