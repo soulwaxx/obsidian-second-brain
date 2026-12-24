@@ -1,8 +1,10 @@
 # Stdio MCP server for the wiki tools
 
-`obsidian-second-brain mcp` starts a stdio [Model Context Protocol](https://modelcontextprotocol.io) server that gives any MCP-capable agent the same four read-only tools that Pi registers natively: `wiki_search`, `wiki_outline`, `wiki_read`, and `wiki_doctor`. Tool names, titles, descriptions, input schemas, and read-only annotations match the Pi registrations (a test compares them). With `--tools all` it also offers three reviewed batch write tools (see [Reviewed batch writes](#reviewed-batch-writes---tools-all)). The server is a subcommand of the package's Node launcher, `scripts/obsidian-second-brain.mjs`; it has no extra dependency, daemon, port, or network listener. The default `read` profile never writes to the vault, configuration, caches, or lifecycle state.
+`obsidian-second-brain mcp` starts a stdio [Model Context Protocol](https://modelcontextprotocol.io) server that gives any MCP-capable agent the same five read-only tools that Pi registers natively: `wiki_search`, `wiki_catalog`, `wiki_outline`, `wiki_read`, and `wiki_doctor`. Tool names, titles, descriptions, input schemas, and read-only annotations match the Pi registrations (a test compares them). With `--tools all` it also offers three reviewed batch write tools (see [Reviewed batch writes](#reviewed-batch-writes---tools-all)). The server is a subcommand of the package's Node launcher, `scripts/obsidian-second-brain.mjs`; it has no extra dependency, daemon, port, or network listener. The default `read` profile never writes to the vault, configuration, caches, or lifecycle state.
 
 Each `tools/call` runs the existing bounded `--pi-tool` bridge, so validation, the 30-second deadline, and the 256 KiB transport / 64 KiB result caps are the ones described in [the Pi tool contract](pi-tools.md). The call result's `structuredContent` is the bridge's result object, byte-for-byte the client-aware bridge JSON (`operation`, `ok`, `payload`, and on failure `code`/`message`, plus `processStatus`); the same JSON is the single `text` content item. `ok: false` results set `isError: true` and keep their diagnostics. Hybrid search may contact only the bounded loopback Ollama endpoint described there, and only when requested.
+
+`wiki_catalog` is a bounded, path-only scan independent of search and generated indexes; it can locate pages when search misses or has no index. Use an exact directory `prefix` to narrow a scan and pass its `continuation.offset` and `continuation.expectedSnapshot` on the next call with the same prefix. A changed snapshot or scan cap is reported rather than silently returning an incomplete catalog. See [the catalog contract](pi-tools.md).
 
 ## Configure a client
 
@@ -40,7 +42,7 @@ The Claude Code plugin declares this server inline in `.claude-plugin/plugin.jso
 { "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/obsidian-second-brain.mjs", "mcp", "--tools", "read"] }
 ```
 
-Claude Code substitutes `${CLAUDE_PLUGIN_ROOT}` with the installed plugin directory, so the server is the exact reviewed copy the plugin shipped: no `npx`, no `PATH` bin, no network call at agent start. The server inherits Claude's environment, so `OBSIDIAN_AGENT_CONFIG`, `OBSIDIAN_VAULT_PATH`, and `PYTHON` behave as described below and match the hooks' `python3` default. Claude names the tools `mcp__plugin_obsidian-second-brain_obsidian-wiki__wiki_search` (and `_outline`, `_read`, `_doctor`); the `wiki-vault` agent's `tools` allowlist includes them. The profile is fixed to `read`: the plugin never exposes write tools, because Claude writes through hook-guarded file tools. Skills and the agent fall back to the package-relative CLI when the server is disabled in `/mcp` or unavailable. Pi and omp keep their native tools and do not use MCP.
+Claude Code substitutes `${CLAUDE_PLUGIN_ROOT}` with the installed plugin directory, so the server is the exact reviewed copy the plugin shipped: no `npx`, no `PATH` bin, no network call at agent start. The server inherits Claude's environment, so `OBSIDIAN_AGENT_CONFIG`, `OBSIDIAN_VAULT_PATH`, and `PYTHON` behave as described below and match the hooks' `python3` default. Claude names the tools `mcp__plugin_obsidian-second-brain_obsidian-wiki__wiki_search` (and `_catalog`, `_outline`, `_read`, `_doctor`); the `wiki-vault` agent's `tools` allowlist includes them. The profile is fixed to `read`: the plugin never exposes write tools, because Claude writes through hook-guarded file tools. Skills and the agent fall back to the package-relative CLI when the server is disabled in `/mcp` or unavailable. Pi and omp keep their native tools and do not use MCP.
 
 ## Client-neutral skills
 
@@ -57,7 +59,7 @@ The server resolves the vault exactly as the CLI and Pi tools do: an optional ab
 
 ## Tool profiles
 
-`--tools read` is the default: exactly the four read-only tools above, and the Claude Code plugin always uses it. `--tools all` adds `wiki_batch_inspect`, `wiki_batch_apply`, and `wiki_batch_recover` for agents that have no write guard of their own. Any other value is refused with an error (exit status 2, nothing on stdout). Under `read` the batch tools are absent from `tools/list` and a call to one is refused with `-32602` (unknown tool). The write tools are never registered as Pi tools.
+`--tools read` is the default: exactly the five read-only tools above, and the Claude Code plugin always uses it. `--tools all` adds `wiki_batch_inspect`, `wiki_batch_apply`, and `wiki_batch_recover` for agents that have no write guard of their own. Any other value is refused with an error (exit status 2, nothing on stdout). Under `read` the batch tools are absent from `tools/list` and a call to one is refused with `-32602` (unknown tool). The write tools are never registered as Pi tools.
 
 ## Reviewed batch writes (`--tools all`)
 

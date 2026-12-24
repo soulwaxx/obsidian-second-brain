@@ -11,7 +11,7 @@ import { defaultLauncher as launcher, startMcp } from "./mcp-client.mjs";
 const root = path.resolve(path.dirname(launcher), "..");
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "mcp-server-")));
 const python = process.env.PYTHON || "python3";
-const READ_TOOLS = ["wiki_search", "wiki_outline", "wiki_read", "wiki_doctor"];
+const READ_TOOLS = ["wiki_search", "wiki_catalog", "wiki_outline", "wiki_read", "wiki_doctor"];
 const clients = new Set();
 const processGroups = new Set();
 
@@ -211,6 +211,7 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
   const calls = [
     ["wiki_search", "search", { query: "espresso" }],
     ["wiki_search", "search", { query: "espresso", limit: 1 }],
+    ["wiki_catalog", "catalog", { prefix: "wiki/topic" }],
     ["wiki_outline", "outline", { page: pageRel }],
     ["wiki_read", "read", { page: pageRel, expectedHash: sourceHash, section: outline.payload.entries.find((entry) => entry.kind === "heading").id }],
     ["wiki_read", "read", { page: readRef.page, expectedHash: readRef.expectedHash, start: readRef.start, end: readRef.end }],
@@ -227,6 +228,25 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
     assert.deepEqual(JSON.parse(response.result.content[0].text), expected, `${name} text content mirrors structuredContent`);
     assert.equal(response.result.content.length, 1);
   }
+
+  // Catalog remains available without a search cache and after a search miss.
+  const noIndexVault = path.join(tmp, "catalog-no-index");
+  fs.mkdirSync(path.join(noIndexVault, "wiki/topic"), { recursive: true });
+  fs.writeFileSync(path.join(noIndexVault, "wiki/topic/a.md"), "unindexed content");
+  fs.writeFileSync(path.join(noIndexVault, "wiki/topic/b.md"), "unindexed content");
+  const firstCatalog = (await client.callTool("wiki_catalog", { vault: noIndexVault, prefix: "wiki/topic", limit: 1 })).result.structuredContent;
+  assert.equal(firstCatalog.ok, true);
+  assert.deepEqual(firstCatalog.payload.paths, ["wiki/topic/a.md"]);
+  const nextCatalog = (await client.callTool("wiki_catalog", { vault: noIndexVault, prefix: "wiki/topic", ...firstCatalog.payload.continuation })).result.structuredContent;
+  assert.deepEqual(nextCatalog.payload.paths, ["wiki/topic/b.md"]);
+  assert.equal(fs.existsSync(path.join(noIndexVault, ".vault-meta")), false);
+  const miss = (await client.callTool("wiki_search", { query: "absentneedlezzzz", hybrid: false })).result.structuredContent;
+  assert.deepEqual(miss.payload.results, []);
+  assert.ok((await client.callTool("wiki_catalog", {})).result.structuredContent.payload.paths.includes(pageRel));
+  fs.writeFileSync(path.join(noIndexVault, "wiki/topic/c.md"), "new");
+  const changedCatalog = (await client.callTool("wiki_catalog", { vault: noIndexVault, prefix: "wiki/topic", ...firstCatalog.payload.continuation })).result;
+  assert.equal(changedCatalog.isError, true);
+  assert.equal(changedCatalog.structuredContent.code, "catalog-changed");
 
   // YAML escapes may decode to lone surrogates: omit only the optional metadata.
   const surrogateVault = path.join(tmp, "surrogate-vault");
@@ -570,7 +590,7 @@ print(json.dumps({"algorithm": module.ALGORITHM, "inputScheme": module.INPUT_SCH
   while (commandsMentioning(marker).length > 0 && Date.now() < leftovers) await new Promise((resolve) => setTimeout(resolve, 30));
   assert.deepEqual(commandsMentioning(marker), [], "no launcher or Python child remains after EOF");
   assert.ok(!eof.messages.some((message) => message.id === 60), "no response is written after EOF");
-  console.log("MCP server PASS: handshake, version negotiation, four read tools with --pi-tool parity, protocol errors, read-only profile, profile selection, deadline, cancellation and EOF cleanup.");
+  console.log("MCP server PASS: handshake, version negotiation, five read tools with --pi-tool parity, protocol errors, read-only profile, profile selection, deadline, cancellation and EOF cleanup.");
 } finally {
   for (const client of clients) { try { client.child.kill("SIGKILL"); } catch { /* already exited */ } }
   for (const group of processGroups) {

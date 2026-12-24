@@ -25,7 +25,7 @@ trailing `wiki_*` name. Claude Code lists the plugin's tools as
 
 | Tool | Purpose | Where it exists |
 | --- | --- | --- |
-| `wiki_search`, `wiki_outline`, `wiki_read`, `wiki_doctor` | Read-only search, outline, bounded read, diagnostics | Pi native; MCP `read` and `all` profiles |
+| `wiki_search`, `wiki_catalog`, `wiki_outline`, `wiki_read`, `wiki_doctor` | Read-only search, path catalog, outline, bounded read, diagnostics | Pi native; MCP `read` and `all` profiles |
 | `wiki_batch_inspect`, `wiki_batch_apply`, `wiki_batch_recover` | Reviewed, recoverable wiki-page writes | MCP `all` profile only (never Pi, never the Claude plugin) |
 
 ## Client classes

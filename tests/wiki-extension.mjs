@@ -55,7 +55,7 @@ try {
     assert.equal(HOOK_TIMEOUTS[sub], claudeHooks[event][index].hooks[0].timeout * 1000, `${sub} uses Claude's timeout`);
   }
   await extension(register(handlers, registeredTools));
-  assert.deepEqual(registeredTools.map((tool) => tool.name), ["wiki_search", "wiki_outline", "wiki_read", "wiki_doctor"]);
+  assert.deepEqual(registeredTools.map((tool) => tool.name), ["wiki_search", "wiki_catalog", "wiki_outline", "wiki_read", "wiki_doctor"]);
   for (const tool of registeredTools) {
     assert.equal(tool.exposure, undefined, "default direct exposure leaves user's other selection alone");
     assert.deepEqual(tool.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
@@ -63,7 +63,7 @@ try {
     assert.equal(tool.parameters.options.additionalProperties, false);
     assert.equal(typeof tool.execute, "function");
   }
-  assert.deepEqual(registeredTools.map((tool) => tool.parameters.properties.vault.kind), ["optional", "optional", "optional", "optional"]);
+  assert.deepEqual(registeredTools.map((tool) => tool.parameters.properties.vault.kind), ["optional", "optional", "optional", "optional", "optional"]);
   const nativeSearch = registeredTools.find((tool) => tool.name === "wiki_search");
   const alreadyAborted = new AbortController();
   alreadyAborted.abort();
@@ -1037,7 +1037,7 @@ try {
     return { content: result.message.content, fellBack: notices.some((message) => /using direct exposure/.test(message)) };
   };
   const hintLine = /^Wiki read tools: .*$/m;
-  const hintNames = ["wiki_search", "wiki_outline", "wiki_read", "wiki_doctor"];
+  const hintNames = ["wiki_search", "wiki_catalog", "wiki_outline", "wiki_read", "wiki_doctor"];
   const locatorLine = /^Configured Obsidian wiki: .*\/wiki \(OKF v0\.3; writes are guarded and validated; sync is Obsidian Git-owned\)\.$/m;
   const hintBaseline = await hintContent("direct", ["read"]);
   assert.doesNotMatch(hintBaseline.content, hintLine, "direct exposure has no hint");

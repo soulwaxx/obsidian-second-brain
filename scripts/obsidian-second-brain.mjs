@@ -147,9 +147,9 @@ const MCP_CONFIG_HELPER = fileURLToPath(new URL("./config_contract.py", import.m
 // agents without hooks (decision 5 of tracker #73): its batch tools are their only write path, and these
 // instructions (not a guard) tell the agent to keep to it and to wait for the user's approval.
 const MCP_PROFILE_INSTRUCTIONS = {
-  read: "Read-only tools for the user's Obsidian wiki (an OKF v0.3 knowledge base): wiki_search, wiki_outline, wiki_read and wiki_doctor. "
+  read: "Read-only tools for the user's Obsidian wiki (an OKF v0.3 knowledge base): wiki_search, wiki_catalog, wiki_outline, wiki_read and wiki_doctor. "
     + "These tools never change the vault; wiki changes follow the client's own wiki skill and its reviewed write path. ",
-  all: "Tools for the user's Obsidian wiki (an OKF v0.3 knowledge base): read tools wiki_search, wiki_outline, wiki_read and wiki_doctor, "
+  all: "Tools for the user's Obsidian wiki (an OKF v0.3 knowledge base): read tools wiki_search, wiki_catalog, wiki_outline, wiki_read and wiki_doctor, "
     + "and reviewed write tools wiki_batch_inspect, wiki_batch_apply and wiki_batch_recover. "
     + "The batch tools are the only way to change the wiki: never edit, create, move or delete vault files directly with file or shell tools, and never write index.md or log.md (they are generated). "
     + "To change pages: (1) call wiki_batch_inspect with the complete new content of each page (expectedHash null for a new page, otherwise the current sourceHash from wiki_outline); "
@@ -194,6 +194,13 @@ const READ_TOOLS = [
       limit: { type: "integer", minimum: 1, maximum: 100 }, hybrid: { type: "boolean" },
       ollamaUrl: { type: "string", minLength: 1, maxLength: 300 }, ollamaModel: { type: "string", minLength: 1, maxLength: 200 },
       timeout: { type: "number", minimum: 0.1, maximum: 20 } } } },
+  { name: "wiki_catalog", title: "Wiki catalog", operation: "catalog",
+    annotations: READ_ONLY,
+    description: "List visible wiki page paths directly from disk, independently of search and generated indexes. Use an exact directory prefix to narrow scans; pass continuation offset and expectedSnapshot together. Scan limits and changes are reported without partial results.",
+    inputSchema: { type: "object", additionalProperties: false, properties: {
+      vault: vaultInput, prefix: { type: "string", minLength: 1, maxLength: 1024 },
+      limit: { type: "integer", minimum: 1, maximum: 100 }, offset: { type: "integer", minimum: 0, maximum: 10000 },
+      expectedSnapshot: { type: "string", pattern: hashPattern } } } },
   { name: "wiki_outline", title: "Wiki outline", operation: "outline",
     annotations: READ_ONLY,
     description: "Return hash-bound outline labels and source coordinates for one visible wiki Markdown page; use expectedHash for pagination.",

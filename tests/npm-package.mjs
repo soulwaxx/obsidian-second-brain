@@ -150,7 +150,7 @@ try {
     assert.match(mcpInit.result.instructions, /wiki changes follow the client's own wiki skill/);
     assert.equal(mcpInit.result.serverInfo.version, manifest.version);
     const mcpTools = (await mcpClient.request("tools/list")).result.tools;
-    assert.deepEqual(mcpTools.map((tool) => tool.name), ["wiki_search", "wiki_outline", "wiki_read", "wiki_doctor"]);
+    assert.deepEqual(mcpTools.map((tool) => tool.name), ["wiki_search", "wiki_catalog", "wiki_outline", "wiki_read", "wiki_doctor"]);
     assert.ok(mcpTools.every((tool) => tool.annotations.readOnlyHint === true));
     const mcpDoctor = await mcpClient.callTool("wiki_doctor", { vault: cliVault });
     assert.equal(mcpDoctor.result.isError, false);
@@ -164,7 +164,7 @@ try {
   try {
     await allClient.initialize();
     assert.deepEqual((await allClient.request("tools/list")).result.tools.map((tool) => tool.name),
-      ["wiki_search", "wiki_outline", "wiki_read", "wiki_doctor", "wiki_batch_inspect", "wiki_batch_apply", "wiki_batch_recover"], "the installed package ships the all profile");
+      ["wiki_search", "wiki_catalog", "wiki_outline", "wiki_read", "wiki_doctor", "wiki_batch_inspect", "wiki_batch_apply", "wiki_batch_recover"], "the installed package ships the all profile");
   } finally {
     assert.equal((await allClient.close()).code, 0);
   }

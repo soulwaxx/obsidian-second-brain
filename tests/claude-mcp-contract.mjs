@@ -13,7 +13,7 @@ import { startMcp } from "./mcp-client.mjs";
 // network service, or paid prompt is used.
 const source = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const pluginRoot = fs.realpathSync(path.resolve(process.argv[2] ?? source));
-const READ_TOOLS = ["wiki_search", "wiki_outline", "wiki_read", "wiki_doctor"];
+const READ_TOOLS = ["wiki_search", "wiki_catalog", "wiki_outline", "wiki_read", "wiki_doctor"];
 const SERVER = "obsidian-wiki";
 const plugin = JSON.parse(fs.readFileSync(path.join(pluginRoot, ".claude-plugin/plugin.json"), "utf8"));
 
@@ -55,7 +55,7 @@ try {
   } finally {
     assert.equal((await client.close()).code, 0, "the declared server exits on stdin EOF");
   }
-  console.log(`Claude plugin MCP declaration PASS (${pluginRoot}): plugin-root node launch, read profile, four tools.`);
+  console.log(`Claude plugin MCP declaration PASS (${pluginRoot}): plugin-root node launch, read profile, five tools.`);
 
   // 3. Real Claude Code loads the plugin, connects the server, lists the tools, and routes one call.
   let hasClaude = true;
@@ -122,12 +122,12 @@ try {
       assert.ok(init, "Claude emitted its init event");
       assert.deepEqual(init.mcp_servers.map(({ name, status: state, source: origin }) => ({ name, state, origin })),
         [{ name: `plugin:obsidian-second-brain:${SERVER}`, state: "connected", origin: "plugin" }]);
-      assert.deepEqual(init.tools.filter((name) => name.startsWith("mcp__")).sort(), READ_TOOLS.map(qualified).sort(), "Claude lists exactly the four read tools");
-      assert.ok(sawToolList, "the model request carried the four plugin MCP tools");
+      assert.deepEqual(init.tools.filter((name) => name.startsWith("mcp__")).sort(), READ_TOOLS.map(qualified).sort(), "Claude lists exactly the five read tools");
+      assert.ok(sawToolList, "the model request carried the five plugin MCP tools");
       assert.ok(subagentTools, "the packaged wiki-vault subagent ran");
-      assert.deepEqual(subagentTools.filter((name) => name.startsWith("mcp__")).sort(), READ_TOOLS.map(qualified).sort(), "the vault specialist's tool allowlist includes the four read tools");
+      assert.deepEqual(subagentTools.filter((name) => name.startsWith("mcp__")).sort(), READ_TOOLS.map(qualified).sort(), "the vault specialist's tool allowlist includes the five read tools");
       assert.ok(toolResult.includes(vault) || toolResult.includes(fs.realpathSync(vault)), `the routed wiki_doctor call used the synthetic vault: ${toolResult}`);
-      console.log(`Claude plugin MCP runtime PASS: server connected, four read tools listed, wiki_doctor routed (${requests} local-provider requests; no paid prompt).`);
+      console.log(`Claude plugin MCP runtime PASS: server connected, five read tools listed, wiki_doctor routed (${requests} local-provider requests; no paid prompt).`);
     } finally {
       await new Promise((resolve) => provider.close(resolve));
     }

@@ -23,9 +23,9 @@ Follow the [package-relative launcher procedure](cli-launcher.md#run-the-package
 
 ## Query
 
-Pi exposes `wiki_search`, `wiki_outline`, `wiki_read`, and `wiki_doctor` as
+Pi exposes `wiki_search`, `wiki_catalog`, `wiki_outline`, `wiki_read`, and `wiki_doctor` as
 read-only model tools, and the Claude Code plugin and MCP-only agents get the
-same four through the package's MCP server (the client may prefix the names; see
+same five through the package's MCP server (the client may prefix the names; see
 [tool surface by client](tool-surface.md), including Pi discovery for tools not
 directly listed). Prefer them when reachable; when they cannot be reached
 (for example the server is disabled or failed to start),
@@ -50,7 +50,7 @@ procedure in [the launcher guide](cli-launcher.md), replacing `doctor --json` wi
 The CLI resolves the same selected vault as the integration. Use `--vault
 <absolute-vault-root>` only when an invocation-specific explicit selection is
 needed. Search is read-only and reports fallback/freshness; it does not build an
-index. Distinguish `pending-content` from a published batch's `pending-refresh`;
+index. When search misses or its index is unavailable, `wiki_catalog` lists visible page paths independently of indexes; inspect promising paths with `wiki_outline` and `wiki_read`. Continue with its snapshot and offset, and narrow its directory prefix if it reports a scan limit. Hook-guarded clients can instead use the package-relative CLI `catalog --vault <verified-vault-root> --json` when the tool is unreachable; MCP-only clients cannot use a CLI fallback. A catalog failure is not proof of absence. Distinguish `pending-content` from a published batch's `pending-refresh`;
 failed BM25 maintenance retains a durable retrieval-only retry. Do not silently
 repair caches during a query/health check, or assume external edits were indexed.
 Current retrieval masks only clear nonliteral strikethrough; source hashes are

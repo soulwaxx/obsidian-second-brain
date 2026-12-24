@@ -41,7 +41,7 @@ OSB_SMOKE_SOURCE="$repo" node "$harness/tests/npm-plugin.mjs" "$work" "$@"
 IFS= read -r installed < "$work/claude-installed-path"
 
 # The Claude-installed plugin declares its read-only MCP server from its own root;
-# real Claude (when present) connects it and lists the four tools.
+# real Claude (when present) connects it and lists the five tools.
 node "$harness/tests/claude-mcp-contract.mjs" "$installed"
 
 # Startup from another cwd supplies a locator without touching the temporary vault.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded bridge for Pi's four native read-only wiki tools and the MCP server's three reviewed batch tools.
+"""Bounded bridge for Pi's five native read-only wiki tools and the MCP server's three reviewed batch tools.
 
 The batch operations (`batch-inspect`, `batch-apply`, `batch-recover`) are never Pi tools: they take their
 parameters as JSON on stdin (not argv), are wiki-page authority only, and run the same wiki_batch.py code path as the CLI.
@@ -24,7 +24,7 @@ except Exception as exc:
     CLI_LOAD_ERROR = getattr(exc, "name", None) or "required package module"
 
 BATCH_OPERATIONS = {"batch-inspect", "batch-apply", "batch-recover"}
-OPERATIONS = {"search", "outline", "read", "doctor"} | BATCH_OPERATIONS
+OPERATIONS = {"search", "outline", "read", "catalog", "doctor"} | BATCH_OPERATIONS
 # Transport limits for batch parameters. The serialized `operations` cap sits below the 256 KiB stdin/MCP-message limit
 # (JSON framing and escaping differences) and, with the bounded review summary, below the launcher's 64 KiB result cap.
 MAX_BATCH_BYTES = 48 * 1024
@@ -39,6 +39,7 @@ PARAMETERS = {
     "batch-recover": {"planHash", "batchId"},
     "search": {"query", "vault", "limit", "hybrid", "ollamaUrl", "ollamaModel", "timeout"},
     "outline": {"page", "vault", "expectedHash", "limit", "offset"},
+    "catalog": {"vault", "prefix", "limit", "offset", "expectedSnapshot"},
     "read": {"page", "vault", "expectedHash", "section", "start", "end", "view", "maxChars", "cursor"},
     "doctor": {"vault"},
 }
@@ -93,6 +94,15 @@ def validate(operation: str, params: dict[str, Any]) -> None:
         for key, maximum in (("ollamaUrl", 300), ("ollamaModel", 200)):
             if key in params and (not isinstance(params[key], str) or not 1 <= len(params[key]) <= maximum):
                 raise ValueError(f"{key} has invalid length")
+    if operation == "catalog":
+        if "prefix" in params and (not isinstance(params["prefix"], str) or not 1 <= len(params["prefix"]) <= 1024):
+            raise ValueError("prefix must be a wiki-relative directory path")
+        if "expectedSnapshot" in params and (not isinstance(params["expectedSnapshot"], str) or not re.fullmatch(r"[0-9a-f]{64}", params["expectedSnapshot"])):
+            raise ValueError("expectedSnapshot must be 64 lowercase hexadecimal characters")
+        if type(params.get("limit", 10)) is not int or not 1 <= params.get("limit", 10) <= 100:
+            raise ValueError("limit must be between 1 and 100")
+        if type(params.get("offset", 0)) is not int or not 0 <= params.get("offset", 0) <= 10000:
+            raise ValueError("offset is out of bounds")
     if operation == "outline":
         if "expectedHash" in params and (not isinstance(params["expectedHash"], str) or not re.fullmatch(r"[0-9a-f]{64}", params["expectedHash"])):
             raise ValueError("expectedHash must be 64 lowercase hexadecimal characters")
@@ -148,7 +158,7 @@ def selected_vault(params: dict[str, Any], config: dict[str, Any] | None) -> Pat
 
 
 def run(operation: str, params: dict[str, Any], client: str = "pi") -> dict[str, Any]:
-    explicit_read_vault = operation in {"read", "outline"} and params.get("vault") is not None
+    explicit_read_vault = operation in {"read", "outline", "catalog"} and params.get("vault") is not None
     if explicit_read_vault:
         config_file, config, config_error = None, None, None
     else:
@@ -175,6 +185,15 @@ def run(operation: str, params: dict[str, Any], client: str = "pi") -> dict[str,
         payload = cli.search(vault, query, params.get("limit", 10), params.get("hybrid"),
                              params.get("ollamaUrl"), params.get("ollamaModel"), effective_timeout,
                              None if config_error else config, deadline_alarm=True)
+        return {"operation": operation, "ok": True, "payload": payload}
+    if operation == "catalog":
+        module = load_source("pi_wiki_catalog", str(Path(__file__).with_name("wiki_catalog.py")))
+        try:
+            payload = module.catalog(vault, prefix=params.get("prefix", "wiki"), limit=params.get("limit", 10),
+                                     offset=params.get("offset", 0), expected_snapshot=params.get("expectedSnapshot"))
+        except module.CatalogError as exc:
+            code = "catalog-changed" if isinstance(exc, module.CatalogChanged) else "catalog-limit" if isinstance(exc, module.CatalogLimit) else "invalid-catalog"
+            return fail(operation, code, str(exc))
         return {"operation": operation, "ok": True, "payload": payload}
     reads = cli.READS_MODULE
     page = params["page"]

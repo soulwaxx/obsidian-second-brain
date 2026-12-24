@@ -292,15 +292,17 @@ pulls, or pushes.
 
 ## Query and diagnose
 
-Pi also registers four direct, read-only `wiki_search`, `wiki_outline`,
+When search misses or has no index, `wiki_catalog` lists visible page paths directly from disk, independently of generated indexes. Narrow by directory prefix and follow its snapshot-bound continuation; a scan-limit error is not proof of absence. The CLI equivalent is `catalog --vault <absolute-vault-root> --json`. See [the catalog contract](docs/pi-tools.md).
+
+Pi also registers five direct, read-only `wiki_search`, `wiki_catalog`, `wiki_outline`,
 `wiki_read`, and `wiki_doctor` tools. They invoke the currently installed
 package's Python retrieval/read operations and do not inject wiki content into
 prompts unless the opt-in automatic recall setting is enabled; see
 [the Pi tool contract](docs/pi-tools.md). Any MCP-capable agent can
-use the same four read-only tools through `obsidian-second-brain mcp`, a stdio
+use the same five read-only tools through `obsidian-second-brain mcp`, a stdio
 server with no extra dependency; see [the MCP server guide](docs/mcp.md). The
 Claude Code plugin declares that server itself (read-only profile, launched from
-the plugin's own root with no `npx` or `PATH` lookup), so Claude lists the four
+the plugin's own root with no `npx` or `PATH` lookup), so Claude lists the five
 tools with no extra setup; Pi and omp keep their native tools. For agents
 without lifecycle hooks, `obsidian-second-brain mcp --tools all` adds three
 reviewed write tools, `wiki_batch_inspect`, `wiki_batch_apply`, and

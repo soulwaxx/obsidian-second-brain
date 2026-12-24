@@ -1323,13 +1323,15 @@ def main() -> int:
         return load_source("wiki_cli_okf_upgrade", str(Path(__file__).with_name("okf_upgrade.py"))).main(
             sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault, load_config=load_config)
     parser = CliParser(description=__doc__, epilog="mcp: start the stdio MCP server (mcp --help for options)")
-    parser.add_argument("command", choices=("connect", "index-adopt", "setup", "doctor", "search", "read", "outline", "build", "evidence-report", "batch-inspect", "batch-apply", "batch-recover", "batch-rollback", "capture-inspect", "capture-apply", "observe-inspect", "observe-apply", "baseline-inspect", "baseline-apply", "source-history", "source-check", "source-record"))
+    parser.add_argument("command", choices=("connect", "index-adopt", "setup", "doctor", "search", "read", "outline", "catalog", "build", "evidence-report", "batch-inspect", "batch-apply", "batch-recover", "batch-rollback", "capture-inspect", "capture-apply", "observe-inspect", "observe-apply", "baseline-inspect", "baseline-apply", "source-history", "source-check", "source-record"))
     parser.add_argument("query", nargs="?", help="search terms (required for search)")
     parser.add_argument("--vault", help="explicit vault root; overrides OBSIDIAN_VAULT_PATH and config")
     parser.add_argument("--config", help="config JSON path (default: OBSIDIAN_AGENT_CONFIG or standard user config)")
     parser.add_argument("--json", action="store_true", help="print machine-readable JSON")
     parser.add_argument("--limit", type=int, default=10, help="maximum search results or outline entries (outline: 1–100)")
-    parser.add_argument("--offset", type=int, default=0, help="outline entry offset")
+    parser.add_argument("--offset", type=int, default=0, help="outline or catalog entry offset")
+    parser.add_argument("--prefix", help="catalog: exact wiki-relative directory prefix (default: wiki)")
+    parser.add_argument("--expected-snapshot", help="catalog: snapshot token for a paginated continuation")
     parser.add_argument("--start", type=int, help="read range start character offset (zero-based)")
     parser.add_argument("--end", type=int, help="read range end character offset (zero-based, exclusive)")
     parser.add_argument("--section", help="read an outline section ID")
@@ -1369,6 +1371,8 @@ def main() -> int:
     parser.add_argument("--sync-owner", choices=SYNC_OWNERS, help="setup: who syncs the vault. external or none keep all package state outside the vault (apply probes its filesystem first); required when --configure creates a new config, otherwise an existing config keeps its value")
     parser.add_argument("--skip-okf-upgrade", action="store_true", help="doctor: skip the OKF 0.3 readiness scan (okfUpgrade.skipped is true)")
     args = parser.parse_args()
+    if (args.prefix is not None or args.expected_snapshot is not None) and args.command != "catalog":
+        parser.error("--prefix and --expected-snapshot require catalog")
     if args.answer_window and args.command != "search":
         parser.error("--answer-window requires search")
     if args.probe_semantic and args.command != "doctor":
@@ -1415,6 +1419,22 @@ def main() -> int:
         return 0
     if args.configure or args.apply or args.confirm is not None or args.sync_owner is not None:
         parser.error("--configure, --apply, --confirm, and --sync-owner require setup")
+    if args.command == "catalog":
+        try:
+            allowed = {"command", "vault", "json", "prefix", "limit", "offset", "expected_snapshot"}
+            unsupported = [key for key, value in vars(args).items() if key not in allowed and value != parser.get_default(key)]
+            if unsupported or not args.vault:
+                raise ValueError("catalog requires --vault and accepts only catalog options")
+            module = load_source("wiki_cli_catalog", str(Path(__file__).with_name("wiki_catalog.py")))
+            result = module.catalog(Path(args.vault).expanduser(), prefix=args.prefix if args.prefix is not None else "wiki", limit=args.limit,
+                                    offset=args.offset, expected_snapshot=args.expected_snapshot)
+            print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+            return 0
+        except (OSError, UnicodeError, ValueError) as exc:
+            code = {"CatalogChanged": "catalog-changed", "CatalogLimit": "catalog-limit"}.get(type(exc).__name__, "invalid-catalog")
+            payload = {"error": str(exc), "code": code}
+            print(json.dumps(payload, ensure_ascii=False, sort_keys=True) if args.json else f"obsidian-second-brain: {exc}", file=sys.stdout if args.json else sys.stderr)
+            return 1
     if args.command in {"read", "outline"}:
         try:
             if args.config is not None:
