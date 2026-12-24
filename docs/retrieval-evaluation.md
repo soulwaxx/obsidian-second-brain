@@ -211,8 +211,11 @@ declared stable with no stale or unknown declared freshness. The terminal's own
 excerpt and hash-bound reference may be used even outside the BM25 pool; this
 does not change public search ranking or qualify that terminal for hybrid
 scoring. Historical queries retain their raw evidence routing. A confirmed stale
-or pending snapshot discards recall; unavailable or timed-out optional work
-retains the formatted policy-filtered fallback, never the deprecated page. After
+or pending snapshot, including a guarded verified missing indexed chain page,
+discards recall; unavailable or timed-out optional work retains any formatted
+policy-filtered fallback, never the deprecated page. If no fallback was actually
+delivered, incomplete optional replacement work is measured as a failure, not
+as correct silence; completed policy silence remains judgeable. After
 hybrid, an unavailable generation check also prevents emission of an old
 promotion.
 

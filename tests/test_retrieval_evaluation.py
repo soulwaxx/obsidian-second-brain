@@ -220,6 +220,43 @@ class EvaluationTests(unittest.TestCase):
                     self.assertTrue(result['cases'][0]['relevantHit'])
                     self.assertFalse(result['cases'][0]['wrongPageInjection'])
 
+    def test_incomplete_replacement_empty_vs_delivered_fallback_and_policy_silence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.enterContext(patch.dict(os.environ, {"HOME": str(root), "XDG_STATE_HOME": str(root / "state"),
+                                                     "OBSIDIAN_AGENT_CONFIG": str(root / "missing.json")}, clear=False))
+            vault = root / "vault"
+            wiki = vault / "wiki"
+            wiki.mkdir(parents=True)
+            for i in range(40):
+                (wiki / f"filler-{i}.md").write_text("# Background\nCommon notes.\n")
+            old = wiki / "old.md"
+            old.write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: /new.md\n---\n\nzinnia quota zinnia quota.\n")
+            (wiki / "new.md").write_text("---\ntype: note\nstatus: stable\n---\n\nindependent replacement.\n")
+            case = [{"id": "negative", "query": "zinnia quota", "acceptablePages": []}]
+            E.CLI.INDEX_MODULE.build(vault)
+            for failure in (RuntimeError("fixture"), E.RECALL.RecallTimeout()):
+                with self.subTest(failure=type(failure).__name__), patch.object(E.CLI, "recall_terminal_item", side_effect=failure):
+                    result = E.recall_metrics(vault, case)
+                self.assertEqual(result['summary']['failed'], 1)
+                self.assertIsNone(result['cases'][0]['silence'])
+            with patch.object(E.RECALL, "HYBRID_RESERVE_SECONDS", 100):
+                result = E.recall_metrics(vault, case)
+            self.assertEqual(result['summary']['failed'], 1)
+            self.assertIsNone(result['cases'][0]['silence'])
+            (wiki / "current.md").write_text("---\ntype: note\nstatus: stable\n---\n\nzinnia quota evidence.\n")
+            E.CLI.INDEX_MODULE.build(vault)
+            with patch.object(E.CLI, "recall_terminal_item", side_effect=RuntimeError("fixture")):
+                result = E.recall_metrics(vault, case)
+            self.assertEqual(result['summary']['failed'], 0)
+            self.assertEqual(result['cases'][0]['pages'], ['wiki/current.md'])
+            (wiki / "current.md").unlink()
+            (wiki / "new.md").unlink()
+            E.CLI.INDEX_MODULE.build(vault)
+            result = E.recall_metrics(vault, case)
+            self.assertEqual(result['summary']['failed'], 0)
+            self.assertTrue(result['cases'][0]['silence'])
+
     def test_recall_metrics_exact_counts_and_failure(self):
         item = {"path": "wiki/example.md", "score": 3, "lineStart": 1, "lineEnd": 1,
                 "excerpt": "Synthetic excerpt.", "readRef": {"page": "wiki/example.md"}}

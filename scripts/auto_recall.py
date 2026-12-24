@@ -283,7 +283,14 @@ def recall(vault: Path, prompt: str, max_results: int, token_budget: int, *, dea
         lexical_text = text
         # Replacement work is optional and begins only after the policy-safe block exists.
         promoted = []
-        if deprecated and snapshot and deadline - (time.monotonic() - started) > HYBRID_RESERVE_SECONDS:
+        def optional_incomplete():
+            if lexical_text is None:
+                outcome["status"] = "replacement-unavailable"
+
+        may_attempt = bool(deprecated and snapshot and deadline - (time.monotonic() - started) > HYBRID_RESERVE_SECONDS)
+        if deprecated and not may_attempt:
+            optional_incomplete()
+        if may_attempt:
             try:
                 state = cli.recall_snapshot_state(vault, snapshot)
                 if state in {"stale", "stale-projection", "pending-content", "pending-refresh"}:
@@ -303,8 +310,10 @@ def recall(vault: Path, prompt: str, max_results: int, token_budget: int, *, dea
                         return None
                     if state not in FRESH:
                         promoted = []
+                        optional_incomplete()
                     if promoted and deadline - (time.monotonic() - started) <= HYBRID_RESERVE_SECONDS:
                         promoted = []
+                        optional_incomplete()
                     if promoted:
                         state = cli.recall_snapshot_state(vault, snapshot, whole_index=True)
                         if state in {"stale", "stale-projection", "pending-content", "pending-refresh"}:
@@ -312,18 +321,26 @@ def recall(vault: Path, prompt: str, max_results: int, token_budget: int, *, dea
                             return None
                         if state not in FRESH:
                             promoted = []
+                            optional_incomplete()
+                else:
+                    optional_incomplete()
             except cli.search_lifecycle.RecallSnapshotStale:
                 outcome["status"] = "failed"
                 return None
             except BaseException:
+                optional_incomplete()
                 return text
         if promoted:
-            outcome["status"] = "completed"
             keys = {(item['path'], item['readRef']['expectedHash']) for item in promoted}
             combined = promoted + [item for item in usable if (item['path'], item['readRef']['expectedHash']) not in keys]
             try:
                 text = format_recall(_deduplicate_evidence(_prefer_non_archive(combined, historical))[:max_results], token_budget, compact=compact) or text
+                if text is not None:
+                    outcome["status"] = "completed"
+                else:
+                    optional_incomplete()
             except BaseException:
+                optional_incomplete()
                 return text
         if not (hybrid_config and usable and text):
             return text

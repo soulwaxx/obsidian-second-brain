@@ -1150,6 +1150,102 @@ class AutoRecallTests(unittest.TestCase):
         self.assertIn("wiki/terminal-1.md", text)
         self.assertEqual(sum(bool(c.kwargs.get('whole_index')) for c in check.call_args_list), 1)
 
+    def test_indexed_deletion_after_search_discards_formatted_fallback(self):
+        cli = load_source("recall_deleted_chain_cli", str(CLI))
+        wiki = self.vault / "wiki"
+        old, middle, terminal = wiki / "gateway-0.md", wiki / "middle.md", wiki / "terminal.md"
+        for deleted in ("source", "intermediate", "terminal", "directory"):
+            with self.subTest(deleted=deleted):
+                folder = wiki / "nested"
+                folder.mkdir(exist_ok=True)
+                old.write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: /middle.md\n---\n\nquokka gateway old.\n")
+                middle.write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: /nested/terminal.md\n---\n\nintermediate.\n")
+                terminal = folder / "terminal.md"
+                terminal.write_text("---\ntype: note\nstatus: stable\n---\n\nquokka gateway terminal evidence.\n")
+                self.build_index()
+                original_search = cli.search
+                def search(*args, **kwargs):
+                    found = original_search(*args, **kwargs)
+                    if deleted == "source": old.unlink()
+                    elif deleted == "intermediate": middle.unlink()
+                    elif deleted == "terminal": terminal.unlink()
+                    else: shutil.rmtree(folder)
+                    return found
+                with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+                     mock.patch.object(cli, "search", side_effect=search) as ranked, \
+                     mock.patch.object(cli.INDEX_MODULE, "source_freshness", wraps=cli.INDEX_MODULE.source_freshness) as scans:
+                    outcome = {}
+                    self.assertIsNone(auto_recall.recall(self.vault, QUERY, 5, 1600, outcome=outcome))
+                self.assertEqual(outcome['status'], 'failed')
+                self.assertEqual(ranked.call_count, 1)
+                self.assertEqual(scans.call_count, 1)
+
+    def test_exact_indexed_deletion_does_not_spend_alias_scan_budget(self):
+        cli = load_source("recall_exact_missing_cli", str(CLI))
+        old = self.vault / "wiki/gateway-0.md"
+        terminal = self.vault / "wiki/terminal.md"
+        old.write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: /terminal.md\n---\n\nquokka gateway.\n")
+        terminal.write_text("---\ntype: note\nstatus: stable\n---\n\nterminal.\n")
+        hashes = {f"wiki/filler-{i}.md": "a" * 64 for i in range(2048)}
+        hashes.update({"wiki/gateway-0.md": hashlib.sha256(old.read_bytes()).hexdigest(),
+                       "wiki/terminal.md": hashlib.sha256(terminal.read_bytes()).hexdigest()})
+        terminal.unlink()
+        budget = cli.search_lifecycle.Budget()
+        budget.entries_left = 1024
+        with self.assertRaises(cli.search_lifecycle.RecallSnapshotStale):
+            cli.search_lifecycle.recall_terminal(self.vault, "wiki/gateway-0.md", hashes["wiki/gateway-0.md"],
+                                                 hashes, budget=budget)
+        self.assertIsNone(budget.indexed_paths, "exact membership does not scan normalized aliases")
+
+    def test_missing_indexed_relative_candidate_precedes_existing_root_fallback(self):
+        cli = load_source("recall_relative_missing_cli", str(CLI))
+        wiki = self.vault / "wiki"
+        (wiki / "nested").mkdir()
+        old = wiki / "nested/old.md"
+        local, root = wiki / "nested/New.md", wiki / "new.md"
+        old.write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: new.md\n---\n\nquokka gateway.\n")
+        local.write_text("---\ntype: note\nstatus: stable\n---\n\nlocal.\n")
+        root.write_text("---\ntype: note\nstatus: stable\n---\n\nroot.\n")
+        self.build_index()
+        original = cli.search
+        def search(*args, **kwargs):
+            found = original(*args, **kwargs)
+            local.unlink()
+            return found
+        with mock.patch.object(auto_recall, "load_source", return_value=cli), mock.patch.object(cli, "search", side_effect=search):
+            self.assertIsNone(auto_recall.recall(self.vault, QUERY, 5, 1600))
+
+    def test_verified_missing_uses_case_and_unicode_path_identity(self):
+        cli = load_source("recall_unicode_missing_cli", str(CLI))
+        wiki = self.vault / "wiki"
+        old = wiki / "gateway-0.md"
+        old.write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: '/cafe\u0301.md'\n---\n\nquokka gateway.\n")
+        target = wiki / "Caf\u00e9.md"
+        target.write_text("---\ntype: note\nstatus: stable\n---\n\nterminal.\n")
+        hashes = {"wiki/gateway-0.md": hashlib.sha256(old.read_bytes()).hexdigest(),
+                  "wiki/Caf\u00e9.md": hashlib.sha256(target.read_bytes()).hexdigest()}
+        target.unlink()
+        with self.assertRaises(cli.search_lifecycle.RecallSnapshotStale):
+            cli.search_lifecycle.recall_terminal(self.vault, "wiki/gateway-0.md", hashes['wiki/gateway-0.md'],
+                                                 hashes, budget=cli.search_lifecycle.Budget())
+
+    def test_later_hop_uses_same_strict_recall_path_interpretation(self):
+        cli = load_source("recall_hop_syntax_cli", str(CLI))
+        wiki = self.vault / "wiki"
+        (wiki / "gateway-0.md").write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: /middle.md\n---\n\nquokka gateway.\n")
+        middle = wiki / "middle.md"
+        (wiki / "final page.md").write_text("---\ntype: note\nstatus: stable\n---\n\nfinal evidence.\n")
+        (wiki / "%ZZ.md").write_text("---\ntype: note\nstatus: stable\n---\n\nmalformed evidence.\n")
+        for link, promoted in (("/final%20page.md#heading", True), ("/%ZZ.md", False), ("/%FF.md", False),
+                               ("https%3A%2F%2Fexample.test/x.md", False), ("../../outside.md", False)):
+            with self.subTest(link=link):
+                middle.write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: '" + link + "'\n---\n\nintermediate.\n")
+                self.build_index()
+                with mock.patch.object(auto_recall, "load_source", return_value=cli):
+                    text = auto_recall.recall(self.vault, QUERY, 5, 1600)
+                self.assertEqual("wiki/final page.md" in text, promoted)
+                self.assertNotIn("wiki/%ZZ.md", text)
+
     def test_replacement_source_must_be_lexically_qualified_and_link_safe(self):
         cli = load_source("recall_link_safety_cli", str(CLI))
         old = self.vault / "wiki/gateway-0.md"

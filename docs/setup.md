@@ -626,6 +626,8 @@ can require one additional whole-index freshness validation per prompt, but no
 additional ranked query for replacement; no actionable candidate performs no
 optional traversal or validation. A confirmed stale or pending snapshot discards
 recall, while unavailable or timed-out optional work keeps the filtered fallback.
+A guarded verification that an indexed source or target disappeared also
+invalidates recall; a never-indexed missing target merely cannot promote.
 Pending lifecycle work is checked before loading
 the index, and stale indexes are rejected before ranking. That time is paid even when
 recall then times out and injects nothing. Large vaults can exceed the 3-second

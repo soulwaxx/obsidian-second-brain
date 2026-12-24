@@ -35,6 +35,7 @@ class Budget:
         self.bytes_left = MAX_METADATA_BYTES
         self.entries_left = MAX_DIRECTORY_ENTRIES
         self.version = None
+        self.indexed_paths = None
 
     def entry(self):
         if self.entries_left <= 0:
@@ -82,7 +83,7 @@ def _verify_missing(vault, root, opened, names, budget):
             os.close(fd)
 
 
-def _lookup(vault, relative, budget, *, root_index=False, snapshot=False):
+def _lookup(vault, relative, budget, *, root_index=False, snapshot=False, hashes=None):
     """Resolve by path-component identity, without following directory symlinks."""
     parts = relative.split('/')
     if len(parts) > MAX_COMPONENTS or any(not p or p.startswith('.') for p in parts):
@@ -108,6 +109,18 @@ def _lookup(vault, relative, budget, *, root_index=False, snapshot=False):
                 final = os.fstat(opened[-1])
                 if (after.st_mtime_ns, after.st_ctime_ns) != (final.st_mtime_ns, final.st_ctime_ns):
                     return 'unsafe', None
+                if hashes is not None:
+                    missing = 'wiki/' + '/'.join(actual + parts[i:])
+                    if missing in hashes:
+                        raise RecallSnapshotStale()
+                    if budget.indexed_paths is None:
+                        paths = set()
+                        for indexed in hashes:
+                            budget.entry()
+                            paths.add(_key(indexed))
+                        budget.indexed_paths = paths
+                    if _key(missing) in budget.indexed_paths:
+                        raise RecallSnapshotStale()
                 return 'missing', None
             if len(matches) != 1:
                 return 'ambiguous', None
@@ -162,7 +175,16 @@ def _frontmatter_source(source, budget):
     return block
 
 
-def _target(vault, page, value, budget, *, snapshot=False):
+def _target(vault, page, value, budget, *, snapshot=False, hashes=None):
+    if snapshot:
+        paths = _recall_paths(page, value)
+        if paths is None:
+            return 'unsafe', None
+        relative, fallback = paths
+        result, found = _lookup(vault, relative, budget, snapshot=True, hashes=hashes)
+        if result == 'missing' and fallback is not None:
+            return _lookup(vault, fallback, budget, snapshot=True, hashes=hashes)
+        return result, found
     if not isinstance(value, str) or not value.strip() or len(value) > MAX_PATH:
         return 'unsafe', None
     value = value.strip()
@@ -256,25 +278,39 @@ def declarations(vault, page, source, *, now=None, budget=None, replacements=Tru
     return result
 
 
-def _recall_candidate(page, value):
-    """Cheap syntax screen only; guarded hash-bound traversal is authoritative."""
+def _recall_paths(page, value):
+    """Interpret local recall links without opening files; each hop uses this screen."""
     if not isinstance(value, str) or not value.strip() or len(value) > MAX_PATH:
-        return False
+        return None
     value = value.strip()
     if _URI.match(value) or value.startswith('//') or re.search(r'%(?![0-9a-fA-F]{2})', value):
-        return False
-    target = unquote(value.split('#', 1)[0]).replace('\\', '/')
+        return None
+    try:
+        target = unquote(value.split('#', 1)[0], errors='strict').replace('\\', '/')
+    except UnicodeError:
+        return None
     if not target or target.endswith('/') or '\x00' in target or _URI.match(target) or target.startswith('//'):
-        return False
+        return None
     if any(p.startswith('.') and p not in {'.', '..'} for p in target.split('/')):
-        return False
+        return None
+    rooted = target.startswith('/')
     source = page.removeprefix('wiki/')
-    relative = posixpath.normpath(target.lstrip('/') if target.startswith('/') else posixpath.join(posixpath.dirname(source), target))
+    relative = posixpath.normpath(target.lstrip('/') if rooted else posixpath.join(posixpath.dirname(source), target))
     parts = relative.split('/')
-    return (len(parts) <= MAX_COMPONENTS and not relative.startswith('../') and relative != '..'
-            and all(p and not p.startswith('.') for p in parts)
-            and parts[-1].casefold().endswith('.md')
-            and parts[-1].casefold() not in {'index.md', 'log.md', '_plan.md'})
+    if (len(parts) > MAX_COMPONENTS or relative == '..' or relative.startswith('../')
+            or any(not p or p.startswith('.') for p in parts)
+            or not parts[-1].casefold().endswith('.md')
+            or parts[-1].casefold() in {'index.md', 'log.md', '_plan.md'}):
+        return None
+    fallback = posixpath.normpath(target) if not rooted else None
+    if fallback == relative or fallback == '..' or (fallback and fallback.startswith('../')):
+        fallback = None
+    return relative, fallback
+
+
+def _recall_candidate(page, value):
+    """Cheap syntax screen only; guarded hash-bound traversal is authoritative."""
+    return _recall_paths(page, value) is not None
 
 
 def _recall_subject_heading(source, start):
@@ -348,13 +384,19 @@ def recall_assessment(source, *, budget, page=None):
         return None
 
 
+class RecallUnavailable(Exception):
+    """Optional guarded work could not be completed."""
+
+
 class RecallSnapshotStale(Exception):
     """A guarded indexed source demonstrably differs from the search snapshot."""
 
 
 def recall_terminal(vault, page, expected_hash, hashes, *, budget):
     """Resolve a chain only from guarded snapshots bound to this index generation."""
-    state, found = _lookup(vault, page.removeprefix('wiki/'), budget, snapshot=True)
+    state, found = _lookup(vault, page.removeprefix('wiki/'), budget, snapshot=True, hashes=hashes)
+    if state in {'cap', 'unsafe', 'ambiguous'}:
+        raise RecallUnavailable()
     if state != 'resolved' or found[0] != page or page not in hashes:
         return None
     if found[2] != expected_hash or hashes[page] != expected_hash:
@@ -368,12 +410,14 @@ def recall_terminal(vault, page, expected_hash, hashes, *, budget):
             raise RecallSnapshotStale()
         seen.add(_key(page))
         assessment = recall_assessment(source, budget=budget)
-        if assessment is None or (hop == 0 and assessment['status'] != 'deprecated'):
+        if assessment is None:
+            raise RecallUnavailable()
+        if hop == 0 and assessment['status'] != 'deprecated':
             return None
         block = _frontmatter_source(source, budget)
         metadata, error = freshness._VALIDATOR._parse_frontmatter_yaml(block or '')
         if error or not isinstance(metadata, dict):
-            return None
+            raise RecallUnavailable()
         value = metadata.get('superseded_by')
         if value is None or value == '':
             if hop == 0 or assessment['status'] != 'stable':
@@ -384,7 +428,11 @@ def recall_terminal(vault, page, expected_hash, hashes, *, budget):
             return page, source, digest, assessment
         if hop == MAX_REPLACEMENTS:
             return None
-        state, found = _target(vault, page, value, budget, snapshot=True)
+        if _recall_paths(page, value) is None:
+            return None
+        state, found = _target(vault, page, value, budget, snapshot=True, hashes=hashes)
+        if state in {'cap', 'unsafe', 'ambiguous'}:
+            raise RecallUnavailable()
         if state != 'resolved':
             return None
     return None
