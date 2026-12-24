@@ -98,8 +98,10 @@ class EvaluationTests(unittest.TestCase):
                           "historicalLabels": evidence["history"]["exposedLabels"],
                           "historicalAnswerHit": evidence["history"]["answerHit"]}
                 reports.append(result)
-                self.assertEqual(recall["summary"]["expected"], 3)
-                self.assertEqual(recall["summary"]["failed"], 0)
+                self.assertEqual(recall["summary"], {
+                    "expected": 3, "failed": 0, "falsePositive": 0, "negativeJudged": 2,
+                    "negativeSilence": 2, "positiveJudged": 1, "positiveSilence": 0,
+                    "relevantHit": 1, "wrongPageInjection": 0})
                 self.assertEqual(before, {p.relative_to(vault): p.read_bytes() for p in vault.rglob("*") if p.is_file()})
                 # Failed search cannot be classified as a silent negative.
                 with patch.object(E.CLI, "search", side_effect=RuntimeError("fixture failure")):
@@ -252,6 +254,52 @@ class EvaluationTests(unittest.TestCase):
             self.assertEqual(result['cases'][0]['pages'], ['wiki/current.md'])
             (wiki / "current.md").unlink()
             (wiki / "new.md").unlink()
+            E.CLI.INDEX_MODULE.build(vault)
+            result = E.recall_metrics(vault, case)
+            self.assertEqual(result['summary']['failed'], 0)
+            self.assertTrue(result['cases'][0]['silence'])
+
+    def test_hop_cap_incomplete_and_completed_rejection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.enterContext(patch.dict(os.environ, {"HOME": str(root), "XDG_STATE_HOME": str(root / "state"),
+                                                     "OBSIDIAN_AGENT_CONFIG": str(root / "missing.json")}, clear=False))
+            vault = root / "vault"
+            wiki = vault / "wiki"
+            wiki.mkdir(parents=True)
+            for i in range(40):
+                (wiki / f"filler-{i}.md").write_text("# Background\nCommon notes.\n")
+            cap = E.CLI.search_lifecycle.MAX_REPLACEMENTS
+            for i in range(cap + 1):
+                (wiki / f"chain-{i}.md").write_text(
+                    f"---\ntype: note\nstatus: deprecated\nsuperseded_by: /chain-{i + 1}.md\n---\n\n"
+                    + ("zinnia quota zinnia quota.\n" if i == 0 else "intermediate.\n"))
+            terminal = wiki / f"chain-{cap + 1}.md"
+            terminal.write_text("---\ntype: note\nstatus: stable\n---\n\nterminal.\n")
+            case = [{"id": "negative", "query": "zinnia quota", "acceptablePages": []}]
+            E.CLI.INDEX_MODULE.build(vault)
+            result = E.recall_metrics(vault, case)
+            self.assertEqual(result['summary']['failed'], 1)
+            self.assertEqual(result['summary']['negativeJudged'], 0)
+            self.assertIsNone(result['cases'][0]['silence'])
+            # A stable terminal at the cap is still promotable.
+            last = wiki / f"chain-{cap}.md"
+            saved = last.read_text()
+            last.write_text("---\ntype: note\nstatus: stable\n---\n\nterminal.\n")
+            E.CLI.INDEX_MODULE.build(vault)
+            positive = [{"id": "positive", "query": "zinnia quota", "acceptablePages": [f"wiki/chain-{cap}.md"]}]
+            result = E.recall_metrics(vault, positive)
+            self.assertEqual(result['summary']['failed'], 0)
+            self.assertTrue(result['cases'][0]['relevantHit'])
+            last.write_text(saved)
+            # Missing and syntactically ineligible links are completed rejections,
+            # even at the boundary, rather than incomplete traversal.
+            terminal.unlink()
+            E.CLI.INDEX_MODULE.build(vault)
+            result = E.recall_metrics(vault, case)
+            self.assertEqual(result['summary']['failed'], 0)
+            self.assertTrue(result['cases'][0]['silence'])
+            last.write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: https://example.test/no.md\n---\n\nintermediate.\n")
             E.CLI.INDEX_MODULE.build(vault)
             result = E.recall_metrics(vault, case)
             self.assertEqual(result['summary']['failed'], 0)

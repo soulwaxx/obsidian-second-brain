@@ -1205,6 +1205,43 @@ class AutoRecallTests(unittest.TestCase):
                 self.assertEqual(ranked.call_count, 1)
                 self.assertEqual(scans.call_count, 1)
 
+    def test_indexed_case_rename_after_search_discards_fallback(self):
+        cli = load_source("recall_renamed_chain_cli", str(CLI))
+        wiki = self.vault / "wiki"
+        old, middle, terminal = wiki / "gateway-0.md", wiki / "middle.md", wiki / "terminal.md"
+        for renamed in (old, middle, terminal):
+            with self.subTest(renamed=renamed.name):
+                old.write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: /middle.md\n---\n\nquokka gateway old.\n")
+                middle.write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: /terminal.md\n---\n\nintermediate.\n")
+                terminal.write_text("---\ntype: note\nstatus: stable\n---\n\nterminal.\n")
+                self.build_index()
+                original_search = cli.search
+                new_path = renamed.with_name(renamed.name.upper())
+                def search(*args, **kwargs):
+                    result = original_search(*args, **kwargs)
+                    renamed.rename(new_path)
+                    return result
+                try:
+                    with mock.patch.object(auto_recall, "load_source", return_value=cli), \
+                         mock.patch.object(cli, "search", side_effect=search):
+                        outcome = {}
+                        self.assertIsNone(auto_recall.recall(self.vault, QUERY, 5, 1600, outcome=outcome))
+                    self.assertEqual(outcome['status'], 'failed')
+                finally:
+                    if new_path.exists():
+                        new_path.rename(renamed)
+
+    def test_indexed_case_unicode_alias_link_remains_valid(self):
+        cli = load_source("recall_valid_alias_cli", str(CLI))
+        wiki = self.vault / "wiki"
+        old, target = wiki / "gateway-0.md", wiki / "Café.md"
+        old.write_text("---\ntype: note\nstatus: deprecated\nsuperseded_by: '/cafe\u0301.md'\n---\n\nquokka gateway.\n")
+        target.write_text("---\ntype: note\nstatus: stable\n---\n\nterminal.\n")
+        hashes = {f"wiki/{p.name}": hashlib.sha256(p.read_bytes()).hexdigest() for p in (old, target)}
+        result = cli.search_lifecycle.recall_terminal(self.vault, 'wiki/gateway-0.md', hashes['wiki/gateway-0.md'],
+                                                       hashes, budget=cli.search_lifecycle.Budget())
+        self.assertEqual(result[0], 'wiki/Café.md')
+
     def test_exact_indexed_deletion_does_not_spend_alias_scan_budget(self):
         cli = load_source("recall_exact_missing_cli", str(CLI))
         old = self.vault / "wiki/gateway-0.md"

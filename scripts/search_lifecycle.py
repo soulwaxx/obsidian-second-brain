@@ -83,6 +83,16 @@ def _verify_missing(vault, root, opened, names, budget):
             os.close(fd)
 
 
+def _indexed_alias(page, hashes, budget):
+    if budget.indexed_paths is None:
+        paths = set()
+        for indexed in hashes:
+            budget.entry()
+            paths.add(_key(indexed))
+        budget.indexed_paths = paths
+    return _key(page) in budget.indexed_paths
+
+
 def _lookup(vault, relative, budget, *, root_index=False, snapshot=False, hashes=None):
     """Resolve by path-component identity, without following directory symlinks."""
     parts = relative.split('/')
@@ -113,13 +123,7 @@ def _lookup(vault, relative, budget, *, root_index=False, snapshot=False, hashes
                     missing = 'wiki/' + '/'.join(actual + parts[i:])
                     if missing in hashes:
                         raise RecallSnapshotStale()
-                    if budget.indexed_paths is None:
-                        paths = set()
-                        for indexed in hashes:
-                            budget.entry()
-                            paths.add(_key(indexed))
-                        budget.indexed_paths = paths
-                    if _key(missing) in budget.indexed_paths:
+                    if _indexed_alias(missing, hashes, budget):
                         raise RecallSnapshotStale()
                 return 'missing', None
             if len(matches) != 1:
@@ -129,6 +133,8 @@ def _lookup(vault, relative, budget, *, root_index=False, snapshot=False, hashes
             if i < len(parts) - 1:
                 opened.append(reads._open_dir(opened[-1], name))
         page = 'wiki/' + '/'.join(actual)
+        if hashes is not None and page not in hashes and _indexed_alias(page, hashes, budget):
+            raise RecallSnapshotStale()
         raw, digest = reads.read_snapshot(vault, page, budget=budget, allow_root_index=root_index)
         text = raw.decode('utf-8', errors='replace')
         return 'resolved', (page, text, digest) if snapshot else (page, text)
@@ -438,8 +444,6 @@ def recall_terminal(vault, page, expected_hash, hashes, *, budget):
             if assessment['hasStaleAfter'] and declared.get('staleAfter', {}).get('state') != 'current-through-as-of':
                 return None
             return page, source, digest, assessment
-        if hop == MAX_REPLACEMENTS:
-            return None
         if _recall_paths(page, value) is None:
             return None
         state, found = _target(vault, page, value, budget, snapshot=True, hashes=hashes)
@@ -447,4 +451,11 @@ def recall_terminal(vault, page, expected_hash, hashes, *, budget):
             raise RecallUnavailable()
         if state != 'resolved':
             return None
+        if hop == MAX_REPLACEMENTS:
+            next_page, _, next_digest = found
+            if _key(next_page) in seen or next_page not in hashes:
+                return None
+            if hashes[next_page] != next_digest:
+                raise RecallSnapshotStale()
+            raise RecallUnavailable()
     return None
