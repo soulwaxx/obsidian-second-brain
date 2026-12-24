@@ -101,8 +101,9 @@ def catalog(vault: Path, *, prefix: str = "wiki", limit: int = 10,
             raise CatalogChanged("wiki changed during catalog scan")
         return fd
 
-    def walk(fd: int, path: str, depth: int) -> None:
+    def walk(fd: int, path: str, depth: int) -> list:
         before = _stamp(os.fstat(fd))
+        directories = []
         names = listing(fd)
         collisions = groups(names)
         for name in sorted(names):
@@ -120,15 +121,36 @@ def catalog(vault: Path, *, prefix: str = "wiki", limit: int = 10,
                     raise CatalogLimit("catalog depth limit exceeded")
                 child = open_child(fd, name, info)
                 try:
-                    walk(child, child_path, depth + 1)
+                    children = walk(child, child_path, depth + 1)
                     if _stamp(os.fstat(child)) != _stamp(os.stat(name, dir_fd=fd, follow_symlinks=False)):
                         raise CatalogChanged("wiki changed during catalog scan")
+                    directories.append((name, _stamp(info), children))
                 finally:
                     os.close(child)
             else:
                 found.append(child_path)
         if _stamp(os.fstat(fd)) != before:
             raise CatalogChanged("wiki changed during catalog scan")
+        return directories
+
+    def verify_directories(fd: int, directories: list) -> None:
+        # Reopen the bounded visited tree after the walk: a move from a finished
+        # sibling to a later sibling must not publish both names as one snapshot.
+        for name, original, children in directories:
+            try:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if _stamp(info) != original:
+                    raise CatalogChanged("wiki changed during catalog scan")
+                child = open_child(fd, name, info)
+                try:
+                    verify_directories(child, children)
+                    if (_stamp(os.fstat(child)) != original
+                            or _stamp(os.stat(name, dir_fd=fd, follow_symlinks=False)) != original):
+                        raise CatalogChanged("wiki changed during catalog scan")
+                finally:
+                    os.close(child)
+            except OSError:
+                raise CatalogChanged("wiki changed during catalog scan") from None
 
     try:
         root = Path(os.path.realpath(vault))
@@ -149,7 +171,8 @@ def catalog(vault: Path, *, prefix: str = "wiki", limit: int = 10,
                 child = open_child(parent, name, info)
                 opened.append((parent, name, child, _stamp(info)))
                 parent = child
-            walk(parent, prefix, len(parts) - 1)
+            directories = walk(parent, prefix, len(parts) - 1)
+            verify_directories(parent, directories)
             for parent_fd, name, child_fd, original in reversed(opened):
                 if (_stamp(os.fstat(child_fd)) != original
                         or _stamp(os.stat(name, dir_fd=parent_fd, follow_symlinks=False)) != original):

@@ -177,7 +177,14 @@ def run(operation: str, params: dict[str, Any], client: str = "pi") -> dict[str,
                 **({"code": "invalid-config", "message": "Selected integration config is invalid; see payload.config.error"} if config_error else {})}
     if config_file is not None and params.get("vault") is None and not os.environ.get("OBSIDIAN_VAULT_PATH", "").strip() and config_error:
         return fail(operation, "invalid-config", "Selected integration config is invalid", {"config": {"path": str(config_file), "error": config_error}})
-    vault = selected_vault(params, config)
+    if operation == "catalog" and params.get("vault") is not None:
+        explicit = params["vault"]
+        if not isinstance(explicit, str) or not os.path.isabs(explicit):
+            raise ValueError("vault must be an absolute path")
+        # Unlike config selection, an explicit filesystem path is not trimmed.
+        vault = Path(explicit)
+    else:
+        vault = selected_vault(params, config)
     if vault is None:
         return fail(operation, "no-vault", "No vault selected; provide an absolute vault or select one in configuration")
     if operation == "search":

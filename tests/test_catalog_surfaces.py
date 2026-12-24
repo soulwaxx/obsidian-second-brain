@@ -55,6 +55,24 @@ class CatalogSurfaceTests(unittest.TestCase):
         self.assertEqual(self.tool("catalog", {"prefix": "wiki/topic"})["payload"]["paths"],
                          ["wiki/topic/a.md", "wiki/topic/b.md"])
 
+    def test_explicit_vault_preserves_trailing_space_for_cli_pi_and_mcp(self):
+        plain = self.root / "fixture"
+        spaced = self.root / "fixture "
+        for vault, name in ((plain, "plain.md"), (spaced, "spaced.md")):
+            (vault / "wiki").mkdir(parents=True)
+            (vault / "wiki" / name).write_text("page")
+        for vault, expected in ((plain, "wiki/plain.md"), (spaced, "wiki/spaced.md")):
+            cli = self.call("catalog", "--vault", str(vault), "--json")
+            self.assertEqual(cli.returncode, 0, cli.stderr)
+            payload = json.loads(cli.stdout)
+            self.assertEqual(payload["paths"], [expected])
+            for transport in ("--pi-tool", "--mcp-tool-read"):
+                result = self.call(transport, "catalog", json.dumps({"vault": str(vault)}))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                response = json.loads(result.stdout)
+                self.assertTrue(response["ok"], response)
+                self.assertEqual(response["payload"], payload)
+
     def test_validation_snapshot_and_selection(self):
         self.assertEqual(self.tool("catalog", {"prefix": "wiki/../secret"})["code"], "invalid-catalog")
         self.assertEqual(self.tool("catalog", {"offset": 1})["code"], "invalid-catalog")

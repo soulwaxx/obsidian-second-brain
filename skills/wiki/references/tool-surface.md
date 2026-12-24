@@ -77,7 +77,7 @@ template, not a locator).
 
 ## Reading
 
-Use `wiki_search`, `wiki_outline`, and `wiki_read`, and `wiki_doctor` to verify
+Use `wiki_search`, `wiki_catalog`, `wiki_outline`, and `wiki_read`, and `wiki_doctor` to verify
 the selected vault, config, and readiness. If Pi does not list them directly,
 use an available `codemode` (`tools.wiki_search(...)`, with `searchTools` or
 `describeTool` for discovery) or use `tool_search` to load the needed tool first.
@@ -90,9 +90,13 @@ extension already uses the configured one.
   only when the read tools cannot be reached (for example the server is disabled).
 - An MCP-only agent has no CLI fallback and no package path. If the read tools
   are not listed, say the wiki server is not connected and stop; do not read or
-  search vault files with the client's own tools. Reserved `index.md` pages are
-  not readable through `wiki_read`, so when search finds nothing, refine the
-  query or report what could not be located.
+  search vault files with the client's own tools.
+
+When search misses or its index is unavailable, use `wiki_catalog` to discover
+paths independently of indexes, then `wiki_outline` and `wiki_read` to inspect
+promising pages. Narrow by directory prefix and follow the snapshot continuation;
+a scan limit or error is not proof of absence. Reserved `index.md` pages are not
+readable through `wiki_read`. MCP-only agents have no CLI fallback.
 
 ### Search filters
 

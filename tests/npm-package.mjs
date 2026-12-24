@@ -26,7 +26,7 @@ try {
     "scripts/module_loading.py", "scripts/config_contract.py", "scripts/hook_json.py", "scripts/semantic_profiles.py", "scripts/loopback_url.py", "scripts/semantic_refresh.py", "scripts/semantic-chunks.py", "scripts/auto_recall.py", "scripts/wiki_lifecycle.py", "scripts/bash_wiki_warning.py", "scripts/bootstrap-vault.py",
     "scripts/bm25-index.py", "scripts/bm25_history.py", "scripts/bm25_postings.py", "scripts/bm25_sources.py",
     "scripts/retrieval.py", "scripts/retrieval_filters.py", "scripts/search_lifecycle.py", "scripts/declared_freshness.py", "scripts/evaluate-retrieval.py", "scripts/retrieval_projection.py", "scripts/retrieval_tokenizer.py",
-    "scripts/obsidian-second-brain.py", "scripts/obsidian-second-brain.mjs", "scripts/pi_wiki_tools.py", "scripts/evidence_reports.py", "scripts/evidence_ledger.py", "scripts/wiki_batch.py", "scripts/source_baselines.py", "scripts/source_drift.py", "scripts/retrieval_reads.py",
+    "scripts/obsidian-second-brain.py", "scripts/obsidian-second-brain.mjs", "scripts/pi_wiki_tools.py", "scripts/wiki_catalog.py", "scripts/evidence_reports.py", "scripts/evidence_ledger.py", "scripts/wiki_batch.py", "scripts/source_baselines.py", "scripts/source_drift.py", "scripts/retrieval_reads.py",
     "scripts/obsidian_compat.py", "scripts/fs_probe.py", "scripts/drive_hygiene.py",
     "scripts/connect.py", "scripts/connect_adapters/__init__.py", "scripts/connect_adapters/spec.py",
     "skills/wiki/SKILL.md", "skills/wiki-query/SKILL.md", "skills/wiki-save/SKILL.md",
@@ -109,6 +109,15 @@ try {
   const cliVault = path.join(work, "cli-vault");
   fs.mkdirSync(path.join(cliVault, "wiki"), { recursive: true });
   const cli = path.join(prefix, "node_modules/.bin/obsidian-second-brain");
+  const catalogVault = path.join(work, "catalog vault");
+  fs.mkdirSync(path.join(catalogVault, "wiki/topic"), { recursive: true });
+  fs.writeFileSync(path.join(catalogVault, "wiki/topic/packed.md"), "packed catalog fixture\n");
+  const packedCatalog = JSON.parse(run(cli, ["catalog", "--vault", catalogVault, "--prefix", "wiki/topic", "--json"], { cwd: work, encoding: "utf8" }));
+  assert.deepEqual(packedCatalog.paths, ["wiki/topic/packed.md"], "packed CLI catalogs without an index");
+  const packedNativeCatalog = JSON.parse(run(process.execPath, [path.join(installed, "scripts/obsidian-second-brain.mjs"), "--pi-tool", "catalog", JSON.stringify({ vault: catalogVault, prefix: "wiki/topic" })], { cwd: work, encoding: "utf8" }));
+  assert.equal(packedNativeCatalog.ok, true);
+  assert.deepEqual(packedNativeCatalog.payload, packedCatalog, "packed native catalog matches CLI");
+  assert.equal(fs.existsSync(path.join(catalogVault, ".vault-meta")), false, "catalog does not create an index");
   const doctor = JSON.parse(run(cli, ["doctor", "--json", "--config", path.join(work, "missing-config.json"), "--vault", cliVault], { cwd: work, encoding: "utf8" }));
   assert.equal(doctor.vault, fs.realpathSync(cliVault));
   assert.equal(doctor.readiness.diagnostics.retrieval.indexExists, false, "installed doctor must not build a retrieval index");
@@ -152,6 +161,10 @@ try {
     const mcpTools = (await mcpClient.request("tools/list")).result.tools;
     assert.deepEqual(mcpTools.map((tool) => tool.name), ["wiki_search", "wiki_catalog", "wiki_outline", "wiki_read", "wiki_doctor"]);
     assert.ok(mcpTools.every((tool) => tool.annotations.readOnlyHint === true));
+    const mcpCatalog = await mcpClient.callTool("wiki_catalog", { vault: catalogVault, prefix: "wiki/topic" });
+    assert.equal(mcpCatalog.result.isError, false);
+    assert.deepEqual(mcpCatalog.result.structuredContent.payload, packedCatalog, "packed MCP catalog matches CLI");
+    assert.equal(fs.existsSync(path.join(catalogVault, ".vault-meta")), false);
     const mcpDoctor = await mcpClient.callTool("wiki_doctor", { vault: cliVault });
     assert.equal(mcpDoctor.result.isError, false);
     assert.equal(mcpDoctor.result.structuredContent.payload.capabilities.evidenceReport.reason, "cli-only");
