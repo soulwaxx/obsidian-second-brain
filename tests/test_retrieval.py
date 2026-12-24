@@ -623,6 +623,38 @@ class SearchLifecycleTests(unittest.TestCase):
                 self.assertTrue(all('readRef' in x for x in results))
                 self.assertEqual(sum(call.args[1] == 'index.md' for call in lookup.call_args_list), 1)
 
+    def test_surrogate_declarations_keep_ranked_refs_in_cli_and_bridge(self):
+        import hashlib
+        for name, declaration in (
+                ('status', 'status: "\\uD800"\n'),
+                ('stale', 'stale_after: "\\uDFFF"\n'),
+                ('replacement', 'superseded_by: "https://example.test/\\uD800"\n')):
+            self.page(name + '.md', declaration, text='surrogateneedle evidence ' * 3)
+        self.page('valid.md', 'status: "café 😀"\n', text='surrogateneedle evidence')
+        self.cli.INDEX_MODULE.build(self.vault)
+        command = [sys.executable, str(ROOT / 'scripts/obsidian-second-brain.py'),
+                   'search', 'surrogateneedle', '--vault', str(self.vault), '--no-hybrid']
+        human = subprocess.run(command, capture_output=True, text=True, check=True)
+        self.assertIn('wiki/status.md', human.stdout)
+        output = json.loads(subprocess.run(command + ['--json'], capture_output=True, text=True, check=True).stdout)
+        results = output['results']
+        self.assertEqual(len(results), 4)
+        with patch.object(self.lifecycle, 'declarations', return_value={}):
+            baseline = self.cli.search(self.vault, 'surrogateneedle', 10, hybrid=False)['results']
+        self.assertEqual([{k: v for k, v in item.items() if k != 'lifecycle'} for item in results], baseline)
+        for item in results:
+            source = (self.vault / item['path']).read_bytes()
+            self.assertEqual(item['readRef']['expectedHash'], hashlib.sha256(source).hexdigest())
+            if item['path'] == 'wiki/valid.md':
+                self.assertEqual(item['lifecycle']['status'], 'café 😀')
+            else:
+                self.assertNotIn('lifecycle', item)
+        bridge = subprocess.run(['node', str(ROOT / 'scripts/obsidian-second-brain.mjs'),
+                                 '--pi-tool', 'search', json.dumps({'query': 'surrogateneedle',
+                                 'vault': str(self.vault), 'hybrid': False})],
+                                capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(bridge.stdout)['payload']['results'], results)
+
     def test_search_snapshot_history_human_and_bridge(self):
         import hashlib
         self.page('old.md', 'status: deprecated\nstale_after: 2000-01-01\nsuperseded_by: /new.md\n')

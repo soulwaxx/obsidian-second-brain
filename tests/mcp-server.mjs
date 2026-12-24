@@ -228,6 +228,32 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
     assert.equal(response.result.content.length, 1);
   }
 
+  // YAML escapes may decode to lone surrogates: omit only the optional metadata.
+  const surrogateVault = path.join(tmp, "surrogate-vault");
+  fs.mkdirSync(path.join(surrogateVault, "wiki"), { recursive: true });
+  for (const [name, status, body] of [
+    ["bad", '"\\uD800"', "surrogateneedle ".repeat(4)],
+    ["good", '"café 😀"', "surrogateneedle"],
+  ]) {
+    fs.writeFileSync(path.join(surrogateVault, "wiki", `${name}.md`),
+      `---\ntype: note\nstatus: ${status}\n---\n${body}\n`);
+  }
+  execFileSync(python, ["-B", path.join(root, "scripts/bm25-index.py"), "build", "--vault", surrogateVault], { env: { ...process.env, ...baseEnv }, cwd });
+  const surrogateCli = JSON.parse(execFileSync(python, ["-B", path.join(root, "scripts/obsidian-second-brain.py"), "search", "surrogateneedle", "--vault", surrogateVault, "--no-hybrid", "--json"], { env: { ...process.env, ...baseEnv }, cwd, encoding: "utf8" }));
+  const surrogateInput = { query: "surrogateneedle", vault: surrogateVault, hybrid: false };
+  const surrogatePi = bridge("search", surrogateInput);
+  const surrogateMcp = (await client.callTool("wiki_search", surrogateInput)).result;
+  assert.equal(surrogateMcp.isError, false);
+  assert.deepEqual(surrogateMcp.structuredContent, surrogatePi);
+  assert.deepEqual(surrogatePi.payload.results, surrogateCli.results);
+  assert.equal(surrogateCli.results.length, 2);
+  assert.equal(surrogateCli.results[0].path, "wiki/bad.md");
+  assert.ok(!Object.hasOwn(surrogateCli.results[0], "lifecycle"));
+  for (const item of surrogateCli.results) {
+    assert.equal(item.readRef.expectedHash, createHash("sha256").update(fs.readFileSync(path.join(surrogateVault, item.path))).digest("hex"));
+  }
+  assert.equal(surrogateCli.results[1].lifecycle.status, "café 😀");
+
   // Real ranked search: optional UTF-8/escaped declarations exceed the tool
   // envelope, but the same evidence and references fit without annotations.
   const boundaryVault = path.join(tmp, "boundary-vault");

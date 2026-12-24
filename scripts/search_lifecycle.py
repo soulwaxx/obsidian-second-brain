@@ -1,5 +1,6 @@
 """Bounded, source-grounded declarations for already-selected search results."""
 from datetime import datetime
+import json
 import os
 from pathlib import Path
 import posixpath
@@ -288,6 +289,9 @@ def declarations(vault, page, source, *, now=None, budget=None, replacements=Tru
         value = metadata['superseded_by']
         result['replacement'] = (_replacement(vault, page, value, budget) if isinstance(value, str) and len(value) <= MAX_PATH
                                  else {'declared': None, 'state': 'unsafe'})
+    # PyYAML can decode escapes into lone surrogates even from valid UTF-8.
+    # Reject the optional annotation before CLI/bridge output is encoded.
+    json.dumps(result, ensure_ascii=False).encode('utf-8')
     return result
 
 

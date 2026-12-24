@@ -114,7 +114,9 @@ metadata read/parsed, 20,000 directory entries examined, 64 KiB per replacement
 or root index file, and 64K Unicode characters of source frontmatter per result. The root version
 is read at most once per search, only when needed. A cap during replacement
 checking yields `cap`; a capped or unsafe root version makes freshness `unknown`,
-and capped source frontmatter can omit `lifecycle`. Existing excerpt and hash
+and capped source frontmatter or declarations containing unpaired Unicode surrogates
+can omit `lifecycle`. Ranked results and their verified references are retained.
+Existing excerpt and hash
 reads retain their original behavior. The optional work also runs under the
 existing bridge or recall deadline, so heavily linked or slow vaults can exhaust
 it. It does not build, migrate, or rewrite caches; existing caches need no
