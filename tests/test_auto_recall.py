@@ -632,6 +632,31 @@ class AutoRecallTests(unittest.TestCase):
         self.assertIn("wiki/gateway-0.md", historical)
         self.assertIn("current declaration: freshness unknown", historical)
 
+    def test_v03_blank_stale_after_is_absent_for_recall_and_terminal(self):
+        index = self.vault / 'wiki/index.md'
+        old = self.vault / 'wiki/gateway-0.md'
+        terminal = self.vault / 'wiki/terminal.md'
+        for root, expected in [('---\nokf_version: "0.3"\n---\n', True),
+                               ('---\nokf_version: "0.2"\n---\n', False),
+                               ('---\nokf_version: null\n---\n', False), (None, False)]:
+            if root is None:
+                index.unlink(missing_ok=True)
+            else:
+                index.write_text(root)
+            for value in ('', 'null', '""', '"   "', 'invalid'):
+                valid = expected and value != 'invalid'
+                with self.subTest(root=root, value=value):
+                    old.write_text(f'---\ntype: note\nstatus: stable\nstale_after: {value}\n---\n\nquokka gateway evidence.\n')
+                    terminal.unlink(missing_ok=True)
+                    self.build_index()
+                    text = auto_recall.recall(self.vault, QUERY, 5, 1600) or ''
+                    self.assertEqual('wiki/gateway-0.md (lines' in text, valid)
+                    old.write_text('---\ntype: note\nstatus: deprecated\nsuperseded_by: /terminal.md\n---\n\nquokka gateway old.\n')
+                    terminal.write_text(f'---\ntype: note\nstatus: stable\nstale_after: {value}\n---\n\nterminal evidence.\n')
+                    self.build_index()
+                    text = auto_recall.recall(self.vault, QUERY, 5, 1600) or ''
+                    self.assertEqual('wiki/terminal.md (lines' in text, valid)
+
     def test_assessment_is_private_bounded_and_fail_closed(self):
         cli = load_source("recall_private_test_cli", str(CLI))
         with mock.patch.object(cli.READS_MODULE, "read_snapshot", wraps=cli.READS_MODULE.read_snapshot) as reads:

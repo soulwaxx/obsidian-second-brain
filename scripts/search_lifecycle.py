@@ -155,8 +155,14 @@ def _version(vault, budget):
             result = (None, 'invalid') if text.lstrip('\ufeff').startswith('---') else (None, None)
         else:
             data, error = freshness._VALIDATOR._parse_frontmatter_yaml(text)
-            version = data.get('okf_version') if isinstance(data, dict) else None
-            result = (version, None) if not error and isinstance(data, dict) and version in (None, '0.1', '0.2', '0.3') else (None, 'invalid')
+            if error or not isinstance(data, dict):
+                result = (None, 'invalid')
+            elif 'okf_version' not in data:
+                result = (None, None)
+            elif data['okf_version'] in ('0.1', '0.2', '0.3'):
+                result = (data['okf_version'], None)
+            else:
+                result = (None, 'invalid')
     budget.version = result
     return result
 
@@ -258,19 +264,20 @@ def declarations(vault, page, source, *, now=None, budget=None, replacements=Tru
     if 'stale_after' in metadata:
         version, error = _version(vault, budget)
         value = metadata['stale_after']
-        strict = version == '0.3'
-        if strict:
-            value = freshness._frontmatter(frontmatter, strict=True)['stale_after']
-        expiry, text = freshness._stale_after(value, strict)
-        state = 'unknown'
-        if not error and expiry is not None:
-            instant = now or datetime.now().astimezone()
-            if isinstance(expiry, datetime):
-                stale = freshness._instant_key(expiry, text) < freshness._instant_key(instant, None)
-            else:
-                stale = expiry < instant.date()
-            state = 'stale' if stale else 'current-through-as-of'
-        result['staleAfter'] = {'declared': text if text is None or len(text) <= 1024 else None, 'state': state}
+        strict = version == '0.3' and error is None
+        if not (strict and freshness._VALIDATOR._blank(value)):
+            if strict:
+                value = freshness._frontmatter(frontmatter, strict=True)['stale_after']
+            expiry, text = freshness._stale_after(value, strict)
+            state = 'unknown'
+            if not error and expiry is not None:
+                instant = now or datetime.now().astimezone()
+                if isinstance(expiry, datetime):
+                    stale = freshness._instant_key(expiry, text) < freshness._instant_key(instant, None)
+                else:
+                    stale = expiry < instant.date()
+                state = 'stale' if stale else 'current-through-as-of'
+            result['staleAfter'] = {'declared': text if text is None or len(text) <= 1024 else None, 'state': state}
     if replacements and 'superseded_by' in metadata and metadata['superseded_by'] not in (None, ''):
         value = metadata['superseded_by']
         result['replacement'] = (_replacement(vault, page, value, budget) if isinstance(value, str) and len(value) <= MAX_PATH
@@ -351,7 +358,7 @@ def _authored_archive(block, metadata):
     return False
 
 
-def recall_assessment(source, *, budget, page=None):
+def recall_assessment(source, *, budget, page=None, vault=None):
     """Assess bounded frontmatter and leading subject from an already hash-bound source."""
     try:
         # A plain legacy page is different from an authored but incomplete or
@@ -371,7 +378,12 @@ def recall_assessment(source, *, budget, page=None):
         status = metadata.get('status')
         if 'status' in metadata and (not isinstance(status, str) or status not in {'draft', 'stable', 'deprecated'}):
             return None
-        result = {'status': status, 'hasStaleAfter': 'stale_after' in metadata}
+        has_stale = 'stale_after' in metadata
+        if has_stale and freshness._VALIDATOR._blank(metadata['stale_after']) and vault is not None:
+            version, error = _version(vault, budget)
+            if version == '0.3' and error is None:
+                has_stale = False
+        result = {'status': status, 'hasStaleAfter': has_stale}
         if _authored_archive(block, metadata):
             result['archive'] = True
         heading = _recall_subject_heading(source, len(block))
@@ -409,7 +421,7 @@ def recall_terminal(vault, page, expected_hash, hashes, *, budget):
         if hashes[page] != digest:
             raise RecallSnapshotStale()
         seen.add(_key(page))
-        assessment = recall_assessment(source, budget=budget)
+        assessment = recall_assessment(source, budget=budget, vault=vault)
         if assessment is None:
             raise RecallUnavailable()
         if hop == 0 and assessment['status'] != 'deprecated':

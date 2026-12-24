@@ -569,7 +569,9 @@ For a lexical-qualified deprecated current result with a locally actionable
 `superseded_by`, recall may instead prefer the terminal replacement, even if it is
 outside the BM25 pool. Each chain hop must be safely read and match the original
 index's source hash; the terminal must explicitly declare `status: stable` and
-any `stale_after` must be verifiably current, not stale or unknown. The terminal
+any nonblank `stale_after` must be verifiably current, not stale or unknown.
+In a confirmed v0.3 bundle, null and blank `stale_after` are absent; for legacy
+or unavailable bundle versions they remain conservative. The terminal
 supplies its own excerpt and `readRef`; no lexical score is invented. This is
 evidence routing, not a guarantee of relevance. Missing, malformed, external or
 unsafe links and unverified terminals do not promote. Date-scoped historical

@@ -979,7 +979,11 @@ def read_reference(vault: Path, page: str, view: str, start: int, end: int, expe
                      "view": view, "start": start, "end": end}}
         if recall_assessments is not None:
             try:
-                recall_assessments[(page, digest)] = search_lifecycle.recall_assessment(source, budget=recall_budget, page=page)
+                if recall_budget.version is None and metadata_budget.version is not None:
+                    recall_budget.version = metadata_budget.version
+                recall_assessments[(page, digest)] = search_lifecycle.recall_assessment(source, budget=recall_budget, page=page, vault=vault)
+                if metadata_budget.version is None and recall_budget.version is not None:
+                    metadata_budget.version = recall_budget.version
             except Exception:
                 recall_assessments[(page, digest)] = None
         try:

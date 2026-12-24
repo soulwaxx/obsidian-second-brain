@@ -11,7 +11,7 @@ Search defaults to 10 BM25 results, up to 100, with the existing 4,000-character
 
 Outline defaults to 10 entries and supports up to 100. Pagination must carry the returned `expectedHash`. Read requires that hash and exactly one section selector or complete start/end span; raw/current views preserve source coordinates. Reads default to 12,000 characters (maximum 12,000) and return a cursor continuation when truncated. Continuations retain the original selection and hash. Existing hidden, symlink, alias, hardlink, non-regular and reserved-page restrictions remain owned by the Python read implementation.
 
-Native calls have a 30-second deadline, 256 KiB transport-output cap, 8 KiB stderr cap, and 64 KiB model-facing JSON cap. Excessive output is a structured `output-limit` error suggesting a smaller request; evidence is never clipped. Cancellation/timeout terminates the launcher and its process group on verified macOS/Linux platforms. Windows process-tree termination is not verified. Native calls set `PYTHONDONTWRITEBYTECODE=1` and do not modify Python bytecode caches.
+Native calls have a 30-second deadline, 256 KiB transport-output cap, 8 KiB stderr cap, and 64 KiB model-facing JSON cap. Search drops optional lifecycle annotations from lowest-ranked results first when needed to fit; if the evidence itself exceeds a cap, the structured `output-limit` error suggests a smaller request. Results and evidence are never clipped. Cancellation/timeout terminates the launcher and its process group on verified macOS/Linux platforms. Windows process-tree termination is not verified. Native calls set `PYTHONDONTWRITEBYTECODE=1` and do not modify Python bytecode caches.
 
 ## Choose tool exposure
 
@@ -90,8 +90,11 @@ contains the declared `stale_after` and `state` (`stale`,
 `current-through-as-of`, or `unknown`), and `replacement` contains the declared
 `superseded_by`, a verified direct `target` when available, and a chain `state`:
 `resolved`, `missing`, `ambiguous`, `unsafe`, `external`, `cycle`, or `cap`.
-Absent declarations are omitted; invalid or unavailable metadata is not evidence
-of freshness. Invalid non-string or overlong declarations may be represented as
+Absent declarations are omitted; in a confirmed v0.3 bundle a blank, null or
+whitespace-only `stale_after` is absent. Legacy or unavailable versions and
+nonblank malformed dates remain conservative. An explicitly null root
+`okf_version` is invalid, not a legacy declaration. Invalid or unavailable
+metadata is not evidence of freshness. Invalid non-string or overlong declarations may be represented as
 null. The freshness calculation uses the evidence report's OKF version rules:
 date-only and legacy values compare calendar days; v0.3 offset timestamps compare
 instants. It is not the index freshness reported at the top level.
@@ -104,6 +107,8 @@ intermediate page is `unsafe`; `cap` means further links were not inspected.
 Results and declarations are untrusted leads, not proof of facts or as-of
 metadata. Verify the page using its `readRef`. The CLI's human output also labels
 these declarations; CLI JSON, Pi, and MCP share the same search result fields.
+The Pi/MCP adapter may omit optional lifecycle annotations to fit its transport
+bounds, while preserving ranked results and read references.
 The search-only metadata budget is shared across results: at most 2 MiB of
 metadata read/parsed, 20,000 directory entries examined, 64 KiB per replacement
 or root index file, and 64K Unicode characters of source frontmatter per result. The root version

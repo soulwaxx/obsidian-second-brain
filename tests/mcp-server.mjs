@@ -228,6 +228,36 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
     assert.equal(response.result.content.length, 1);
   }
 
+  // Real ranked search: optional UTF-8/escaped declarations exceed the tool
+  // envelope, but the same evidence and references fit without annotations.
+  const boundaryVault = path.join(tmp, "boundary-vault");
+  fs.mkdirSync(path.join(boundaryVault, "wiki"), { recursive: true });
+  const longStatus = ('é"\\'.repeat(300));
+  for (let i = 0; i < 100; i++) {
+    fs.writeFileSync(path.join(boundaryVault, "wiki", `page-${String(i).padStart(3, "0")}.md`),
+      `---\ntype: note\nstatus: ${JSON.stringify(longStatus)}\n---\n\nboundaryneedle evidence ${i}.\n`);
+  }
+  execFileSync(python, ["-B", path.join(root, "scripts/bm25-index.py"), "build", "--vault", boundaryVault], { env: { ...process.env, ...baseEnv }, cwd });
+  const cliOutput = JSON.parse(execFileSync(python, ["-B", path.join(root, "scripts/obsidian-second-brain.py"), "search", "boundaryneedle", "--vault", boundaryVault, "--limit", "100", "--no-hybrid", "--json"], { env: { ...process.env, ...baseEnv }, cwd, encoding: "utf8" }));
+  const fullEnvelope = { operation: "search", ok: true, payload: cliOutput, processStatus: { code: 0, signal: null } };
+  assert.equal(cliOutput.results.length, 100);
+  assert.ok(Buffer.byteLength(JSON.stringify(fullEnvelope)) > 64 * 1024);
+  assert.ok(Buffer.byteLength(JSON.stringify(fullEnvelope)) < 256 * 1024);
+  const evidenceOnly = structuredClone(fullEnvelope);
+  for (const item of evidenceOnly.payload.results) delete item.lifecycle;
+  assert.ok(Buffer.byteLength(JSON.stringify(evidenceOnly)) < 64 * 1024);
+  const boundaryInput = { query: "boundaryneedle", vault: boundaryVault, limit: 100, hybrid: false };
+  const piBoundary = bridge("search", boundaryInput);
+  assert.equal(piBoundary.ok, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(piBoundary)) <= 64 * 1024);
+  const mcpBoundary = (await client.callTool("wiki_search", boundaryInput)).result.structuredContent;
+  assert.deepEqual(mcpBoundary, piBoundary);
+  const boundaryResults = piBoundary.payload.results;
+  assert.deepEqual(boundaryResults.map(({ lifecycle, ...item }) => item), evidenceOnly.payload.results);
+  const lifecycleIndices = boundaryResults.flatMap((item, i) => item.lifecycle ? [i] : []);
+  assert.ok(lifecycleIndices.length > 0 && lifecycleIndices.length < 100);
+  assert.deepEqual(lifecycleIndices, Array.from({ length: lifecycleIndices.length }, (_, i) => i));
+
   const piDoctor = bridge("doctor", {}).payload;
   assert.deepEqual(bridge("doctor", {}, { OSB_TOOL_CLIENT: "mcp-all" }).payload, piDoctor, "launcher assigns Pi client kind regardless of inherited environment");
   const spoofedEnvClient = open({ env: { OSB_TOOL_CLIENT: "pi" } });

@@ -488,6 +488,48 @@ class SearchLifecycleTests(unittest.TestCase):
         self.assertEqual(self.lifecycle.declarations(self.vault, 'wiki/old.md', page.read_text(), now=now)['staleAfter']['state'], 'current-through-as-of')
         self.assertNotIn('staleAfter', self.lifecycle.declarations(self.vault, 'wiki/old.md', '---\ntype: note\n---\n'))
 
+    def test_blank_dates_and_invalid_root_version(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+        index = self.vault / 'wiki/index.md'
+        for root, blank_is_absent in [('---\nokf_version: "0.3"\n---\n', True),
+                                      ('---\nokf_version: "0.2"\n---\n', False),
+                                      ('---\nokf_version:\n---\n', False),
+                                      ('---\ntype: index\n---\n', False)]:
+            index.write_text(root)
+            for value in ('', 'null', '""', '"   "'):
+                with self.subTest(root=root, value=value):
+                    page = self.page('old.md', f'status: stable\nstale_after: {value}\n')
+                    source = page.read_text()
+                    declarations = self.lifecycle.declarations(self.vault, 'wiki/old.md', source, now=now)
+                    assessment = self.lifecycle.recall_assessment(source, budget=self.lifecycle.Budget(), vault=self.vault)
+                    self.assertEqual('staleAfter' not in declarations, blank_is_absent)
+                    self.assertEqual(assessment['hasStaleAfter'], not blank_is_absent)
+                    if not blank_is_absent:
+                        self.assertEqual(declarations['staleAfter']['state'], 'unknown')
+        index.write_text('---\nokf_version:\n---\n')
+        page = self.page('old.md', 'stale_after: 2999-01-01\n')
+        self.assertEqual(self.lifecycle.declarations(self.vault, 'wiki/old.md', page.read_text(), now=now)['staleAfter']['state'], 'unknown')
+        index.unlink()
+        self.assertEqual(self.lifecycle.declarations(self.vault, 'wiki/old.md', page.read_text(), now=now)['staleAfter']['state'], 'current-through-as-of')
+        blank = self.page('old.md', 'status: stable\nstale_after: null\n').read_text()
+        with patch.object(self.lifecycle, '_version', return_value=(None, 'cap')):
+            self.assertTrue(self.lifecycle.recall_assessment(blank, budget=self.lifecycle.Budget(), vault=self.vault)['hasStaleAfter'])
+            self.assertEqual(self.lifecycle.declarations(self.vault, 'wiki/old.md', blank)['staleAfter']['state'], 'unknown')
+
+    def test_blank_recall_and_declarations_share_query_version_lookup(self):
+        (self.vault / 'wiki/index.md').write_text('---\nokf_version: "0.3"\n---\n')
+        self.page('one.md', 'status: stable\nstale_after: null\n')
+        self.page('two.md', 'status: stable\nstale_after: ""\n')
+        self.cli.INDEX_MODULE.build(self.vault)
+        assessments = {}
+        with patch.object(self.lifecycle, '_lookup', wraps=self.lifecycle._lookup) as lookup:
+            found = self.cli.search(self.vault, 'needle', 10, hybrid=False, fresh_only=True,
+                                    _recall_assessments=assessments)
+        self.assertEqual(len(found['results']), 2)
+        self.assertTrue(all(not entry['hasStaleAfter'] for entry in assessments.values()))
+        self.assertEqual(sum(call.kwargs.get('root_index', False) for call in lookup.call_args_list), 1)
+
     def test_replacement_resolution_and_cycles(self):
         self.page('nested/old.md', 'status: deprecated\nsuperseded_by: ../new.md\n')
         self.page('new.md', 'status: stable\n')
