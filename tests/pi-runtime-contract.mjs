@@ -279,8 +279,9 @@ try {
   const nativeVault = path.join(tmp, "native tools vault");
   fs.mkdirSync(path.join(nativeVault, "wiki"), { recursive: true });
   const nativePage = path.join(nativeVault, "wiki/native-tool.md");
-  const nativeSource = "---\ntype: note\n---\n# Synthetic native wiki\nA local fixture.\n\n## Details\nSecond section.\n";
+  const nativeSource = "---\ntype: note\nstatus: stable\nproject: alpha\nlast_updated: 2026-03-01T23:00:00-11:00\n---\n# Synthetic native wiki\nA local fixture. filterneedle\n\n## Details\nSecond section.\n";
   fs.writeFileSync(nativePage, nativeSource);
+  fs.writeFileSync(path.join(nativeVault, "wiki/filter-competitor.md"), "---\ntype: note\nstatus: draft\n---\n" + "filterneedle ".repeat(30));
   process.env.PI_NATIVE_TEST_HASH = createHash("sha256").update(nativeSource).digest("hex");
   process.env.OBSIDIAN_VAULT_PATH = "";
   fs.writeFileSync(config, JSON.stringify({ vaultPath: nativeVault, features: { guard: true } }));
@@ -343,6 +344,11 @@ try {
       const search = checkResult(await ctx.executeTool("wiki_search", { query: "synthetic native wiki" }), "search");
       assert.equal(search.ok, true);
       assert.equal(search.payload.results[0].path, "wiki/native-tool.md");
+      const filtered = checkResult(await ctx.executeTool("wiki_search", { query: "filterneedle", limit: 1, hybrid: false, filters: { type: "note", path: "wiki", status: "stable", project: "alpha", date_from: "2026-03-01", date_to: "2026-03-01" } }), "search");
+      assert.equal(filtered.ok, true);
+      assert.deepEqual(filtered.payload.results.map((item) => item.path), ["wiki/native-tool.md"]);
+      const unmatched = checkResult(await ctx.executeTool("wiki_search", { query: "filterneedle", hybrid: false, filters: { project: "missing" } }), "search");
+      assert.deepEqual(unmatched.payload.results, []);
       const catalog = checkResult(await ctx.executeTool("wiki_catalog", {}), "catalog");
       assert.equal(catalog.ok, true);
       assert.ok(catalog.payload.paths.includes("wiki/native-tool.md"));

@@ -160,6 +160,69 @@ class FiltersTest(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)['code'], 'filter-unavailable')
         self.assertEqual(json.loads(result.stdout)['payload']['results'], [])
 
+    def test_hybrid_missing_cache_preserves_bounded_bm25(self):
+        for i in range(35):
+            self.page(f'wiki/team/large-{i:02}.md', 'type: note\nstatus: stable', 'fallbackneedle ' + 'padding ' * 7550)
+        sizes = [(self.vault / f'wiki/team/large-{i:02}.md').stat().st_size for i in range(35)]
+        self.assertGreater(sum(sizes), filters.search_lifecycle.MAX_METADATA_BYTES)
+        self.assertTrue(all(size < filters.search_lifecycle.MAX_FILE_BYTES for size in sizes))
+        CLI.INDEX_MODULE.build(self.vault)
+        result = CLI.search(self.vault, 'fallbackneedle', 1, hybrid=True, filters={'status': 'stable'})
+        self.assertEqual(result['fallback'], 'bm25')
+        self.assertEqual(result['fallbackReason'], 'cache-missing')
+        self.assertEqual(len(result['results']), 1)
+        self.assertNotIn('filterError', result)
+
+    def test_last_updated_timestamp_written_day(self):
+        (self.vault / 'wiki/team/stamps').mkdir()
+        values = ['2026-03-01T23:59:00-11:00', '"2026-03-01T23:59:00-11:00"',
+                  '2026-03-01T00:01:00+14:00', '"2026-03-01T12:30:45"', '2026-03-01']
+        for i, value in enumerate(values):
+            self.page(f'wiki/team/stamps/stamp-{i}.md', f'type: note\nlast_updated: {value}', 'timestampneedle ~~oldstamp~~')
+        CLI.INDEX_MODULE.build(self.vault)
+        spec = {'path': 'wiki/team/stamps', 'date_from': '2026-03-01', 'date_to': '2026-03-01'}
+        for query in ('timestampneedle', 'oldstamp 2026-03-01'):
+            with self.subTest(query=query):
+                result = CLI.search(self.vault, query, 10, hybrid=False, filters=spec)
+                self.assertEqual({x['path'] for x in result['results']}, {f'wiki/team/stamps/stamp-{i}.md' for i in range(len(values))})
+        self.assertFalse(filters.matches(filters.validate(spec), 'wiki/team/stamps/a.md', '---\nlast_updated: "2026-03-01T99:00:00Z"\n---\n'))
+
+    def test_deep_yaml_structured_errors_cli_and_bridge(self):
+        nested = '[' * 1200 + 'x' + ']' * 1200
+        self.page('wiki/team/nested.md', f'type: note\nother: {nested}', 'nestedneedle')
+        CLI.INDEX_MODULE.build(self.vault)
+        env = {**os.environ, 'HOME': str(self.vault), 'OBSIDIAN_AGENT_CONFIG': str(self.vault / 'absent.json'), 'OBSIDIAN_VAULT_PATH': '', 'PYTHONDONTWRITEBYTECODE': '1'}
+        cli = subprocess.run([sys.executable, str(ROOT / 'scripts/obsidian-second-brain.py'), 'search', 'nestedneedle', '--vault', str(self.vault), '--no-hybrid', '--filter-type', 'note', '--json'], env=env, text=True, capture_output=True)
+        self.assertNotEqual(cli.returncode, 0)
+        self.assertEqual(json.loads(cli.stdout)['results'], [])
+        self.assertIn('nesting limit', json.loads(cli.stdout)['filterError'])
+        self.assertNotIn('Traceback', cli.stderr)
+        params = {'vault': str(self.vault), 'query': 'nestedneedle', 'hybrid': False, 'filters': {'type': 'note'}}
+        bridge = subprocess.run([sys.executable, str(ROOT / 'scripts/pi_wiki_tools.py'), 'search', json.dumps(params)], env=env, text=True, capture_output=True, check=True)
+        result = json.loads(bridge.stdout)
+        self.assertEqual(result['code'], 'filter-unavailable')
+        self.assertIn('nesting limit', result['message'])
+        self.assertEqual(result['payload']['results'], [])
+
+    def test_directory_entry_budget_reports_exhaustion(self):
+        directory = self.vault / 'wiki/team'
+        for i in range(1000):
+            (directory / f'attachment-{i:04}.txt').write_text('x')
+        for i in range(10):
+            self.page(f'wiki/team/budget-{i:02}.md', 'type: note', 'directoryneedle')
+        CLI.INDEX_MODULE.build(self.vault)
+        result = CLI.search(self.vault, 'directoryneedle', 10, hybrid=False, filters={'path': 'wiki/team', 'type': 'note'})
+        self.assertEqual(result['results'], [])
+        self.assertIn('directory entry budget exhausted', result['filterError'])
+        self.assertNotIn('source unavailable', result['filterError'])
+        env = {**os.environ, 'HOME': str(self.vault), 'OBSIDIAN_AGENT_CONFIG': str(self.vault / 'absent.json'), 'OBSIDIAN_VAULT_PATH': '', 'PYTHONDONTWRITEBYTECODE': '1'}
+        params = {'vault': str(self.vault), 'query': 'directoryneedle', 'limit': 10, 'hybrid': False, 'filters': {'path': 'wiki/team', 'type': 'note'}}
+        bridge = subprocess.run([sys.executable, str(ROOT / 'scripts/pi_wiki_tools.py'), 'search', json.dumps(params)], env=env, text=True, capture_output=True, check=True)
+        envelope = json.loads(bridge.stdout)
+        self.assertEqual(envelope['code'], 'filter-unavailable')
+        self.assertIn('directory entry budget exhausted', envelope['message'])
+        self.assertEqual(envelope['payload']['results'], [])
+
     def test_bad_frontmatter_and_missing_date(self):
         for source in ('---\nstatus: [\n---\n', '---\ntype: note\n---\n'):
             self.assertFalse(filters.matches(filters.validate({'date_from': '2026-01-01'}), 'wiki/a.md', source))

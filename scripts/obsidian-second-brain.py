@@ -1077,30 +1077,6 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
         date_match = INDEX_MODULE.projection.date_match(query)
         data = INDEX_MODULE.load_index(index, historical=True) if date_match else INDEX_MODULE.load_index(index)
         predicate = retrieval_filters.VerifiedPredicate(vault, filters, data["sourceHashes"]) if filters else None
-        groups = [[], []]
-        lexical_limit = max(0, min(limit, 100)) if not date_match and not wants_hybrid else None
-        remaining = lexical_limit
-        for group, ranked in zip(groups, INDEX_MODULE.query_groups(data, query)):
-            for page, score in ranked:
-                if remaining == 0:
-                    break
-                relative = Path(page)
-                if relative.is_absolute() or ".." in relative.parts or not relative.parts or relative.parts[0] != "wiki":
-                    continue
-                # Dates sort before truncation. Check only pages eligible for a
-                # date promotion or selected for a result, not every year hit.
-                if (date_match or INDEX_MODULE.eligible(vault / relative, vault)) and (predicate is None or predicate(page)):
-                    group.append((page, score))
-                    if remaining is not None:
-                        remaining -= 1
-        exact: set[str] = set()
-        canonical: set[str] = set()
-        if date_match:
-            exact, canonical = RETRIEVAL_MODULE.dated_matches(data, groups[0], query, date_match, vault)
-            groups[0].sort(key=lambda item: (0 if item[0] in exact else 1 if item[0] in canonical else 2, -item[1], item[0]))
-        candidates = groups[0] + groups[1]
-        response["projection"] = data["projectionScheme"]
-        response["view"] = "historical" if date_match else "current"
         semantic = []
         semantic_error = None
         fallback_reason = None
@@ -1143,6 +1119,30 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
         else:
             fallback_reason = "disabled"
             semantic_error = semantic_config["error"]
+        groups = [[], []]
+        lexical_limit = max(0, min(limit, 100)) if not date_match and (not wants_hybrid or (predicate is not None and not semantic)) else None
+        remaining = lexical_limit
+        for group, ranked in zip(groups, INDEX_MODULE.query_groups(data, query)):
+            for page, score in ranked:
+                if remaining == 0:
+                    break
+                relative = Path(page)
+                if relative.is_absolute() or ".." in relative.parts or not relative.parts or relative.parts[0] != "wiki":
+                    continue
+                # Dates sort before truncation. Check only pages eligible for a
+                # date promotion or selected for a result, not every year hit.
+                if (date_match or INDEX_MODULE.eligible(vault / relative, vault)) and (predicate is None or predicate(page)):
+                    group.append((page, score))
+                    if remaining is not None:
+                        remaining -= 1
+        exact: set[str] = set()
+        canonical: set[str] = set()
+        if date_match:
+            exact, canonical = RETRIEVAL_MODULE.dated_matches(data, groups[0], query, date_match, vault)
+            groups[0].sort(key=lambda item: (0 if item[0] in exact else 1 if item[0] in canonical else 2, -item[1], item[0]))
+        candidates = groups[0] + groups[1]
+        response["projection"] = data["projectionScheme"]
+        response["view"] = "historical" if date_match else "current"
         safe = []
         metadata_budget = search_lifecycle.Budget()
         recall_budget = search_lifecycle.Budget() if _recall_assessments is not None else None

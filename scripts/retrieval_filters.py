@@ -76,7 +76,10 @@ def matches(filters, page, source):
     block = search_lifecycle._frontmatter_source(source, budget)
     if block is None:
         return False
-    metadata, error = search_lifecycle.freshness._VALIDATOR._parse_frontmatter_yaml(block)
+    try:
+        metadata, error = search_lifecycle.freshness._VALIDATOR._parse_frontmatter_yaml(block)
+    except RecursionError:
+        raise FilterError('filter frontmatter nesting limit exceeded') from None
     if error or not isinstance(metadata, dict):
         return False
     for key in ('type', 'status', 'project'):
@@ -87,10 +90,12 @@ def matches(filters, page, source):
     if 'date_from' in filters or 'date_to' in filters:
         value = metadata.get('last_updated')
         if isinstance(value, datetime):
-            return False
-        if isinstance(value, str):
+            value = value.date()
+        elif isinstance(value, str):
+            if not search_lifecycle.freshness._VALIDATOR._ISO8601_RE.fullmatch(value):
+                return False
             try:
-                value = _date(value)
+                value = datetime.fromisoformat(value).date() if 'T' in value else date.fromisoformat(value)
             except ValueError:
                 return False
         if not isinstance(value, date):
@@ -120,6 +125,9 @@ class VerifiedPredicate:
                 raise FilterError('filter candidate budget exhausted')
             try:
                 raw, digest = reads.read_snapshot(self.vault, page, budget=self.budget)
+            except reads.ReadLimit as exc:
+                kind = 'directory entry' if 'directory' in str(exc) else 'byte'
+                raise FilterError(f'filter {kind} budget exhausted') from None
             except (OSError, ValueError):
                 raise FilterError('filter source unavailable') from None
             if self.hashes is not None and self.hashes.get(page) != digest:
