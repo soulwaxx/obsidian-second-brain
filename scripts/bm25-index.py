@@ -10,6 +10,7 @@ import re
 import secrets
 import stat
 import time
+import unicodedata
 from pathlib import Path
 
 from config_contract import SEMANTIC_DEFAULTS, load_state_layout
@@ -24,6 +25,8 @@ DEFAULT_INDEX = Path(".vault-meta/retrieval/bm25.json")
 RESERVED = {"index.md", "log.md", "_plan.md"}
 MAX_COUNT = 2**31 - 1
 INDEX_VERSION = 2
+# Bump whenever tokenizer or title extraction semantics change.
+LEXICAL_SCHEME = "nfkc-casefold-whole-alias-v1"
 
 
 def eligible(path, root, *, discovery=False):
@@ -121,8 +124,8 @@ def _safe_external_output(layout, output):
     return output
 
 
-def open_output_parent(root, output):
-    """Create/open cache parents without following a swapped directory or symlink."""
+def open_output_parent(root, output, *, create=True):
+    """Open cache parents without following symlinks, optionally creating them."""
     external = external_layout(root)
     if external is not None:
         root = Path(external.root)
@@ -133,13 +136,14 @@ def open_output_parent(root, output):
     try:
         for part in rel.parts[:-1]:
             current = current / part
-            try:
-                if external is not None:
-                    os.mkdir(part, 0o700, dir_fd=fd)
-                else:
-                    os.mkdir(part, dir_fd=fd)
-            except FileExistsError:
-                pass
+            if create:
+                try:
+                    if external is not None:
+                        os.mkdir(part, 0o700, dir_fd=fd)
+                    else:
+                        os.mkdir(part, dir_fd=fd)
+                except FileExistsError:
+                    pass
             child = os.open(part, flags, dir_fd=fd)
             os.close(fd)
             fd = child
@@ -198,6 +202,22 @@ def output_identity(output):
         return None
 
 
+def lexical_identity():
+    return {"scheme": LEXICAL_SCHEME, "unicodeVersion": unicodedata.unidata_version}
+
+
+def extract_page(raw):
+    """Extract current and historical words, aliases and optional title identically."""
+    text = raw.decode("utf-8", errors="replace")
+    views = []
+    for body in (projection.current(text), text):
+        words, aliases = split_tokens(body)
+        heading = HEADING.search(body) if words else None
+        title = whole_tokens(heading.group(1)) if heading else None
+        views.append((words, aliases, title))
+    return views
+
+
 _IDENTITY_UNSET = object()
 
 
@@ -219,29 +239,22 @@ def build(root=Path("."), output=None, *, _initial_identity=_IDENTITY_UNSET):
         if actual != expected:
             raise ValueError("index source changed while reading")
         source_hashes[rel] = hashlib.sha256(raw).hexdigest()
-        text = raw.decode("utf-8", errors="replace")
-        historical_words, historical_parts = split_tokens(text)
-        if historical_words:
-            history[rel] = historical_words
-            historical_aliases[rel] = historical_parts
-            heading = HEADING.search(text)
-            if heading:
-                historical_titles[rel] = whole_tokens(heading.group(1))
-        projected = projection.current(text)
-        words, parts = split_tokens(projected)
-        if words:
-            documents[rel] = words
-            aliases[rel] = parts
-            heading = HEADING.search(projected)
-            if heading:
-                titles[rel] = whole_tokens(heading.group(1))
+        for (words, parts, title), docs, aliases_map, titles_map in zip(
+                extract_page(raw), (documents, history), (aliases, historical_aliases),
+                (titles, historical_titles)):
+            if words:
+                docs[rel] = words
+                aliases_map[rel] = parts
+                if title is not None:
+                    titles_map[rel] = title
     if bm25_sources.scan(root, RESERVED) != source_stats:
         raise ValueError("index sources changed while reading")
     pages = sorted(source_hashes)
     lengths, postings = document_postings(documents)
     historical_lengths, historical_postings = document_postings(history)
     common = {"version": INDEX_VERSION, "titles": titles, "sourceHashes": source_hashes,
-              "sourceStats": source_stats, "projectionScheme": projection.SCHEME}
+              "sourceStats": source_stats, "projectionScheme": projection.SCHEME,
+              "lexicalIdentity": lexical_identity()}
     data = {**common, "documents": len(lengths), "lengths": lengths,
             "terms": bm25_postings.pack(postings, pages),
             "aliasTerms": bm25_postings.pack(document_postings(aliases)[1], pages)}
@@ -260,7 +273,7 @@ def _content_digest(data):
 
 def _reusable_index(root, output, initial_identity):
     """Read only the pinned cache and its validated, fixed-name history sidecar."""
-    fd, parent = open_output_parent(root, output)
+    fd, parent = open_output_parent(root, output, create=False)
     try:
         actual = os.stat(parent, follow_symlinks=False)
         opened = os.fstat(fd)
@@ -277,9 +290,11 @@ def _reusable_index(root, output, initial_identity):
             data = json.load(stream)
         if not isinstance(data, dict) or data.get("contentDigest") != _content_digest(data):
             raise ValueError("missing or invalid reusable content digest")
+        if data.get("lexicalIdentity") != lexical_identity():
+            raise ValueError("unsupported lexical identity")
         pointer = bm25_history.validate_pointer(data.get("history"))
         historical = bm25_history.load_sidecar(fd, output.name, pointer)
-        for key in ("version", "projectionScheme", "sourceHashes", "sourceStats", "titles"):
+        for key in ("version", "projectionScheme", "lexicalIdentity", "sourceHashes", "sourceStats", "titles"):
             if data.get(key) != historical.get(key):
                 raise ValueError("inconsistent historical cache")
         return _validate_index(data), _validate_index(historical, historical=True)
@@ -292,6 +307,8 @@ def update(root=Path("."), output=None):
     root = Path(root).resolve()
     output = safe_output(root, output if output is not None else DEFAULT_INDEX)
     initial_identity = output_identity(output)
+    if initial_identity is None:
+        return build(root, output, _initial_identity=initial_identity)
     try:
         current, historical = _reusable_index(root, output, initial_identity)
         # Materialize all postings before trusting them, including their lazy record validation.
@@ -312,7 +329,7 @@ def update(root=Path("."), output=None):
         digest = hashlib.sha256(raw).hexdigest()
         source_hashes[rel] = digest
         if current["sourceHashes"].get(rel) != digest:
-            changed[rel] = raw.decode("utf-8", errors="replace")
+            changed[rel] = raw
     if bm25_sources.scan(root, RESERVED) != source_stats:
         raise ValueError("index sources changed while reading")
     retained = set(source_hashes) - set(changed)
@@ -330,9 +347,8 @@ def update(root=Path("."), output=None):
                for data in (current, historical)]
     titles = {page: words for page, words in current["titles"].items() if page in retained}
     historical_titles = {page: words for page, words in historical["rankingTitles"].items() if page in retained}
-    for page, text in changed.items():
-        for i, body in enumerate((projection.current(text), text)):
-            words, aliases = split_tokens(body)
+    for page, raw in changed.items():
+        for i, (words, aliases, title) in enumerate(extract_page(raw)):
             if not words:
                 continue
             lengths[i][page] = len(words)
@@ -340,12 +356,12 @@ def update(root=Path("."), output=None):
                 for word in tokens_:
                     entries = views[i][key].setdefault(word, {})
                     entries[page] = entries.get(page, 0) + 1
-            heading = HEADING.search(body)
-            if heading:
-                (titles if i == 0 else historical_titles)[page] = whole_tokens(heading.group(1))
+            if title is not None:
+                (titles if i == 0 else historical_titles)[page] = title
     pages = sorted(source_hashes)
     common = {"version": INDEX_VERSION, "titles": titles, "sourceHashes": source_hashes,
-              "sourceStats": source_stats, "projectionScheme": projection.SCHEME}
+              "sourceStats": source_stats, "projectionScheme": projection.SCHEME,
+              "lexicalIdentity": lexical_identity()}
     result = []
     for i in range(2):
         result.append({**common, "documents": len(lengths[i]), "lengths": lengths[i],

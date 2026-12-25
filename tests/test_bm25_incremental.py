@@ -107,6 +107,69 @@ class IncrementalTests(unittest.TestCase):
             build.assert_called_once()
         self.compare()
 
+    def test_lexical_identity_fallback_and_legacy_readers(self):
+        # U+16EA0 becomes a word character across Unicode 16 -> 17.
+        (self.root / 'wiki/a.md').write_text('# Alpha\n\U00016ea0 ~~\U00016ea0~~')
+        for variant in ('missing', 'scheme', 'unicode', 'historical'):
+            with self.subTest(variant=variant):
+                B.build(self.root)
+                data = json.loads(self.index.read_bytes())
+                if variant == 'historical':
+                    side = self.index.with_name(B.bm25_history.sidecar_name(self.index.name, data['history']['slot']))
+                    history = json.loads(side.read_bytes())
+                    history['lexicalIdentity']['unicodeVersion'] = '0.0.0'
+                    payload = B.bm25_history.encode(history)
+                    side.write_bytes(payload)
+                    data['history'] = B.bm25_history.pointer(data['history']['slot'], payload)
+                elif variant == 'missing':
+                    data.pop('lexicalIdentity')
+                elif variant == 'scheme':
+                    data['lexicalIdentity']['scheme'] = 'old-scheme'
+                else:
+                    data['lexicalIdentity']['unicodeVersion'] = '0.0.0'
+                data['contentDigest'] = B._content_digest(data)
+                self.index.write_bytes(B.bm25_history.encode_primary(data, data['history']))
+                # Additive metadata is never required by pre-existing read paths.
+                B.load_index(self.index)
+                B.load_index(self.index, historical=True)
+                with mock.patch.object(B, 'build', wraps=B.build) as build:
+                    B.update(self.root)
+                    build.assert_called_once()
+                self.compare()
+
+    def test_cross_unicode_version_reextracts_both_views(self):
+        (self.root / 'wiki/a.md').write_text('# Alpha\n\U00016ea0 ~~\U00016ea0~~')
+        original = B.split_tokens
+        def old_tokens(text):
+            return original(text.replace('\U00016ea0', ''))
+        with mock.patch.object(B, 'lexical_identity', return_value={'scheme': B.LEXICAL_SCHEME, 'unicodeVersion': '0.0.0'}), \
+             mock.patch.object(B, 'split_tokens', side_effect=old_tokens):
+            B.build(self.root)
+        with mock.patch.object(B, 'build', wraps=B.build) as build:
+            B.update(self.root)
+            build.assert_called_once()
+        self.compare()
+
+    def test_absent_probe_does_not_create_directories_even_after_race(self):
+        (self.root / 'wiki').rmdir()
+        with self.assertRaises((OSError, ValueError)):
+            B.update(self.root)
+        self.assertFalse((self.root / '.vault-meta').exists())
+        with self.assertRaises(OSError):
+            B._reusable_index(self.root, self.index, (1, 2, 3, 4))
+        self.assertFalse((self.root / '.vault-meta').exists())
+
+    def test_absent_primary_appearing_before_fallback_is_not_clobbered(self):
+        (self.root / 'wiki/a.md').write_text('# Original')
+        real_build = B.build
+        def other_writer(root, output, **kwargs):
+            real_build(root, output)
+            return real_build(root, output, **kwargs)
+        with mock.patch.object(B, 'build', side_effect=other_writer):
+            with self.assertRaisesRegex(ValueError, 'concurrent update'):
+                B.update(self.root)
+        self.assertTrue(B.query(B.load_index(self.index), 'original'))
+
     def test_interrupted_publication_keeps_both_old_views(self):
         page = self.root / 'wiki/a.md'
         page.write_text('# Apple\n~~hidden~~')
