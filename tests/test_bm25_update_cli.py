@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import signal
 import subprocess
 from pathlib import Path
 import sys
@@ -169,6 +170,55 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(active.read_bytes(), side_before)
         self.assert_views("pear", "quince")
         self.successful("update")
+        self.assert_views("peach", "walnut")
+
+    def test_sigkill_after_sidecar_publication_preserves_stale_pair_and_retry_matches_build(self):
+        self.successful("build")
+        before = self.index.read_bytes()
+        pointer = json.loads(before)["history"]
+        active = self.index.with_name(B.bm25_history.sidecar_name(self.index.name, pointer["slot"]))
+        inactive = self.index.with_name(B.bm25_history.sidecar_name(self.index.name, 1 - pointer["slot"]))
+        active_before = active.read_bytes()
+        self.assertFalse(inactive.exists())
+        self.page.write_text("# Banana\n~~old walnut~~\ncurrent peach\n", encoding="utf-8")
+        inject = """import os, runpy, signal, sys
+real_replace = os.replace
+def kill_after_sidecar(src, dst, *args, **kwargs):
+    result = real_replace(src, dst, *args, **kwargs)
+    if dst.startswith('bm25.json.history-'):
+        os.kill(os.getpid(), signal.SIGKILL)
+    return result
+os.replace = kill_after_sidecar
+sys.argv = sys.argv[1:]
+sys.path.insert(0, os.path.dirname(sys.argv[0]))
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        result = self.cli("update", inject=inject)
+        self.assertEqual(result.returncode, -signal.SIGKILL, result.stderr)
+        self.assertTrue(inactive.is_file())  # The inactive replacement completed before the kill.
+        self.assertEqual(self.index.read_bytes(), before)
+        self.assertEqual(active.read_bytes(), active_before)
+        self.assert_views("pear", "quince")  # The old bytes still decode, but are stale.
+        cli = load_source("kill_update_search", str(ROOT / "scripts/obsidian-second-brain.py"))
+        ordinary = cli.search(self.vault, "pear", 10, hybrid=False)
+        self.assertEqual(ordinary["freshness"], "stale")
+        response = cli.search(self.vault, "pear", 10, hybrid=False, fresh_only=True)
+        self.assertEqual(response["freshness"], "stale")
+        self.assertEqual(response["results"], [])
+
+        self.successful("update")
+        full = self.vault / ".vault-meta/retrieval/full.json"
+        B.build(self.vault, full)
+        for historical in (False, True):
+            with self.subTest(historical=historical):
+                updated = B.load_index(self.index, historical=historical)
+                rebuilt = B.load_index(full, historical=historical)
+                for data in (updated, rebuilt):
+                    for key in ("terms", "aliasTerms"):
+                        data[key] = dict(data[key])
+                    data.pop("history", None)
+                    data.pop("contentDigest", None)
+                self.assertEqual(updated, rebuilt)
         self.assert_views("peach", "walnut")
 
 
