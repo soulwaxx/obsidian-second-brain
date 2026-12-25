@@ -256,7 +256,7 @@ def _cosine(left, right):
     return sum(a * b for a, b in zip(left, right)) / (left_norm * right_norm)
 
 
-def semantic_candidates(query, vault, endpoint, model, timeout, coverage=None, prompt=None, status=None, follow_cache=False):
+def semantic_candidates(query, vault, endpoint, model, timeout, coverage=None, prompt=None, status=None, follow_cache=False, page_filter=None):
     """Return deterministic semantic chunk ranks; all failures are handled by caller.
 
     A ``coverage`` dict is filled from the cache before any query embedding is requested. The query is
@@ -274,13 +274,15 @@ def semantic_candidates(query, vault, endpoint, model, timeout, coverage=None, p
     query_vector = chunk_module.embeddings([status["prompt"]["query"] + query[:MAX_QUERY_CHARS]], url, status["model"], remaining)[0]
     if not any(query_vector):
         raise ValueError("Ollama returned a zero query embedding")
-    return score_semantic_pages(pages, query_vector, vault)
+    return score_semantic_pages(pages, query_vector, vault, page_filter=page_filter)
 
 
-def score_semantic_pages(pages, query_vector, vault):
+def score_semantic_pages(pages, query_vector, vault, *, page_filter=None):
     """Rank validated pages using one query vector (also used by evaluations)."""
     candidates = []
     for page, chunks in pages.items():
+        if page_filter is not None and not page_filter(page):
+            continue
         source_path = vault / page
         if not _index_module.eligible(source_path, vault):
             continue

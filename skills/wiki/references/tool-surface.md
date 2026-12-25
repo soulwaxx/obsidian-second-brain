@@ -25,7 +25,7 @@ trailing `wiki_*` name. Claude Code lists the plugin's tools as
 
 | Tool | Purpose | Where it exists |
 | --- | --- | --- |
-| `wiki_search`, `wiki_outline`, `wiki_read`, `wiki_doctor` | Read-only search, outline, bounded read, diagnostics | Pi native; MCP `read` and `all` profiles |
+| `wiki_search`, `wiki_catalog`, `wiki_outline`, `wiki_read`, `wiki_doctor` | Read-only search, path catalog, outline, bounded read, diagnostics | Pi native; MCP `read` and `all` profiles |
 | `wiki_batch_inspect`, `wiki_batch_apply`, `wiki_batch_recover` | Reviewed, recoverable wiki-page writes | MCP `all` profile only (never Pi, never the Claude plugin) |
 
 ## Client classes
@@ -77,7 +77,7 @@ template, not a locator).
 
 ## Reading
 
-Use `wiki_search`, `wiki_outline`, and `wiki_read`, and `wiki_doctor` to verify
+Use `wiki_search`, `wiki_catalog`, `wiki_outline`, and `wiki_read`, and `wiki_doctor` to verify
 the selected vault, config, and readiness. If Pi does not list them directly,
 use an available `codemode` (`tools.wiki_search(...)`, with `searchTools` or
 `describeTool` for discovery) or use `tool_search` to load the needed tool first.
@@ -90,9 +90,27 @@ extension already uses the configured one.
   only when the read tools cannot be reached (for example the server is disabled).
 - An MCP-only agent has no CLI fallback and no package path. If the read tools
   are not listed, say the wiki server is not connected and stop; do not read or
-  search vault files with the client's own tools. Reserved `index.md` pages are
-  not readable through `wiki_read`, so when search finds nothing, refine the
-  query or report what could not be located.
+  search vault files with the client's own tools.
+
+When search misses or its index is unavailable, use `wiki_catalog` to discover
+paths independently of indexes, then `wiki_outline` and `wiki_read` to inspect
+promising pages. Narrow by directory prefix and follow the snapshot continuation;
+a scan limit or error is not proof of absence. Reserved `index.md` pages are not
+readable through `wiki_read`. MCP-only agents have no CLI fallback.
+
+### Search filters
+
+When the question specifies metadata, `wiki_search` accepts `filters` with exact
+`type`, `path`, `status`, `project`, `date_from`, and `date_to` fields combined
+with AND. `path` is a visible `wiki/` path or component-boundary prefix;
+`status` is `draft`, `stable`, or `deprecated`; date bounds are inclusive
+`YYYY-MM-DD` dates on frontmatter `last_updated`, not historical query dates.
+Missing metadata does not match. CLI equivalents are `--filter-type`,
+`--filter-path`, `--filter-status`, `--filter-project`, `--filter-date-from`,
+and `--filter-date-to`. Do not silently drop requested filters after an error;
+report the failure or ask before broadening. Catalog is path-only, not a
+filtered search: verify page metadata before treating catalog discoveries as
+matches.
 
 ## Writing
 

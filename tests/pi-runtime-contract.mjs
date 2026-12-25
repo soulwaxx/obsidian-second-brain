@@ -116,8 +116,8 @@ modelRuntime.registerProvider("m1-stub", {
         const results = context.messages.filter((entry) => entry.role === "toolResult");
         const check = results.find((entry) => entry.toolName === "m1_native_wiki_check");
         assert.ok(check, "model-called deterministic helper executes native tool checks");
-        assert.match(JSON.stringify(check), /all four native wiki tools/i);
-        message.content.push({ type: "text", text: "All four read-only native wiki tools returned structured results." });
+        assert.match(JSON.stringify(check), /all five native wiki tools/i);
+        message.content.push({ type: "text", text: "All five read-only native wiki tools returned structured results." });
         message.stopReason = "stop";
         stream.push({ type: "text_start", contentIndex: 0, partial: message });
         stream.push({ type: "text_delta", contentIndex: 0, delta: message.content[0].text, partial: message });
@@ -279,8 +279,9 @@ try {
   const nativeVault = path.join(tmp, "native tools vault");
   fs.mkdirSync(path.join(nativeVault, "wiki"), { recursive: true });
   const nativePage = path.join(nativeVault, "wiki/native-tool.md");
-  const nativeSource = "---\ntype: note\n---\n# Synthetic native wiki\nA local fixture.\n\n## Details\nSecond section.\n";
+  const nativeSource = "---\ntype: note\nstatus: stable\nproject: alpha\nlast_updated: 2026-03-01T23:00:00-11:00\n---\n# Synthetic native wiki\nA local fixture. filterneedle\n\n## Details\nSecond section.\n";
   fs.writeFileSync(nativePage, nativeSource);
+  fs.writeFileSync(path.join(nativeVault, "wiki/filter-competitor.md"), "---\ntype: note\nstatus: draft\n---\n" + "filterneedle ".repeat(30));
   process.env.PI_NATIVE_TEST_HASH = createHash("sha256").update(nativeSource).digest("hex");
   process.env.OBSIDIAN_VAULT_PATH = "";
   fs.writeFileSync(config, JSON.stringify({ vaultPath: nativeVault, features: { guard: true } }));
@@ -301,9 +302,9 @@ try {
     description: "Deterministic runtime contract for native read-only wiki tools.",
     parameters: Type.Object({}),
     execute: async (_id, _params, _signal, _update, ctx) => {
-      const names = ["wiki_search", "wiki_outline", "wiki_read", "wiki_doctor"];
+      const names = ["wiki_search", "wiki_catalog", "wiki_outline", "wiki_read", "wiki_doctor"];
       const info = pi.getAllTools().filter((tool) => names.includes(tool.name));
-      assert.equal(info.length, 4, "Pi discovers exactly the four extension-native tools");
+      assert.equal(info.length, 5, "Pi discovers exactly the five extension-native tools");
       assert.ok(info.every((tool) => tool.exposure === "direct"), "native tools default to direct model exposure");
       assert.ok(info.every((tool) => tool.annotations?.readOnlyHint === true && tool.annotations?.destructiveHint === false && tool.annotations?.idempotentHint === true && tool.annotations?.openWorldHint === false));
       assert.ok(names.every((name) => pi.getActiveTools().includes(name)), "native tools are default active without replacing other selections");
@@ -343,6 +344,14 @@ try {
       const search = checkResult(await ctx.executeTool("wiki_search", { query: "synthetic native wiki" }), "search");
       assert.equal(search.ok, true);
       assert.equal(search.payload.results[0].path, "wiki/native-tool.md");
+      const filtered = checkResult(await ctx.executeTool("wiki_search", { query: "filterneedle", limit: 1, hybrid: false, filters: { type: "note", path: "wiki", status: "stable", project: "alpha", date_from: "2026-03-01", date_to: "2026-03-01" } }), "search");
+      assert.equal(filtered.ok, true);
+      assert.deepEqual(filtered.payload.results.map((item) => item.path), ["wiki/native-tool.md"]);
+      const unmatched = checkResult(await ctx.executeTool("wiki_search", { query: "filterneedle", hybrid: false, filters: { project: "missing" } }), "search");
+      assert.deepEqual(unmatched.payload.results, []);
+      const catalog = checkResult(await ctx.executeTool("wiki_catalog", {}), "catalog");
+      assert.equal(catalog.ok, true);
+      assert.ok(catalog.payload.paths.includes("wiki/native-tool.md"));
       const outlineFirst = checkResult(await ctx.executeTool("wiki_outline", { page: "wiki/native-tool.md", limit: 1 }), "outline");
       assert.equal(outlineFirst.ok, true);
       assert.equal(outlineFirst.payload.nextOffset, 1);
@@ -416,7 +425,7 @@ try {
         if (previousPython === undefined) delete process.env.PYTHON; else process.env.PYTHON = previousPython;
       }
       nativeChecksPassed = true;
-      return { content: [{ type: "text", text: "All four native wiki tools passed structured-result, schema, hash, continuation, and cancellation checks." }], details: undefined };
+      return { content: [{ type: "text", text: "All five native wiki tools passed structured-result, schema, hash, continuation, and cancellation checks." }], details: undefined };
     },
   });
   };
@@ -436,7 +445,7 @@ try {
     nativeSession.dispose();
   }
   const defaultDefinitions = JSON.stringify(nativeResources.getExtensions().extensions.find((ext) => ext.path.endsWith("/wiki.ts")).tools.values().toArray());
-  const wikiNames = ["wiki_search", "wiki_outline", "wiki_read", "wiki_doctor"];
+  const wikiNames = ["wiki_search", "wiki_catalog", "wiki_outline", "wiki_read", "wiki_doctor"];
   const modelTools = (context) => getCurrentTools(context.messages);
   const modelWikiTools = (context) => modelTools(context).filter((tool) => wikiNames.includes(tool.name)).map((tool) => tool.name);
   // Pi 1.8 lists codemode declarations in its tool description; 1.9 moves
@@ -460,7 +469,7 @@ try {
     await resourceLoader.reload();
     assert.deepEqual(resourceLoader.getExtensions().errors, []);
     const extension = resourceLoader.getExtensions().extensions.find((ext) => ext.path.endsWith("/wiki.ts"));
-    assert.equal(extension.tools.size, 4);
+    assert.equal(extension.tools.size, 5);
     assert.ok([...extension.tools.values()].every(({ definition }) => definition.exposure === (mode === "direct" || mode === "invalid" ? undefined : mode)));
     if (mode === "direct") assert.equal(JSON.stringify([...extension.tools.values()]), defaultDefinitions);
     const { session } = await createAgentSession({ cwd: nativeVault, agentDir: path.join(home, ".pi", "agent"), model, modelRuntime, resourceLoader, sessionManager: SessionManager.inMemory(nativeVault), settingsManager, excludeTools });

@@ -25,6 +25,7 @@ from module_loading import load_source
 import drive_hygiene
 import semantic_profiles
 import search_lifecycle
+import retrieval_filters
 
 INDEX_MODULE = load_source("wiki_cli_bm25", str(Path(__file__).with_name("bm25-index.py")))
 RETRIEVAL_MODULE = load_source("wiki_cli_retrieve", str(Path(__file__).with_name("retrieval.py")))
@@ -45,9 +46,13 @@ def config_path(explicit: str | None) -> Path:
 
 
 def resolve_vault(explicit: str | None, config: dict[str, Any] | None) -> Path | None:
-    selected = explicit or os.environ.get("OBSIDIAN_VAULT_PATH")
-    if isinstance(selected, str):
-        selected = selected.strip() or None
+    # An explicit argument names a filesystem path, not a whitespace-padded setting.
+    # Keep environment and config selection semantics unchanged.
+    selected = explicit
+    if not selected:
+        selected = os.environ.get("OBSIDIAN_VAULT_PATH")
+        if isinstance(selected, str):
+            selected = selected.strip() or None
     if selected is None and config and isinstance(config.get("vaultPath"), str):
         selected = config["vaultPath"]
     if not selected:
@@ -55,7 +60,9 @@ def resolve_vault(explicit: str | None, config: dict[str, Any] | None) -> Path |
     path = Path(selected).expanduser()
     if not path.is_absolute():
         path = Path.cwd() / path
-    return Path(os.path.abspath(path)).resolve()
+    # Resolve explicit paths in filesystem order: a symlink can change where
+    # a following '..' leads. Keep existing env/config normalization intact.
+    return path.resolve() if explicit else Path(os.path.abspath(path)).resolve()
 
 
 def state_location(vault: Path, rel: Path | str, *subdirs: str) -> tuple[Path, str | None]:
@@ -1039,21 +1046,26 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
            ollama_url: str | None = None, ollama_model: str | None = None,
            timeout: float | None = None, config: dict[str, Any] | None = None,
            prompt_profile: str | None = None, *, fresh_only: bool = False, deadline_alarm: bool = False,
-           answer_window: bool = False, _recall_assessments=None, _recall_snapshot=None) -> dict[str, Any]:
+           answer_window: bool = False, filters: dict | None = None, _recall_assessments=None, _recall_snapshot=None) -> dict[str, Any]:
     """BM25 search, hybrid with cached semantic chunks when requested or, by default, when `features.semantic`
     is enabled in ``config`` (and the cache's model identity verifies). An explicit ``hybrid`` wins either way.
 
     ``ollama_url``, ``ollama_model``, ``timeout`` and ``prompt_profile`` default to `features.semantic`; an
     explicit value wins. A BM25-only answer names its reason in ``fallbackReason``."""
+    filters = retrieval_filters.validate(filters)
     semantic_config = semantic_settings(config)
     options = semantic_profiles.resolve(semantic_config, url=ollama_url, model=ollama_model, timeout=timeout, profile=prompt_profile)
     wants_hybrid = options["enabled"] if hybrid is None else hybrid
     response: dict[str, Any] = {"query": query, "vault": str(vault) if vault else None, "results": [], "fallback": "navigation", "freshness": "unavailable"}
     if vault is None:
         response["reason"] = "no vault selected"
+        if filters:
+            response["filterError"] = response["reason"]
         return response
     if len(query) > RETRIEVAL_MODULE.MAX_QUERY_CHARS:
         response["reason"] = f"query exceeds {RETRIEVAL_MODULE.MAX_QUERY_CHARS} characters"
+        if filters:
+            response["filterError"] = response["reason"]
         return response
     retry = LIFECYCLE_MODULE.retrieval_status(vault)
     response["retrievalPending"] = retry.get("pending")
@@ -1070,30 +1082,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
         index_identity = _search_index_identity(index)
         date_match = INDEX_MODULE.projection.date_match(query)
         data = INDEX_MODULE.load_index(index, historical=True) if date_match else INDEX_MODULE.load_index(index)
-        groups = [[], []]
-        lexical_limit = max(0, min(limit, 100)) if not date_match and not wants_hybrid else None
-        remaining = lexical_limit
-        for group, ranked in zip(groups, INDEX_MODULE.query_groups(data, query)):
-            for page, score in ranked:
-                if remaining == 0:
-                    break
-                relative = Path(page)
-                if relative.is_absolute() or ".." in relative.parts or not relative.parts or relative.parts[0] != "wiki":
-                    continue
-                # Dates sort before truncation. Check only pages eligible for a
-                # date promotion or selected for a result, not every year hit.
-                if date_match or INDEX_MODULE.eligible(vault / relative, vault):
-                    group.append((page, score))
-                    if remaining is not None:
-                        remaining -= 1
-        exact: set[str] = set()
-        canonical: set[str] = set()
-        if date_match:
-            exact, canonical = RETRIEVAL_MODULE.dated_matches(data, groups[0], query, date_match, vault)
-            groups[0].sort(key=lambda item: (0 if item[0] in exact else 1 if item[0] in canonical else 2, -item[1], item[0]))
-        candidates = groups[0] + groups[1]
-        response["projection"] = data["projectionScheme"]
-        response["view"] = "historical" if date_match else "current"
+        predicate = retrieval_filters.VerifiedPredicate(vault, filters, data["sourceHashes"]) if filters else None
         semantic = []
         semantic_error = None
         fallback_reason = None
@@ -1105,7 +1094,8 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
                 def candidates_with_semantics():
                     return RETRIEVAL_MODULE.semantic_candidates(
                         query, vault, options["url"], options["model"], options["timeout"], coverage, options["prompt"], status,
-                        follow_cache=options["enabled"] and options["modelFromConfig"] and prompt_profile is None)
+                        follow_cache=options["enabled"] and options["modelFromConfig"] and prompt_profile is None,
+                        **({"page_filter": predicate} if predicate is not None else {}))
                 if deadline_alarm:
                     with _hybrid_deadline(options["timeout"]):
                         semantic = candidates_with_semantics()
@@ -1120,6 +1110,8 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
                         semantic_error += "; run `build --semantic-chunks` with matching model, profile and endpoint options, or retry without overrides"
                     else:
                         semantic_error += "; use the same model, profile and endpoint for build and search, or retry without overrides"
+            except retrieval_filters.FilterError:
+                raise
             except _HybridDeadline:
                 semantic_error = "hybrid search deadline exceeded"
                 fallback_reason = "timeout"
@@ -1133,6 +1125,30 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
         else:
             fallback_reason = "disabled"
             semantic_error = semantic_config["error"]
+        groups = [[], []]
+        lexical_limit = max(0, min(limit, 100)) if not date_match and (not wants_hybrid or (predicate is not None and not semantic)) else None
+        remaining = lexical_limit
+        for group, ranked in zip(groups, INDEX_MODULE.query_groups(data, query)):
+            for page, score in ranked:
+                if remaining == 0:
+                    break
+                relative = Path(page)
+                if relative.is_absolute() or ".." in relative.parts or not relative.parts or relative.parts[0] != "wiki":
+                    continue
+                # Dates sort before truncation. Check only pages eligible for a
+                # date promotion or selected for a result, not every year hit.
+                if (date_match or INDEX_MODULE.eligible(vault / relative, vault)) and (predicate is None or predicate(page)):
+                    group.append((page, score))
+                    if remaining is not None:
+                        remaining -= 1
+        exact: set[str] = set()
+        canonical: set[str] = set()
+        if date_match:
+            exact, canonical = RETRIEVAL_MODULE.dated_matches(data, groups[0], query, date_match, vault)
+            groups[0].sort(key=lambda item: (0 if item[0] in exact else 1 if item[0] in canonical else 2, -item[1], item[0]))
+        candidates = groups[0] + groups[1]
+        response["projection"] = data["projectionScheme"]
+        response["view"] = "historical" if date_match else "current"
         safe = []
         metadata_budget = search_lifecycle.Budget()
         recall_budget = search_lifecycle.Budget() if _recall_assessments is not None else None
@@ -1202,6 +1218,8 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
             end = lines[line_end - 1][1]
             item.update(reference(rel.as_posix(), "raw" if date_match else "current", start, end, source_text))
             safe.append(item)
+        if predicate is not None and any(item.get("sourceHash") != predicate.cache[item["path"]][1] for item in safe):
+            raise retrieval_filters.FilterError("filtered source changed during search")
         # Validate the parsed snapshot only after ranking and reading excerpts. A cache
         # replacement/deletion makes reusing that snapshot unsafe even if sources match.
         freshness_state = freshness(data, vault)
@@ -1233,8 +1251,15 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
         elif wants_hybrid and not date_match:
             response["semanticCoverage"] = None
             response["semanticCoverageReason"] = f"coverage unknown: {semantic_error or 'the eligible pages could not be listed'}"
+    except retrieval_filters.FilterError as exc:
+        response["filterError"] = str(exc)
+        response["reason"] = f"filtered search unavailable ({exc}); no partial results"
     except (OSError, UnicodeError, ValueError, KeyError, TypeError, OverflowError, json.JSONDecodeError) as exc:
-        response["reason"] = f"retrieval unavailable ({exc}); use wiki/index.md navigation"
+        if filters:
+            response["filterError"] = "filtered retrieval unavailable"
+            response["reason"] = "filtered retrieval unavailable; check the search index and retry; no partial results"
+        else:
+            response["reason"] = f"retrieval unavailable ({exc}); use wiki/index.md navigation"
     return response
 
 
@@ -1315,13 +1340,15 @@ def main() -> int:
         return load_source("wiki_cli_okf_upgrade", str(Path(__file__).with_name("okf_upgrade.py"))).main(
             sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault, load_config=load_config)
     parser = CliParser(description=__doc__, epilog="mcp: start the stdio MCP server (mcp --help for options)")
-    parser.add_argument("command", choices=("connect", "index-adopt", "setup", "doctor", "search", "read", "outline", "build", "evidence-report", "batch-inspect", "batch-apply", "batch-recover", "batch-rollback", "capture-inspect", "capture-apply", "observe-inspect", "observe-apply", "baseline-inspect", "baseline-apply", "source-history", "source-check", "source-record"))
+    parser.add_argument("command", choices=("connect", "index-adopt", "setup", "doctor", "search", "read", "outline", "catalog", "build", "evidence-report", "batch-inspect", "batch-apply", "batch-recover", "batch-rollback", "capture-inspect", "capture-apply", "observe-inspect", "observe-apply", "baseline-inspect", "baseline-apply", "source-history", "source-check", "source-record"))
     parser.add_argument("query", nargs="?", help="search terms (required for search)")
     parser.add_argument("--vault", help="explicit vault root; overrides OBSIDIAN_VAULT_PATH and config")
     parser.add_argument("--config", help="config JSON path (default: OBSIDIAN_AGENT_CONFIG or standard user config)")
     parser.add_argument("--json", action="store_true", help="print machine-readable JSON")
     parser.add_argument("--limit", type=int, default=10, help="maximum search results or outline entries (outline: 1–100)")
-    parser.add_argument("--offset", type=int, default=0, help="outline entry offset")
+    parser.add_argument("--offset", type=int, default=0, help="outline or catalog entry offset")
+    parser.add_argument("--prefix", help="catalog: exact wiki-relative directory prefix (default: wiki)")
+    parser.add_argument("--expected-snapshot", help="catalog: snapshot token for a paginated continuation")
     parser.add_argument("--start", type=int, help="read range start character offset (zero-based)")
     parser.add_argument("--end", type=int, help="read range end character offset (zero-based, exclusive)")
     parser.add_argument("--section", help="read an outline section ID")
@@ -1329,6 +1356,8 @@ def main() -> int:
     parser.add_argument("--view", choices=("raw", "current"), default="raw", help="read raw or current-projected content")
     parser.add_argument("--max-chars", type=int, default=READS_MODULE.MAX_CHARS_DEFAULT, help="read budget (1–12000 decoded characters)")
     parser.add_argument("--cursor", type=int, help="absolute continuation cursor within the original selection")
+    for field in ("type", "path", "status", "project", "date-from", "date-to"):
+        parser.add_argument("--filter-" + field, action="append", help=f"search: exact {field} filter (date bounds are inclusive last_updated)")
     parser.add_argument("--answer-window", action="store_true", help="search: prefer a context window in semantic excerpts; does not enable hybrid retrieval")
     parser.add_argument("--hybrid", action="store_true", default=None, help="force cached semantic chunk + BM25 rank fusion (default: on when features.semantic.enabled and the cached model verifies)")
     parser.add_argument("--no-hybrid", dest="hybrid", action="store_false", default=None, help="force BM25 only, even with features.semantic.enabled")
@@ -1361,6 +1390,8 @@ def main() -> int:
     parser.add_argument("--sync-owner", choices=SYNC_OWNERS, help="setup: who syncs the vault. external or none keep all package state outside the vault (apply probes its filesystem first); required when --configure creates a new config, otherwise an existing config keeps its value")
     parser.add_argument("--skip-okf-upgrade", action="store_true", help="doctor: skip the OKF 0.3 readiness scan (okfUpgrade.skipped is true)")
     args = parser.parse_args()
+    if (args.prefix is not None or args.expected_snapshot is not None) and args.command != "catalog":
+        parser.error("--prefix and --expected-snapshot require catalog")
     if args.answer_window and args.command != "search":
         parser.error("--answer-window requires search")
     if args.probe_semantic and args.command != "doctor":
@@ -1380,6 +1411,19 @@ def main() -> int:
         else:
             print(f"obsidian-second-brain: {message}", file=sys.stderr)
         return 1
+
+    filter_fields = ("type", "path", "status", "project", "date_from", "date_to")
+    filter_values = {field: getattr(args, "filter_" + field) for field in filter_fields
+                     if getattr(args, "filter_" + field) is not None}
+    if filter_values and args.command != "search":
+        parser.error("--filter-* options require search")
+    if any(len(values) != 1 for values in filter_values.values()):
+        return fail("each search filter may be specified only once", "invalid-filter")
+    search_filters = {field: values[0] for field, values in filter_values.items()}
+    try:
+        retrieval_filters.validate(search_filters)
+    except ValueError as exc:
+        return fail(str(exc), "invalid-filter")
 
     setup_options = {"command", "vault", "configure", "apply", "confirm", "json", "sync_owner"}
     if args.command == "setup":
@@ -1407,6 +1451,22 @@ def main() -> int:
         return 0
     if args.configure or args.apply or args.confirm is not None or args.sync_owner is not None:
         parser.error("--configure, --apply, --confirm, and --sync-owner require setup")
+    if args.command == "catalog":
+        try:
+            allowed = {"command", "vault", "json", "prefix", "limit", "offset", "expected_snapshot"}
+            unsupported = [key for key, value in vars(args).items() if key not in allowed and value != parser.get_default(key)]
+            if unsupported or not args.vault:
+                raise ValueError("catalog requires --vault and accepts only catalog options")
+            module = load_source("wiki_cli_catalog", str(Path(__file__).with_name("wiki_catalog.py")))
+            result = module.catalog(Path(args.vault).expanduser(), prefix=args.prefix if args.prefix is not None else "wiki", limit=args.limit,
+                                    offset=args.offset, expected_snapshot=args.expected_snapshot)
+            print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+            return 0
+        except (OSError, UnicodeError, ValueError) as exc:
+            code = {"CatalogChanged": "catalog-changed", "CatalogLimit": "catalog-limit"}.get(type(exc).__name__, "invalid-catalog")
+            payload = {"error": str(exc), "code": code}
+            print(json.dumps(payload, ensure_ascii=False, sort_keys=True) if args.json else f"obsidian-second-brain: {exc}", file=sys.stdout if args.json else sys.stderr)
+            return 1
     if args.command in {"read", "outline"}:
         try:
             if args.config is not None:
@@ -1689,8 +1749,9 @@ def main() -> int:
         status = 0 if output["config"]["valid"] and output["dependencies"]["pythonSupported"] else 1
     elif args.command == "search":
         output = search(vault, args.query, args.limit, args.hybrid, args.ollama_url, args.ollama_model, args.timeout,
-                        None if error else config, args.prompt_profile, deadline_alarm=True, answer_window=args.answer_window)
-        status = 0
+                        None if error else config, args.prompt_profile, deadline_alarm=True, answer_window=args.answer_window,
+                        filters=search_filters)
+        status = 1 if output.get("filterError") else 0
     elif args.command == "build":
         if vault is None:
             output = {"vault": None, "indexed": 0, "semantic": None, "error": "no vault selected"}

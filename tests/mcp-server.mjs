@@ -11,7 +11,7 @@ import { defaultLauncher as launcher, startMcp } from "./mcp-client.mjs";
 const root = path.resolve(path.dirname(launcher), "..");
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "mcp-server-")));
 const python = process.env.PYTHON || "python3";
-const READ_TOOLS = ["wiki_search", "wiki_outline", "wiki_read", "wiki_doctor"];
+const READ_TOOLS = ["wiki_search", "wiki_catalog", "wiki_outline", "wiki_read", "wiki_doctor"];
 const clients = new Set();
 const processGroups = new Set();
 
@@ -211,6 +211,8 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
   const calls = [
     ["wiki_search", "search", { query: "espresso" }],
     ["wiki_search", "search", { query: "espresso", limit: 1 }],
+    ["wiki_search", "search", { query: "espresso", hybrid: false, filters: { type: "Note", path: "wiki/topic", status: "deprecated" } }],
+    ["wiki_catalog", "catalog", { prefix: "wiki/topic" }],
     ["wiki_outline", "outline", { page: pageRel }],
     ["wiki_read", "read", { page: pageRel, expectedHash: sourceHash, section: outline.payload.entries.find((entry) => entry.kind === "heading").id }],
     ["wiki_read", "read", { page: readRef.page, expectedHash: readRef.expectedHash, start: readRef.start, end: readRef.end }],
@@ -226,6 +228,121 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
     assert.deepEqual(response.result.structuredContent, expected, `${name} parity with --pi-tool`);
     assert.deepEqual(JSON.parse(response.result.content[0].text), expected, `${name} text content mirrors structuredContent`);
     assert.equal(response.result.content.length, 1);
+  }
+
+  const filtered = (await client.callTool("wiki_search", { query: "espresso", hybrid: false, filters: { type: "Note", path: "wiki/topic", status: "deprecated" } })).result.structuredContent;
+  assert.deepEqual(filtered.payload.results.map((item) => item.path), [pageRel]);
+  const historicalFiltered = (await client.callTool("wiki_search", { query: "espresso 2026-01-01", hybrid: false, filters: { status: "deprecated" } })).result.structuredContent;
+  assert.equal(historicalFiltered.payload.view, "historical");
+  assert.deepEqual(historicalFiltered.payload.results.map((item) => item.path), [pageRel]);
+  for (const filters of [null, [], { type: 1 }, { unknown: "x" }, { status: "unknown" }, { path: "wiki/../secret" }, { date_from: "2026-02-30" }]) {
+    const response = (await client.callTool("wiki_search", { query: "espresso", filters })).result;
+    assert.equal(response.isError, true);
+    assert.equal(response.structuredContent.code, "invalid-request");
+    assert.equal(response.structuredContent.payload, undefined);
+  }
+  const staleFilterVault = path.join(tmp, "filter-stale");
+  fs.mkdirSync(path.join(staleFilterVault, "wiki"), { recursive: true });
+  const staleFilterPage = path.join(staleFilterVault, "wiki", "a.md");
+  fs.writeFileSync(staleFilterPage, "---\ntype: note\n---\nneedle");
+  execFileSync(python, ["-B", path.join(root, "scripts/bm25-index.py"), "build", "--vault", staleFilterVault], { env: { ...process.env, ...baseEnv }, cwd });
+  fs.writeFileSync(staleFilterPage, "---\ntype: note\n---\nneedle changed");
+  const staleFilter = (await client.callTool("wiki_search", { vault: staleFilterVault, query: "needle", hybrid: false, filters: { type: "note" } })).result;
+  assert.equal(staleFilter.isError, true);
+  assert.equal(staleFilter.structuredContent.code, "filter-unavailable");
+  assert.deepEqual(staleFilter.structuredContent.payload.results, []);
+
+  // Catalog remains available without a search cache and after a search miss.
+  const noIndexVault = path.join(tmp, "catalog-no-index");
+  fs.mkdirSync(path.join(noIndexVault, "wiki/topic"), { recursive: true });
+  fs.writeFileSync(path.join(noIndexVault, "wiki/topic/a.md"), "unindexed content");
+  fs.writeFileSync(path.join(noIndexVault, "wiki/topic/b.md"), "unindexed content");
+  const firstCatalog = (await client.callTool("wiki_catalog", { vault: noIndexVault, prefix: "wiki/topic", limit: 1 })).result.structuredContent;
+  assert.equal(firstCatalog.ok, true);
+  assert.deepEqual(firstCatalog.payload.paths, ["wiki/topic/a.md"]);
+  const nextCatalog = (await client.callTool("wiki_catalog", { vault: noIndexVault, prefix: "wiki/topic", ...firstCatalog.payload.continuation })).result.structuredContent;
+  assert.deepEqual(nextCatalog.payload.paths, ["wiki/topic/b.md"]);
+  assert.equal(fs.existsSync(path.join(noIndexVault, ".vault-meta")), false);
+  const miss = (await client.callTool("wiki_search", { query: "absentneedlezzzz", hybrid: false })).result.structuredContent;
+  assert.deepEqual(miss.payload.results, []);
+  assert.ok((await client.callTool("wiki_catalog", {})).result.structuredContent.payload.paths.includes(pageRel));
+  fs.writeFileSync(path.join(noIndexVault, "wiki/topic/c.md"), "new");
+  const changedCatalog = (await client.callTool("wiki_catalog", { vault: noIndexVault, prefix: "wiki/topic", ...firstCatalog.payload.continuation })).result;
+  assert.equal(changedCatalog.isError, true);
+  assert.equal(changedCatalog.structuredContent.code, "catalog-changed");
+
+  // Exact explicit vault identity survives catalog -> outline -> read, even when
+  // another vault with the same page path differs only by a trailing space.
+  const exactVault = path.join(tmp, "trailing-vault");
+  const spacedVault = exactVault + " ";
+  const siblingVaults = [[exactVault, "---\ntype: note\n---\n# Plain\nselectneedle plain evidence\n", exactVault, ["wiki/shared.md"]], [spacedVault, "---\ntype: note\n---\n# Spaced\nselectneedle spaced evidence\n", spacedVault, ["wiki/shared.md"]]];
+  for (const [selectedVault, content] of siblingVaults) {
+    fs.mkdirSync(path.join(selectedVault, "wiki"), { recursive: true });
+    fs.writeFileSync(path.join(selectedVault, "wiki/shared.md"), content);
+    execFileSync(python, ["-B", path.join(root, "scripts/bm25-index.py"), "build", "--vault", selectedVault], { env: { ...process.env, ...baseEnv }, cwd });
+  }
+  // Do not use path.join/resolve for this input: those normalize '..' before
+  // the filesystem can follow alias -> b/child.
+  const parentA = path.join(tmp, "filesystem-order-a");
+  const parentB = path.join(tmp, "filesystem-order-b");
+  const wrongVault = path.join(parentA, "vault");
+  const rightVault = path.join(parentB, "vault");
+  const targetChild = path.join(parentB, "child");
+  const rightContent = "---\ntype: note\n---\n# Right\nselectneedle right evidence\n";
+  for (const [rootPath, body] of [[wrongVault, "---\ntype: note\n---\n# Wrong\nselectneedle wrong evidence\n"], [rightVault, rightContent]]) {
+    fs.mkdirSync(path.join(rootPath, "wiki"), { recursive: true });
+    fs.writeFileSync(path.join(rootPath, "wiki/shared.md"), body);
+  }
+  fs.mkdirSync(targetChild);
+  fs.symlinkSync(targetChild, path.join(parentA, "alias"), "dir");
+  fs.writeFileSync(path.join(rightVault, "wiki/only-selected.md"), "right vault marker\n");
+  for (const rootPath of [wrongVault, rightVault]) {
+    execFileSync(python, ["-B", path.join(root, "scripts/bm25-index.py"), "build", "--vault", rootPath], { env: { ...process.env, ...baseEnv }, cwd });
+  }
+  const filesystemOrderVault = parentA + "/alias/../vault";
+  assert.notEqual(path.resolve(filesystemOrderVault), rightVault, "the fixture distinguishes lexical and filesystem resolution");
+  siblingVaults.push([filesystemOrderVault, rightContent, rightVault, ["wiki/only-selected.md", "wiki/shared.md"]]);
+
+  for (const [selectedVault, content, expectedVault, expectedPaths] of siblingVaults) {
+    const cliCall = (operation, ...args) => JSON.parse(execFileSync(process.execPath, [launcher, operation, "--vault", selectedVault, "--json", ...args], { cwd, encoding: "utf8", env: { ...process.env, ...baseEnv } }));
+    const cliCatalog = cliCall("catalog");
+    assert.deepEqual(cliCatalog.paths, expectedPaths);
+    const outlineInput = { vault: selectedVault, page: "wiki/shared.md" };
+    const cliOutline = cliCall("outline", "--page", outlineInput.page);
+    const readInput = { ...outlineInput, expectedHash: cliOutline.sourceHash, start: 0, end: content.length };
+    const cliRead = cliCall("read", "--page", readInput.page, "--expected-hash", readInput.expectedHash, "--start", "0", "--end", String(content.length));
+    assert.equal(cliRead.text, content);
+    const cliSearch = JSON.parse(execFileSync(process.execPath, [launcher, "search", "selectneedle", "--vault", selectedVault, "--no-hybrid", "--filter-type", "note", "--json"], { cwd, encoding: "utf8", env: { ...process.env, ...baseEnv } }));
+    const searchInput = { vault: selectedVault, query: "selectneedle", hybrid: false, filters: { type: "note" } };
+    const expectedHash = createHash("sha256").update(content).digest("hex");
+    assert.equal(cliSearch.vault, fs.realpathSync(expectedVault));
+    assert.equal(cliSearch.results[0].readRef.expectedHash, expectedHash);
+    const cliRef = cliSearch.results[0].readRef;
+    const cliRefRead = cliCall("read", "--page", cliRef.page, "--expected-hash", cliRef.expectedHash, "--start", String(cliRef.start), "--end", String(cliRef.end), "--view", cliRef.view);
+    assert.match(cliRefRead.text, expectedVault === rightVault ? /right evidence/ : expectedVault === spacedVault ? /spaced evidence/ : /plain evidence/);
+    for (const [label, result] of [["Pi", bridge("search", searchInput)], ["MCP", (await client.callTool("wiki_search", searchInput)).result.structuredContent]]) {
+      assert.equal(result.ok, true, `${label} search: ${JSON.stringify(result)}`);
+      assert.equal(result.payload.vault, fs.realpathSync(expectedVault));
+      const ref = result.payload.results[0].readRef;
+      assert.equal(ref.expectedHash, expectedHash, `${label} binds the requested sibling`);
+      const readParams = { ...ref, vault: selectedVault };
+      const readResult = label === "Pi" ? bridge("read", readParams) : (await client.callTool("wiki_read", readParams)).result.structuredContent;
+      assert.equal(readResult.ok, true, `${label} search readRef is readable`);
+      assert.equal(readResult.payload.sourceHash, expectedHash);
+      assert.equal(readResult.payload.text, cliRefRead.text);
+    }
+    for (const [tool, operation, input, expected] of [
+      ["wiki_catalog", "catalog", { vault: selectedVault }, cliCatalog],
+      ["wiki_outline", "outline", outlineInput, cliOutline],
+      ["wiki_read", "read", readInput, cliRead],
+    ]) {
+      const native = bridge(operation, input);
+      assert.equal(native.ok, true, JSON.stringify(native));
+      assert.deepEqual(native.payload, expected);
+      const actual = (await client.callTool(tool, input)).result;
+      assert.equal(actual.isError, false);
+      assert.deepEqual(actual.structuredContent.payload, expected);
+    }
   }
 
   // YAML escapes may decode to lone surrogates: omit only the optional metadata.
@@ -570,7 +687,7 @@ print(json.dumps({"algorithm": module.ALGORITHM, "inputScheme": module.INPUT_SCH
   while (commandsMentioning(marker).length > 0 && Date.now() < leftovers) await new Promise((resolve) => setTimeout(resolve, 30));
   assert.deepEqual(commandsMentioning(marker), [], "no launcher or Python child remains after EOF");
   assert.ok(!eof.messages.some((message) => message.id === 60), "no response is written after EOF");
-  console.log("MCP server PASS: handshake, version negotiation, four read tools with --pi-tool parity, protocol errors, read-only profile, profile selection, deadline, cancellation and EOF cleanup.");
+  console.log("MCP server PASS: handshake, version negotiation, five read tools with --pi-tool parity, protocol errors, read-only profile, profile selection, deadline, cancellation and EOF cleanup.");
 } finally {
   for (const client of clients) { try { client.child.kill("SIGKILL"); } catch { /* already exited */ } }
   for (const group of processGroups) {

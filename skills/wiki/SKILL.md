@@ -45,7 +45,7 @@ is the full mapping to consult on demand for writes or unusual clients.
   When no injected context has that line you are MCP-only, except in a skill loaded from the package before a vault exists
   (for example setup or init), where you follow the manual guard, validate,
   sync order below with setup and the package scripts.
-- **Reads:** use `wiki_search`, `wiki_outline`, `wiki_read`, and `wiki_doctor`
+- **Reads:** use `wiki_search`, `wiki_catalog`, `wiki_outline`, `wiki_read`, and `wiki_doctor`
   through native or MCP tools, matching prefixed names by trailing `wiki_*`;
   if Pi does not list them, discover them through `codemode` or `tool_search`. Only Claude Code, Pi, and omp
   may fall back to the package CLI.
@@ -120,9 +120,9 @@ here and suggests running them from Claude, Pi or the CLI.
 
 For setup and configuration repair, read [setup workflow](references/setup-workflow.md) on demand; never repair implicitly.
 
-Pi registers native read-only `wiki_search`, `wiki_outline`, `wiki_read`, and
+Pi registers native read-only `wiki_search`, `wiki_catalog`, `wiki_outline`, `wiki_read`, and
 `wiki_doctor` tools (package doc `docs/pi-tools.md`); the Claude Code plugin
-bundles the same four read-only tools as an MCP server, and MCP-only agents get
+bundles the same five read-only tools as an MCP server, and MCP-only agents get
 them from the same server (package doc `docs/mcp.md`). Prefer these tools when
 reachable; only Claude Code, Pi, and omp fall back to the package-owned
 `obsidian-second-brain` CLI, which provides read-only diagnostics
@@ -287,13 +287,12 @@ strategically, not exhaustively:
 1. Run `wiki_search` when reachable, otherwise (Claude Code, Pi, and omp) `search "query
    terms" --json` through the package-relative launcher procedure described
    above. Rank candidate pages, then read the top-ranked candidates. Search is
-   read-only and does not build the index. Retrieval failures, unavailable CLI,
-   empty results, or a missing/corrupt cache direct you to the `index.md`
-   hierarchy; Claude Code, Pi, and omp use the vault contract's entry point and
-   generated indexes when search is unavailable (follow the entry point and generated indexes). An MCP-only
-   agent cannot read reserved indexes through `wiki_read`: it refines the query
-   or reports what could not be located. Direct package retrieval scripts remain
-   available for maintenance and lower-level retrieval.
+   read-only and does not build the index. If search fails, misses, or is stale,
+   use `wiki_catalog` for paths independent of indexes; narrow its directory
+   prefix and follow its snapshot continuation. Inspect paths with `wiki_outline`
+   and `wiki_read`; a catalog failure is not proof of absence. If unreachable,
+   Claude Code, Pi, and omp can use the package-relative CLI `catalog --vault
+   <verified-vault-root> --json`; MCP-only agents have no CLI fallback.
    Search/doctor are read-only; pending content or refresh may not appear in
    search. Read the resolved page directly. See [retrieval internals](references/retrieval-internals.md) for maintenance.
    For an exact known string rather than a topic, `obsidian-cli search` is

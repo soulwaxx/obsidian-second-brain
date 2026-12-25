@@ -483,7 +483,7 @@ for scope boundaries.
 
 ## Pi tool exposure
 
-Pi 1.5 or later can keep the four read-only wiki tools out of the initial model
+Pi 1.5 or later can keep the five read-only wiki tools out of the initial model
 loadout. To opt in, merge this into the selected `properties.json` (not Pi's
 `settings.json`), preserving its other fields:
 
@@ -1305,7 +1305,7 @@ for the skill or lifecycle. Neither specialist pins a model or effort.
 
 The plugin also starts the read-only MCP server from its own install root
 (`node ${CLAUDE_PLUGIN_ROOT}/scripts/obsidian-second-brain.mjs mcp --tools read`),
-so Claude lists `wiki_search`, `wiki_outline`, `wiki_read`, and `wiki_doctor`
+so Claude lists `wiki_search`, `wiki_catalog`, `wiki_outline`, `wiki_read`, and `wiki_doctor`
 (as `mcp__plugin_obsidian-second-brain_obsidian-wiki__*`) without configuration,
 and the wiki skills and `wiki-vault` agent prefer them. It reads the same
 `OBSIDIAN_AGENT_CONFIG`/`OBSIDIAN_VAULT_PATH` selection and `PYTHON` (default
@@ -1412,7 +1412,7 @@ vault work.
 
 The definition limits built-in tools to `read`, `grep`, `find`, `bash`, `edit`,
 and `write`, and its `ext:obsidian-second-brain` entry limits extension tools to
-this package's `wiki_search`, `wiki_outline`, `wiki_read`, and `wiki_doctor`.
+this package's `wiki_search`, `wiki_catalog`, `wiki_outline`, `wiki_read`, and `wiki_doctor`.
 Tools from other extensions, such as codemode, MCP, todo, or question tools,
 are not exposed to the specialist. Other extensions still load, so provider
 extensions remain available for model resolution. Package agents must not be

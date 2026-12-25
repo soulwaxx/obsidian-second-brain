@@ -164,19 +164,58 @@ class PiWikiToolTests(unittest.TestCase):
         self.assertEqual(result["code"], "dependency-missing")
         self.assertLessEqual(len(result["message"]), 1000)
 
+    def test_explicit_vault_preserves_path_and_other_selection_semantics(self):
+        plain = self.root / "sibling"
+        spaced = self.root / "sibling "
+        plain.mkdir()
+        spaced.mkdir()
+        alias = self.root / "selected-alias"
+        alias.symlink_to(spaced, target_is_directory=True)
+        with patch.dict(os.environ, {"OBSIDIAN_VAULT_PATH": f" {plain} "}):
+            self.assertEqual(cli.resolve_vault(str(spaced), {"vaultPath": str(plain)}), spaced.resolve())
+            self.assertEqual(cli.resolve_vault(str(alias), {"vaultPath": str(plain)}), spaced.resolve())
+            self.assertEqual(cli.resolve_vault(None, {"vaultPath": str(spaced)}), plain.resolve())
+            self.assertEqual(cli.resolve_vault("", {"vaultPath": str(spaced)}), plain.resolve())
+        with patch.dict(os.environ, {"OBSIDIAN_VAULT_PATH": "   "}):
+            self.assertEqual(cli.resolve_vault(None, {"vaultPath": str(spaced)}), spaced.resolve())
+            self.assertIsNone(cli.resolve_vault(None, {"vaultPath": None}))
+            with patch.object(Path, "cwd", return_value=self.root):
+                self.assertEqual(cli.resolve_vault("sibling ", None), spaced.resolve())
+        with self.assertRaisesRegex(ValueError, "absolute"):
+            bridge.selected_vault({"vault": "relative "}, None)
+
+    def test_explicit_symlink_parent_resolves_in_filesystem_order(self):
+        a, b = self.root / "a", self.root / "b"
+        (a / "vault").mkdir(parents=True)
+        (b / "vault").mkdir(parents=True)
+        (b / "child").mkdir()
+        (a / "alias").symlink_to(b / "child", target_is_directory=True)
+        literal = str(a / "alias" / ".." / "vault")
+        self.assertNotEqual(Path(os.path.abspath(literal)).resolve(), (b / "vault").resolve())
+        with patch.dict(os.environ, {"OBSIDIAN_VAULT_PATH": literal}):
+            self.assertEqual(cli.resolve_vault(literal, None), (b / "vault").resolve())
+            self.assertEqual(bridge.selected_vault({"vault": literal}, None), (b / "vault").resolve())
+            self.assertEqual(cli.resolve_vault(None, None), (a / "vault").resolve())
+        with patch.dict(os.environ, {"OBSIDIAN_VAULT_PATH": ""}):
+            self.assertEqual(cli.resolve_vault(None, {"vaultPath": literal}), (a / "vault").resolve())
+            with patch.object(Path, "cwd", return_value=self.root):
+                self.assertEqual(cli.resolve_vault("a/alias/../vault", None), (b / "vault").resolve())
+
     def test_explicit_read_and_outline_do_not_load_selected_config(self):
         digest = hashlib.sha256(self.page.read_bytes()).hexdigest()
         previous = os.environ.get("OBSIDIAN_AGENT_CONFIG")
         os.environ["OBSIDIAN_AGENT_CONFIG"] = str(self.root / "unreadable config directory")
         Path(os.environ["OBSIDIAN_AGENT_CONFIG"]).mkdir()
         try:
-            with patch.object(cli, "config_path", side_effect=AssertionError("explicit read must bypass config")), \
-                    patch.object(cli, "load_config", side_effect=AssertionError("explicit read must bypass config")):
+            with patch.object(bridge.cli, "config_path", side_effect=AssertionError("explicit read must bypass config")), \
+                    patch.object(bridge.cli, "load_config", side_effect=AssertionError("explicit read must bypass config")):
                 result = bridge.run("read", {"vault": str(self.vault), "page": "wiki/topic/coffee ü.md",
                                                "expectedHash": digest, "start": 0, "end": 10})
                 self.assertTrue(result["ok"], result)
                 outline = bridge.run("outline", {"vault": str(self.vault), "page": "wiki/topic/coffee ü.md"})
                 self.assertTrue(outline["ok"], outline)
+                catalog = bridge.run("catalog", {"vault": str(self.vault)})
+                self.assertTrue(catalog["ok"], catalog)
         finally:
             if previous is None:
                 os.environ.pop("OBSIDIAN_AGENT_CONFIG", None)

@@ -310,7 +310,7 @@ example or a successful server connection alone cannot establish those checks.
 
 Agents without an adapter can use the same server. Put these values in the client's MCP configuration (consult the client's documentation for the file and its schema; most use an `mcpServers` object with `command`, `args` and `env`, while some, such as Zed and Continue, nest or name them differently). These generic snippets use plain `node`, which the client resolves from its own `PATH`; `connect` pins the absolute node instead, and you can do the same by replacing `node` with the output of `command -v node`. Replace `<package root>` with the directory that contains `package.json` (for example `…/node_modules/@soulwaxx/obsidian-second-brain`) and `/path/to/python3.14` with the interpreter that has [`requirements.txt`](../requirements.txt) installed. `obsidian-second-brain connect --json` prints these two snippets with your real values under `genericSnippets`.
 
-Read-only (`read`): the four `wiki_*` read tools. Use this when the agent writes with its own guarded tools, or when you want a read-only connection.
+Read-only (`read`): the five `wiki_*` read tools. Use this when the agent writes with its own guarded tools, or when you want a read-only connection.
 
 ```json
 {

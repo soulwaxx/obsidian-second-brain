@@ -102,7 +102,7 @@ subprocess.run = run
 
   // Profile surface: `all` lists seven tools with the right hints; `read` never lists or accepts the batch tools.
   const listed = (await client.request("tools/list")).result.tools;
-  assert.deepEqual(listed.map((tool) => tool.name), ["wiki_search", "wiki_outline", "wiki_read", "wiki_doctor", ...BATCH_TOOLS]);
+  assert.deepEqual(listed.map((tool) => tool.name), ["wiki_search", "wiki_catalog", "wiki_outline", "wiki_read", "wiki_doctor", ...BATCH_TOOLS]);
   const byName = Object.fromEntries(listed.map((tool) => [tool.name, tool]));
   assert.deepEqual(byName.wiki_batch_inspect.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
   assert.deepEqual(byName.wiki_batch_apply.annotations, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false });
@@ -166,7 +166,7 @@ subprocess.run = run
   for (const flags of [["--tools", "read"], []]) {
     const readOnly = open({ args: ["mcp", ...flags] });
     const { instructions } = (await readOnly.initialize()).result;
-    assert.deepEqual((await readOnly.request("tools/list")).result.tools.map((tool) => tool.name), ["wiki_search", "wiki_outline", "wiki_read", "wiki_doctor"]);
+    assert.deepEqual((await readOnly.request("tools/list")).result.tools.map((tool) => tool.name), ["wiki_search", "wiki_catalog", "wiki_outline", "wiki_read", "wiki_doctor"]);
     assert.doesNotMatch(instructions, /wiki_batch/);
     assert.equal(structured(await readOnly.callTool("wiki_doctor", { vault: otherVault })).payload.capabilities.reviewedWrites.reason, "cli-only");
     for (const name of BATCH_TOOLS) assert.equal((await readOnly.callTool(name, {})).error.code, -32602, `${name} is refused under --tools read`);

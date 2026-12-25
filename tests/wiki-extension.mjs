@@ -18,7 +18,7 @@ try {
   fs.mkdirSync(path.join(tmp, "hooks"), { recursive: true });
   fs.mkdirSync(path.join(tmp, "scripts"), { recursive: true });
   fs.copyFileSync(hook, path.join(tmp, "hooks", "wiki-session.sh"));
-  for (const script of ["config_contract.py", "hook_json.py", "module_loading.py", "retrieval_projection.py", "retrieval_tokenizer.py", "semantic_profiles.py", "loopback_url.py", "wiki_lifecycle.py", "bm25-index.py", "bm25_history.py", "bm25_postings.py", "bm25_sources.py", "drive_hygiene.py", "auto_recall.py", "obsidian-second-brain.py", "retrieval.py", "retrieval_reads.py", "search_lifecycle.py", "declared_freshness.py", "bash_wiki_warning.py", "connect.py"]) {
+  for (const script of ["config_contract.py", "hook_json.py", "module_loading.py", "retrieval_projection.py", "retrieval_tokenizer.py", "semantic_profiles.py", "loopback_url.py", "wiki_lifecycle.py", "bm25-index.py", "bm25_history.py", "bm25_postings.py", "bm25_sources.py", "drive_hygiene.py", "auto_recall.py", "obsidian-second-brain.py", "retrieval.py", "retrieval_reads.py", "retrieval_filters.py", "search_lifecycle.py", "declared_freshness.py", "bash_wiki_warning.py", "connect.py"]) {
     fs.copyFileSync(path.resolve(path.dirname(source), `../scripts/${script}`), path.join(tmp, "scripts", script));
   }
   // Search loads the validator from the package-relative middleware layout.
@@ -55,7 +55,7 @@ try {
     assert.equal(HOOK_TIMEOUTS[sub], claudeHooks[event][index].hooks[0].timeout * 1000, `${sub} uses Claude's timeout`);
   }
   await extension(register(handlers, registeredTools));
-  assert.deepEqual(registeredTools.map((tool) => tool.name), ["wiki_search", "wiki_outline", "wiki_read", "wiki_doctor"]);
+  assert.deepEqual(registeredTools.map((tool) => tool.name), ["wiki_search", "wiki_catalog", "wiki_outline", "wiki_read", "wiki_doctor"]);
   for (const tool of registeredTools) {
     assert.equal(tool.exposure, undefined, "default direct exposure leaves user's other selection alone");
     assert.deepEqual(tool.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
@@ -63,8 +63,10 @@ try {
     assert.equal(tool.parameters.options.additionalProperties, false);
     assert.equal(typeof tool.execute, "function");
   }
-  assert.deepEqual(registeredTools.map((tool) => tool.parameters.properties.vault.kind), ["optional", "optional", "optional", "optional"]);
+  assert.deepEqual(registeredTools.map((tool) => tool.parameters.properties.vault.kind), ["optional", "optional", "optional", "optional", "optional"]);
   const nativeSearch = registeredTools.find((tool) => tool.name === "wiki_search");
+  assert.equal(nativeSearch.parameters.properties.filters.kind, "optional");
+  assert.deepEqual(Object.keys(nativeSearch.parameters.properties.filters.schema.properties), ["type", "path", "status", "project", "date_from", "date_to"]);
   const alreadyAborted = new AbortController();
   alreadyAborted.abort();
   const preAbortedResult = await nativeSearch.execute("pre-aborted", { query: "fixture" }, alreadyAborted.signal, undefined, { cwd: vault });
@@ -1037,7 +1039,7 @@ try {
     return { content: result.message.content, fellBack: notices.some((message) => /using direct exposure/.test(message)) };
   };
   const hintLine = /^Wiki read tools: .*$/m;
-  const hintNames = ["wiki_search", "wiki_outline", "wiki_read", "wiki_doctor"];
+  const hintNames = ["wiki_search", "wiki_catalog", "wiki_outline", "wiki_read", "wiki_doctor"];
   const locatorLine = /^Configured Obsidian wiki: .*\/wiki \(OKF v0\.3; writes are guarded and validated; sync is Obsidian Git-owned\)\.$/m;
   const hintBaseline = await hintContent("direct", ["read"]);
   assert.doesNotMatch(hintBaseline.content, hintLine, "direct exposure has no hint");
