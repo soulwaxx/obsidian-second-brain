@@ -52,11 +52,15 @@ the deadline.
 
 ## Measured results
 
-One run on Apple M4, 16 GiB RAM, macOS 27.3 arm64, Python 3.14.10; source
-checkout based on `92fe8291efc912c280de4979ebc30548b55f6ada`. The shared
-checkout may contain concurrent independent changes; these numbers are a
-single local baseline, not a CI threshold. Times are seconds, memory MiB;
-process peaks include startup state. Values rounded; cache sizes are bytes.
+One run on Apple M4, 16 GiB RAM, macOS 27.3 arm64, Python 3.14.10. The
+measurements are from the spawned-worker rerun in a shared working checkout
+before the benchmark fixes were committed, not from a clean checkout of a
+particular commit. The benchmark script used in that rerun matches the committed
+reproducer at `c7364c3e9e48d3d623d8af23ded29b0c22036c6e`; concurrent checkout
+changes mean the complete measured source tree is not independently pinned.
+These numbers are a single local baseline, not a CI threshold. Times are
+seconds, memory MiB; process peaks include startup state. Values rounded; cache
+sizes are bytes.
 
 | Pages | Build s / peak MiB | First search s | Second search s | Search peak MiB | Changed first s | Rebuild s / peak MiB |
 |---:|---:|---:|---:|---:|---:|---:|
