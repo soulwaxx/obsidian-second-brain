@@ -4,8 +4,8 @@
 
 **Go for an explicit, optional update; no-go for treating these timings as a
 reason to replace automatic full builds.** On this synthetic workload the
-one-change update was 23–33% faster than a contemporaneous full build, but was
-still 0.70–6.74 s at 1k–10k pages. It reads and hashes every source twice,
+one-change update was 28.8–30.6% faster than a contemporaneous full build, but was
+still 0.40–4.00 s at 1k–10k pages. It reads and hashes every source twice,
 validates and repacks all postings, and republishes both views; it is not an
 O(changes) update. Legacy, invalid or incompatible caches take the full-build
 fallback. Performance at 50k, on real vaults, and on other filesystems remains
@@ -38,21 +38,59 @@ covered separately by `tests/test_bm25_incremental.py`.
 This is a contemporaneous full-build comparison on the A07 corpus, **not** a
 comparison against A07's previously recorded elapsed values: implementation,
 machine load, and benchmark procedure differ. Both measurements use the same
-current working-tree code, including the added primary integrity digest. A07's
+committed code, including the primary integrity digest and lexical identity checks. A07's
 published baseline and its separate search and semantic methodology are in
 `docs/bench-scale.md`.
 
 ## Results
 
-One local run on Apple M4, 16 GiB, macOS 27.3 arm64, Python 3.14.10; shared
-working checkout based on `00154ea` with the A11 race fix and this reproducer
-uncommitted. Three samples per size, in seconds; not a CI threshold.
+One local run on Apple M4, 16 GiB, macOS 27.3 arm64, Python 3.14.10, on
+commit `6e6f62c84d0b257649587ee4a76aa5c2fba8dd45`; the checkout was clean
+before the run. Three samples per size, in seconds; not a CI threshold.
 
-| Pages | Full build samples | Update samples | Median full | Median update | Median reduction |
-|---:|---|---|---:|---:|---:|
-| 1,000 | 1.007, 1.219, 1.047 | 0.709, 0.677, 0.702 | 1.047 | 0.702 | 33.0% |
-| 5,000 | 5.384, 4.820, 4.925 | 3.549, 3.518, 3.415 | 4.925 | 3.518 | 28.6% |
-| 10,000 | 8.776, 8.701, 9.545 | 6.737, 6.665, 6.815 | 8.776 | 6.737 | 23.2% |
+| Pages | Median full | Median update | Median reduction |
+|---:|---:|---:|---:|
+| 1,000 | 0.559 | 0.398 | 28.8% |
+| 5,000 | 2.843 | 1.974 | 30.6% |
+| 10,000 | 5.677 | 4.000 | 29.5% |
+
+Raw values from the reproducer (JSON whitespace compacted):
+
+```json
+{
+  "environment": {
+    "platform": "macOS-27.3-arm64-arm-64bit-Mach-O",
+    "python": "3.14.10"
+  },
+  "repeats": 3,
+  "results": [
+    {
+      "pages": 1000,
+      "samples_seconds": {
+        "build": [0.5564337500254624, 0.5610860420274548, 0.5586241660057567],
+        "update": [0.39782208297401667, 0.399601667013485, 0.39712958299787715]
+      },
+      "median_seconds": {"build": 0.5586241660057567, "update": 0.39782208297401667}
+    },
+    {
+      "pages": 5000,
+      "samples_seconds": {
+        "build": [2.850732999970205, 2.835069584019948, 2.8427933329949155],
+        "update": [1.9896849999786355, 1.9692332089762203, 1.9741323749767616]
+      },
+      "median_seconds": {"build": 2.8427933329949155, "update": 1.9741323749767616}
+    },
+    {
+      "pages": 10000,
+      "samples_seconds": {
+        "build": [5.671269792015664, 5.677185415988788, 5.90599287499208],
+        "update": [3.9682400829624385, 3.9997666249983013, 4.039712874975521]
+      },
+      "median_seconds": {"build": 5.677185415988788, "update": 3.9997666249983013}
+    }
+  ]
+}
+```
 
 ## Limits
 
