@@ -248,6 +248,109 @@ def build(root=Path("."), output=None):
     return publish_index(root, output, data, source_hashes, initial_identity, historical_data=historical_data)
 
 
+def _content_digest(data):
+    """Bind every reusable primary field; the sidecar is bound by its pointer."""
+    content = {key: value for key, value in data.items() if key != "contentDigest"}
+    return hashlib.sha256(bm25_history.encode(content)).hexdigest()
+
+
+def _reusable_index(root, output, initial_identity):
+    """Read only the pinned cache and its validated, fixed-name history sidecar."""
+    fd, parent = open_output_parent(root, output)
+    try:
+        actual = os.stat(parent, follow_symlinks=False)
+        opened = os.fstat(fd)
+        if (actual.st_dev, actual.st_ino) != (opened.st_dev, opened.st_ino):
+            raise ValueError("index parent changed during update")
+        primary_fd = os.open(output.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        with os.fdopen(primary_fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("index must be a regular file")
+            identity = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+            if identity != initial_identity:
+                raise ValueError("index changed during update")
+            data = json.load(stream)
+        if not isinstance(data, dict) or data.get("contentDigest") != _content_digest(data):
+            raise ValueError("missing or invalid reusable content digest")
+        pointer = bm25_history.validate_pointer(data.get("history"))
+        historical = bm25_history.load_sidecar(fd, output.name, pointer)
+        for key in ("version", "projectionScheme", "sourceHashes", "sourceStats", "titles"):
+            if data.get(key) != historical.get(key):
+                raise ValueError("inconsistent historical cache")
+        return _validate_index(data), _validate_index(historical, historical=True)
+    finally:
+        os.close(fd)
+
+
+def update(root=Path("."), output=None):
+    """Incrementally rebuild both views from deep-hashed sources, or build on cache failure."""
+    root = Path(root).resolve()
+    output = safe_output(root, output if output is not None else DEFAULT_INDEX)
+    initial_identity = output_identity(output)
+    try:
+        current, historical = _reusable_index(root, output, initial_identity)
+        # Materialize all postings before trusting them, including their lazy record validation.
+        views = []
+        for data in (current, historical):
+            views.append({key: {word: dict(entries) for word, entries in data[key].items()}
+                          for key in ("terms", "aliasTerms")})
+    except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError):
+        return build(root, output)
+
+    source_stats = bm25_sources.scan(root, RESERVED)
+    source_hashes = {}
+    changed = {}
+    for rel, expected in source_stats.items():
+        raw, actual = bm25_sources.read_source(root, rel, RESERVED)
+        if actual != expected:
+            raise ValueError("index source changed while reading")
+        digest = hashlib.sha256(raw).hexdigest()
+        source_hashes[rel] = digest
+        if current["sourceHashes"].get(rel) != digest:
+            changed[rel] = raw.decode("utf-8", errors="replace")
+    if bm25_sources.scan(root, RESERVED) != source_stats:
+        raise ValueError("index sources changed while reading")
+    retained = set(source_hashes) - set(changed)
+    for postings in views:
+        for mapping in postings.values():
+            for word in list(mapping):
+                entries = mapping[word]
+                for page in list(entries):
+                    if page not in retained:
+                        del entries[page]
+                if not entries:
+                    del mapping[word]
+
+    lengths = [{page: length for page, length in data["lengths"].items() if page in retained}
+               for data in (current, historical)]
+    titles = {page: words for page, words in current["titles"].items() if page in retained}
+    historical_titles = {page: words for page, words in historical["rankingTitles"].items() if page in retained}
+    for page, text in changed.items():
+        for i, body in enumerate((projection.current(text), text)):
+            words, aliases = split_tokens(body)
+            if not words:
+                continue
+            lengths[i][page] = len(words)
+            for key, tokens_ in (("terms", words), ("aliasTerms", aliases)):
+                for word in tokens_:
+                    entries = views[i][key].setdefault(word, {})
+                    entries[page] = entries.get(page, 0) + 1
+            heading = HEADING.search(body)
+            if heading:
+                (titles if i == 0 else historical_titles)[page] = whole_tokens(heading.group(1))
+    pages = sorted(source_hashes)
+    common = {"version": INDEX_VERSION, "titles": titles, "sourceHashes": source_hashes,
+              "sourceStats": source_stats, "projectionScheme": projection.SCHEME}
+    result = []
+    for i in range(2):
+        result.append({**common, "documents": len(lengths[i]), "lengths": lengths[i],
+                       "terms": bm25_postings.pack(views[i]["terms"], pages),
+                       "aliasTerms": bm25_postings.pack(views[i]["aliasTerms"], pages)})
+    result[1]["rankingTitles"] = historical_titles
+    return publish_index(root, output, result[0], source_hashes, initial_identity, historical_data=result[1])
+
+
 def document_postings(documents):
     postings = {}
     lengths = {}
@@ -370,6 +473,8 @@ def publish_index(root, output, data, source_hashes, initial_identity, *, histor
         remove_stale_temps(parent_fd, side_name)
         history_payload = bm25_history.encode(historical_data)
         pointer = bm25_history.pointer(slot, history_payload)
+        data["history"] = pointer
+        data["contentDigest"] = _content_digest(data)
         side_temp = stage(side_name, history_payload)
         primary_temp = stage(output_name, bm25_history.encode_primary(data, pointer))
         recheck()
@@ -437,6 +542,10 @@ def load_index(path, historical=False):
                 data = json.load(stream)
     finally:
         os.close(parent_fd)
+    return _validate_index(data, historical)
+
+
+def _validate_index(data, historical=False):
     if not isinstance(data, dict) or data.get("version") != INDEX_VERSION:
         raise ValueError("unsupported or malformed index")
     if data.get("projectionScheme") != projection.SCHEME:
@@ -520,7 +629,7 @@ def query(data, text):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("build", "update"), help="build or fully regenerate the local index (update is an alias)")
+    parser.add_argument("command", choices=("build", "update"), help="fully rebuild the local index, or update it incrementally")
     parser.add_argument("--vault", type=Path, default=Path("."), help="vault root (default: current directory)")
     parser.add_argument("--index", type=Path, help="index file under .vault-meta/retrieval/, or under the external retrieval state directory when the vault uses one (default: bm25.json there)")
     parser.add_argument("--semantic-chunks", action="store_true", help="also explicitly build optional local semantic chunk cache")
@@ -543,7 +652,7 @@ def main():
             raise ValueError(disagreement)
         from wiki_lifecycle import retrieval_status, acknowledge_retrieval
         token = retrieval_status(root).get("token")
-        count = build(root, args.index)
+        count = (update if args.command == "update" else build)(root, args.index)
         if token and safe_output(root, args.index or DEFAULT_INDEX) == safe_output(root, DEFAULT_INDEX):
             acknowledge_retrieval(root, token)
     except (OSError, UnicodeError, ValueError) as exc:
