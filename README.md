@@ -502,6 +502,18 @@ See [agent configuration](docs/setup.md#configure-the-vault-agent) for precedenc
 model restrictions, and unverified live-client checks. Pi without the subagent
 runner still supports the skill and lifecycle.
 
+## Benchmark experiments
+
+These synthetic, offline experiments run from a **source checkout only**; their
+scripts under `tests/` are not included in the npm package. Their findings do
+not change or authorize adoption in the runtime. Each guide describes its method,
+limitations and commands; the large scale run is opt-in, not part of CI.
+
+- [Retrieval scale baseline](docs/bench-scale.md)
+- [Semantic source verification](docs/bench-verification.md)
+- [Shared document metadata](docs/bench-metadata.md)
+- [Shell snapshots](docs/bench-snapshots.md)
+
 ## Verify the package
 
 Before marking a PR ready, run these checks locally from the repository checkout.
