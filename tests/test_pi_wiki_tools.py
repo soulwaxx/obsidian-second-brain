@@ -184,6 +184,23 @@ class PiWikiToolTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "absolute"):
             bridge.selected_vault({"vault": "relative "}, None)
 
+    def test_explicit_symlink_parent_resolves_in_filesystem_order(self):
+        a, b = self.root / "a", self.root / "b"
+        (a / "vault").mkdir(parents=True)
+        (b / "vault").mkdir(parents=True)
+        (b / "child").mkdir()
+        (a / "alias").symlink_to(b / "child", target_is_directory=True)
+        literal = str(a / "alias" / ".." / "vault")
+        self.assertNotEqual(Path(os.path.abspath(literal)).resolve(), (b / "vault").resolve())
+        with patch.dict(os.environ, {"OBSIDIAN_VAULT_PATH": literal}):
+            self.assertEqual(cli.resolve_vault(literal, None), (b / "vault").resolve())
+            self.assertEqual(bridge.selected_vault({"vault": literal}, None), (b / "vault").resolve())
+            self.assertEqual(cli.resolve_vault(None, None), (a / "vault").resolve())
+        with patch.dict(os.environ, {"OBSIDIAN_VAULT_PATH": ""}):
+            self.assertEqual(cli.resolve_vault(None, {"vaultPath": literal}), (a / "vault").resolve())
+            with patch.object(Path, "cwd", return_value=self.root):
+                self.assertEqual(cli.resolve_vault("a/alias/../vault", None), (b / "vault").resolve())
+
     def test_explicit_read_and_outline_do_not_load_selected_config(self):
         digest = hashlib.sha256(self.page.read_bytes()).hexdigest()
         previous = os.environ.get("OBSIDIAN_AGENT_CONFIG")

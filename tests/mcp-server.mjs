@@ -275,17 +275,39 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
   // another vault with the same page path differs only by a trailing space.
   const exactVault = path.join(tmp, "trailing-vault");
   const spacedVault = exactVault + " ";
-  const siblingVaults = [[exactVault, "---\ntype: note\n---\n# Plain\nselectneedle plain evidence\n"], [spacedVault, "---\ntype: note\n---\n# Spaced\nselectneedle spaced evidence\n"]];
+  const siblingVaults = [[exactVault, "---\ntype: note\n---\n# Plain\nselectneedle plain evidence\n", exactVault, ["wiki/shared.md"]], [spacedVault, "---\ntype: note\n---\n# Spaced\nselectneedle spaced evidence\n", spacedVault, ["wiki/shared.md"]]];
   for (const [selectedVault, content] of siblingVaults) {
     fs.mkdirSync(path.join(selectedVault, "wiki"), { recursive: true });
     fs.writeFileSync(path.join(selectedVault, "wiki/shared.md"), content);
     execFileSync(python, ["-B", path.join(root, "scripts/bm25-index.py"), "build", "--vault", selectedVault], { env: { ...process.env, ...baseEnv }, cwd });
   }
-  for (const [selectedVault, content] of siblingVaults) {
+  // Do not use path.join/resolve for this input: those normalize '..' before
+  // the filesystem can follow alias -> b/child.
+  const parentA = path.join(tmp, "filesystem-order-a");
+  const parentB = path.join(tmp, "filesystem-order-b");
+  const wrongVault = path.join(parentA, "vault");
+  const rightVault = path.join(parentB, "vault");
+  const targetChild = path.join(parentB, "child");
+  const rightContent = "---\ntype: note\n---\n# Right\nselectneedle right evidence\n";
+  for (const [rootPath, body] of [[wrongVault, "---\ntype: note\n---\n# Wrong\nselectneedle wrong evidence\n"], [rightVault, rightContent]]) {
+    fs.mkdirSync(path.join(rootPath, "wiki"), { recursive: true });
+    fs.writeFileSync(path.join(rootPath, "wiki/shared.md"), body);
+  }
+  fs.mkdirSync(targetChild);
+  fs.symlinkSync(targetChild, path.join(parentA, "alias"), "dir");
+  fs.writeFileSync(path.join(rightVault, "wiki/only-selected.md"), "right vault marker\n");
+  for (const rootPath of [wrongVault, rightVault]) {
+    execFileSync(python, ["-B", path.join(root, "scripts/bm25-index.py"), "build", "--vault", rootPath], { env: { ...process.env, ...baseEnv }, cwd });
+  }
+  const filesystemOrderVault = parentA + "/alias/../vault";
+  assert.notEqual(path.resolve(filesystemOrderVault), rightVault, "the fixture distinguishes lexical and filesystem resolution");
+  siblingVaults.push([filesystemOrderVault, rightContent, rightVault, ["wiki/only-selected.md", "wiki/shared.md"]]);
+
+  for (const [selectedVault, content, expectedVault, expectedPaths] of siblingVaults) {
     const cliCall = (operation, ...args) => JSON.parse(execFileSync(process.execPath, [launcher, operation, "--vault", selectedVault, "--json", ...args], { cwd, encoding: "utf8", env: { ...process.env, ...baseEnv } }));
     const cliCatalog = cliCall("catalog");
-    assert.deepEqual(cliCatalog.paths, ["wiki/shared.md"]);
-    const outlineInput = { vault: selectedVault, page: cliCatalog.paths[0] };
+    assert.deepEqual(cliCatalog.paths, expectedPaths);
+    const outlineInput = { vault: selectedVault, page: "wiki/shared.md" };
     const cliOutline = cliCall("outline", "--page", outlineInput.page);
     const readInput = { ...outlineInput, expectedHash: cliOutline.sourceHash, start: 0, end: content.length };
     const cliRead = cliCall("read", "--page", readInput.page, "--expected-hash", readInput.expectedHash, "--start", "0", "--end", String(content.length));
@@ -293,14 +315,14 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
     const cliSearch = JSON.parse(execFileSync(process.execPath, [launcher, "search", "selectneedle", "--vault", selectedVault, "--no-hybrid", "--filter-type", "note", "--json"], { cwd, encoding: "utf8", env: { ...process.env, ...baseEnv } }));
     const searchInput = { vault: selectedVault, query: "selectneedle", hybrid: false, filters: { type: "note" } };
     const expectedHash = createHash("sha256").update(content).digest("hex");
-    assert.equal(cliSearch.vault, fs.realpathSync(selectedVault));
+    assert.equal(cliSearch.vault, fs.realpathSync(expectedVault));
     assert.equal(cliSearch.results[0].readRef.expectedHash, expectedHash);
     const cliRef = cliSearch.results[0].readRef;
     const cliRefRead = cliCall("read", "--page", cliRef.page, "--expected-hash", cliRef.expectedHash, "--start", String(cliRef.start), "--end", String(cliRef.end), "--view", cliRef.view);
-    assert.match(cliRefRead.text, selectedVault === spacedVault ? /spaced evidence/ : /plain evidence/);
+    assert.match(cliRefRead.text, expectedVault === rightVault ? /right evidence/ : expectedVault === spacedVault ? /spaced evidence/ : /plain evidence/);
     for (const [label, result] of [["Pi", bridge("search", searchInput)], ["MCP", (await client.callTool("wiki_search", searchInput)).result.structuredContent]]) {
       assert.equal(result.ok, true, `${label} search: ${JSON.stringify(result)}`);
-      assert.equal(result.payload.vault, fs.realpathSync(selectedVault));
+      assert.equal(result.payload.vault, fs.realpathSync(expectedVault));
       const ref = result.payload.results[0].readRef;
       assert.equal(ref.expectedHash, expectedHash, `${label} binds the requested sibling`);
       const readParams = { ...ref, vault: selectedVault };

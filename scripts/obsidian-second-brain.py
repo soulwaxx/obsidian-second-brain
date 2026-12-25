@@ -60,7 +60,9 @@ def resolve_vault(explicit: str | None, config: dict[str, Any] | None) -> Path |
     path = Path(selected).expanduser()
     if not path.is_absolute():
         path = Path.cwd() / path
-    return Path(os.path.abspath(path)).resolve()
+    # Resolve explicit paths in filesystem order: a symlink can change where
+    # a following '..' leads. Keep existing env/config normalization intact.
+    return path.resolve() if explicit else Path(os.path.abspath(path)).resolve()
 
 
 def state_location(vault: Path, rel: Path | str, *subdirs: str) -> tuple[Path, str | None]:
