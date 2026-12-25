@@ -1020,6 +1020,13 @@ the new generation is published. To force a clean rebuild or recover after
 rolling back to an older package, run the package `build` command shown above;
 search and doctor do not migrate caches. Existing callers of `build` are unchanged.
 
+The primary v2 cache now includes an additive `contentDigest` binding its reusable
+content and history pointer. Older v2 caches without it remain readable by search,
+but the first explicit `update` rebuilds them rather than reusing their contents;
+subsequent builds and updates write the digest. The history sidecar remains bound
+by its checksum. This cache is derived, so rollback recovery is a full `build`,
+not a vault content migration.
+
 Current lexical/semantic inputs and excerpts mask only clear single-line
 strikethrough, leaving code fences, inline/indented code, quotes, frontmatter,
 escapes, link/HTML lines and ambiguous Markdown unchanged. Projection preserves

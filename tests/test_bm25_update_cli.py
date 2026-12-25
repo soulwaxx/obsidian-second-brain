@@ -1,6 +1,9 @@
 """CLI routing compatibility for explicit BM25 updates."""
 import contextlib
 import io
+import json
+import os
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -35,7 +38,7 @@ class UpdateCliTests(unittest.TestCase):
                  mock.patch.object(wiki_lifecycle, "retrieval_status", return_value={"token": "pending"}), \
                  mock.patch.object(wiki_lifecycle, "acknowledge_retrieval") as acknowledge, \
                  mock.patch.object(B, "build", return_value=3) as build, \
-                 mock.patch.object(B, "update", return_value=3, create=True) as update:
+                 mock.patch.object(B, "update", return_value=3) as update:
                 output = self.run_main([command, "--vault", str(self.vault)])
                 agreement.assert_called_once_with(self.vault, None)
                 (update if command == "update" else build).assert_called_once_with(self.vault, None)
@@ -49,7 +52,7 @@ class UpdateCliTests(unittest.TestCase):
         with mock.patch.object(config_contract, "selected_state_agreement", return_value=None) as agreement, \
              mock.patch.object(wiki_lifecycle, "retrieval_status", return_value={"token": "pending"}), \
              mock.patch.object(wiki_lifecycle, "acknowledge_retrieval") as acknowledge, \
-             mock.patch.object(B, "update", return_value=1, create=True) as update:
+             mock.patch.object(B, "update", return_value=1) as update:
             self.run_main(["update", "--vault", str(self.vault), "--index", str(output_path), "--config", str(config)])
             agreement.assert_called_once_with(self.vault, config)
             update.assert_called_once_with(self.vault, output_path)
@@ -60,7 +63,7 @@ class UpdateCliTests(unittest.TestCase):
             with self.subTest(disagreement=disagreement), \
                  mock.patch.object(config_contract, "selected_state_agreement", return_value=disagreement), \
                  mock.patch.object(wiki_lifecycle, "retrieval_status", return_value={}), \
-                 mock.patch.object(B, "update", side_effect=failure, create=True) as update, \
+                 mock.patch.object(B, "update", side_effect=failure) as update, \
                  contextlib.redirect_stderr(io.StringIO()) as err:
                 with self.assertRaises(SystemExit) as result:
                     self.run_main(["update", "--vault", str(self.vault)])
@@ -68,6 +71,105 @@ class UpdateCliTests(unittest.TestCase):
                 self.assertIn(disagreement or "fixture failure", err.getvalue())
                 if disagreement:
                     update.assert_not_called()
+
+
+class UpdateCliIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.vault = Path(self.temp.name).resolve()
+        (self.vault / "wiki").mkdir()
+        self.page = self.vault / "wiki/note.md"
+        self.page.write_text("# Apple\n~~hidden quince~~\ncurrent pear\n", encoding="utf-8")
+        self.index = self.vault / B.DEFAULT_INDEX
+        self.env = {**os.environ, "OBSIDIAN_AGENT_CONFIG": str(self.vault / "no-config.json")}
+
+    def cli(self, command, *, inject=None):
+        script = str(ROOT / "scripts/bm25-index.py")
+        if inject is None:
+            argv = [sys.executable, script]
+        else:
+            argv = [sys.executable, "-c", inject, script]
+        return subprocess.run([*argv, command, "--vault", str(self.vault)],
+                              capture_output=True, text=True, env=self.env)
+
+    def successful(self, command):
+        result = self.cli(command)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "Indexed 1 Markdown pages\n")
+
+    def assert_views(self, current, historical):
+        self.assertTrue(B.query(B.load_index(self.index), current))
+        self.assertTrue(B.query(B.load_index(self.index, historical=True), historical))
+
+    def test_build_legacy_cache_and_explicit_update_remain_compatible(self):
+        self.successful("build")
+        data = json.loads(self.index.read_text())
+        self.assertIn("contentDigest", data)
+        # An older v2 primary lacks the additive digest; its historical pointer stays intact.
+        data.pop("contentDigest")
+        self.index.write_bytes(B.bm25_history.encode_primary(data, data["history"]))
+        self.assert_views("pear", "quince")
+        self.page.write_text("# Banana\n~~old walnut~~\ncurrent peach\n", encoding="utf-8")
+        self.successful("update")
+        self.assertIn("contentDigest", json.loads(self.index.read_text()))
+        self.assert_views("peach", "walnut")
+        # Existing callers can still force a complete build after an update.
+        self.successful("build")
+        self.assert_views("peach", "walnut")
+
+    def test_missing_corrupt_and_incompatible_cache_fallback(self):
+        for damage in ("missing", "invalid-json", "digest", "incompatible", "history"):
+            with self.subTest(damage=damage):
+                self.successful("build")
+                data = json.loads(self.index.read_text())
+                if damage == "missing":
+                    self.index.unlink()
+                elif damage == "invalid-json":
+                    self.index.write_bytes(b"not json")
+                elif damage == "history":
+                    side = self.index.with_name(B.bm25_history.sidecar_name(self.index.name, data["history"]["slot"]))
+                    side.write_bytes(b"broken")
+                else:
+                    if damage == "digest":
+                        data["contentDigest"] = "0" * 64
+                    else:
+                        data["version"] = -1
+                        data["contentDigest"] = B._content_digest(data)
+                    self.index.write_bytes(B.bm25_history.encode_primary(data, data["history"]))
+                self.successful("update")
+                repaired = json.loads(self.index.read_text())
+                self.assertEqual(repaired["version"], B.INDEX_VERSION)
+                self.assertEqual(repaired["contentDigest"], B._content_digest(repaired))
+                self.assert_views("pear", "quince")
+
+    def test_interrupted_cli_update_preserves_generation_and_retry_recovers(self):
+        self.successful("build")
+        before = self.index.read_bytes()
+        data = json.loads(before)
+        active = self.index.with_name(B.bm25_history.sidecar_name(self.index.name, data["history"]["slot"]))
+        side_before = active.read_bytes()
+        self.page.write_text("# Banana\n~~old walnut~~\ncurrent peach\n", encoding="utf-8")
+        # Inject the interruption at the last replace while executing the real CLI entry point.
+        inject = """import os, runpy, sys
+real_replace = os.replace
+def fail_primary(src, dst, *args, **kwargs):
+    if dst == 'bm25.json':
+        raise OSError('simulated interruption')
+    return real_replace(src, dst, *args, **kwargs)
+os.replace = fail_primary
+sys.argv = sys.argv[1:]
+sys.path.insert(0, os.path.dirname(sys.argv[0]))
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        result = self.cli("update", inject=inject)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("bm25-index: simulated interruption", result.stderr)
+        self.assertEqual(self.index.read_bytes(), before)
+        self.assertEqual(active.read_bytes(), side_before)
+        self.assert_views("pear", "quince")
+        self.successful("update")
+        self.assert_views("peach", "walnut")
 
 
 if __name__ == "__main__":
