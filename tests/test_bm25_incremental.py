@@ -77,6 +77,36 @@ class IncrementalTests(unittest.TestCase):
                     build.assert_called_once()
                 self.compare()
 
+    def test_fallback_refuses_concurrent_replacement(self):
+        page = self.root / 'wiki/a.md'
+        page.write_text('# Original')
+        B.build(self.root)
+        replacement = self.index.with_name('replacement.json')
+        replacement.write_bytes(self.index.read_bytes())
+        real_read = B._reusable_index
+        def replace_then_fail(*args):
+            os.replace(replacement, self.index)
+            return real_read(*args)
+        with mock.patch.object(B, '_reusable_index', side_effect=replace_then_fail):
+            with self.assertRaisesRegex(ValueError, 'concurrent update'):
+                B.update(self.root)
+        self.assertTrue(B.query(B.load_index(self.index), 'original'))
+
+    def test_non_object_history_falls_back(self):
+        (self.root / 'wiki/a.md').write_text('# Apple')
+        B.build(self.root)
+        data = json.loads(self.index.read_bytes())
+        side = self.index.with_name(B.bm25_history.sidecar_name(self.index.name, data['history']['slot']))
+        payload = b'[]\n'
+        side.write_bytes(payload)
+        data['history'] = B.bm25_history.pointer(data['history']['slot'], payload)
+        data['contentDigest'] = B._content_digest(data)
+        self.index.write_bytes(B.bm25_history.encode_primary(data, data['history']))
+        with mock.patch.object(B, 'build', wraps=B.build) as build:
+            B.update(self.root)
+            build.assert_called_once()
+        self.compare()
+
     def test_interrupted_publication_keeps_both_old_views(self):
         page = self.root / 'wiki/a.md'
         page.write_text('# Apple\n~~hidden~~')

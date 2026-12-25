@@ -198,10 +198,14 @@ def output_identity(output):
         return None
 
 
-def build(root=Path("."), output=None):
+_IDENTITY_UNSET = object()
+
+
+def build(root=Path("."), output=None, *, _initial_identity=_IDENTITY_UNSET):
     root = Path(root).resolve()
     output = safe_output(root, output if output is not None else DEFAULT_INDEX)
-    initial_identity = output_identity(output)
+    initial_identity = (output_identity(output) if _initial_identity is _IDENTITY_UNSET
+                        else _initial_identity)
     source_stats = bm25_sources.scan(root, RESERVED)
     source_hashes = {}
     documents = {}
@@ -296,7 +300,7 @@ def update(root=Path("."), output=None):
             views.append({key: {word: dict(entries) for word, entries in data[key].items()}
                           for key in ("terms", "aliasTerms")})
     except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError):
-        return build(root, output)
+        return build(root, output, _initial_identity=initial_identity)
 
     source_stats = bm25_sources.scan(root, RESERVED)
     source_hashes = {}
