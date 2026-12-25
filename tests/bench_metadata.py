@@ -25,6 +25,8 @@ class Document:
     links: tuple
     frontmatter: object
     status: object
+    status_warning: object
+    frontmatter_error: object
     eligible: bool
 
 
@@ -39,7 +41,31 @@ def verified_bytes(path):
     after = fingerprint(path)
     if before != after:
         raise OSError("source changed while reading")
-    return hashlib.sha256(data).hexdigest(), after
+    return data, after
+
+
+def parse_page(data, path, relative, prefix):
+    # Match Path.read_text(encoding="utf-8-sig") including universal newlines,
+    # but parse the very bytes that were hashed, never a second file read.
+    text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    frontmatter = lint._parse_frontmatter(text)
+    masked = lint._mask_markdown_code(text, frontmatter.end_offset)
+    headings = set()
+    hierarchy = []
+    for match in lint._ATX_HEADING_RE.finditer(masked):
+        level = len(match.group(1))
+        name = lint._normalize_heading(match.group(2))
+        if not name:
+            continue
+        while hierarchy and hierarchy[-1][0] >= level:
+            hierarchy.pop()
+        hierarchy.append((level, name))
+        headings.add((name,))
+        for start in range(len(hierarchy)):
+            headings.add(tuple(item[1] for item in hierarchy[start:]))
+    blocks = frozenset(match.group(1).casefold() for match in lint._BLOCK_ID_RE.finditer(masked))
+    return lint._Page(relative, path, text, masked, frontmatter, frozenset(headings),
+                      blocks, relative == prefix or relative.startswith(f"{prefix}/"))
 
 
 class MetadataPrototype:
@@ -50,40 +76,66 @@ class MetadataPrototype:
         self.misses = 0
 
     def scan(self, root):
-        original_page = lint._page_metadata
         original_links = lint._parse_links
+        validator = lint._validator()
+        original_yaml = validator._parse_frontmatter_yaml
+        original_status = lint._status_outside_vocabulary
+        original_eligible = lint._orphan_candidate
         seen = set()
         by_page = {}
+        by_text = {}
+        by_data = {}
 
         def page_metadata(path, relative, prefix):
             key = (str(path), relative, prefix)
             seen.add(key)
-            digest, stat = verified_bytes(path)  # Hash even when the stat matches.
+            data_bytes, stat = verified_bytes(path)
+            digest = hashlib.sha256(data_bytes).hexdigest()  # Even when stat matches.
             doc = self.documents.get(key)
             if doc is None or doc.digest != digest or doc.stat != stat:
                 self.misses += 1
-                page = original_page(path, relative, prefix)
-                data, _ = lint._validator()._parse_frontmatter_yaml(page.text)
+                page = parse_page(data_bytes, path, relative, prefix)
+                data, error = original_yaml(page.text)
                 links = tuple(original_links(page))
-                # _page_metadata reads separately; reject a changing source rather
-                # than attach parsed metadata to a different verified snapshot.
-                if verified_bytes(path) != (digest, stat):
-                    raise OSError("source changed while parsing")
-                doc = Document(digest, stat, page, links, data,
-                               data.get("status") if isinstance(data, dict) else None,
-                               lint._orphan_candidate(page, prefix))
+                status = data.get("status") if isinstance(data, dict) else None
+                warning = original_status(data) if isinstance(data, dict) else None
+                doc = Document(digest, stat, page, links, data, status, warning,
+                               error, original_eligible(page, prefix))
                 self.documents[key] = doc
             else:
                 self.hits += 1
             by_page[id(doc.page)] = doc
+            by_text[id(doc.page.text)] = doc
+            if isinstance(doc.frontmatter, dict):
+                by_data[id(doc.frontmatter)] = doc
             return doc.page
 
         def parse_links(page):
             doc = by_page.get(id(page))
             return list(doc.links) if doc is not None else original_links(page)
 
+        def parse_yaml(text):
+            doc = by_text.get(id(text))
+            if doc is not None and doc.page.text is text:
+                return doc.frontmatter, doc.frontmatter_error
+            return original_yaml(text)
+
+        def status_warning(data):
+            doc = by_data.get(id(data))
+            return doc.status_warning if doc is not None and doc.frontmatter is data else original_status(data)
+
+        def orphan_candidate(page, prefix):
+            doc = by_page.get(id(page))
+            if doc is not None and doc.page is page:
+                return doc.eligible
+            return original_eligible(page, prefix)
+
         try:
-            with patch.object(lint, "_page_metadata", page_metadata), patch.object(lint, "_parse_links", parse_links):
+            with (patch.object(lint, "_page_metadata", page_metadata),
+                  patch.object(lint, "_parse_links", parse_links),
+                  patch.object(validator, "_parse_frontmatter_yaml", parse_yaml),
+                  patch.object(lint, "_status_outside_vocabulary", status_warning),
+                  patch.object(lint, "_orphan_candidate", orphan_candidate)):
                 return lint.lint_vault(root, as_of="2026-01-01")
         finally:
             self.documents = {key: doc for key, doc in self.documents.items() if key in seen}

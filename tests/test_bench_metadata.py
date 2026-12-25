@@ -68,18 +68,60 @@ class MetadataParityTests(unittest.TestCase):
         self.parity()
         self.assertFalse(self.cache.documents)
 
-    def test_source_changes_during_parse_are_not_cached(self):
-        path = self.write("a.md", "---\ntype: concept\n---\n# Original\n")
-        original = bench.lint._page_metadata
-        def mutate(*args):
-            page = original(*args)
-            path.write_text("---\ntype: concept\n---\n# Changed\n")
+    def test_aba_during_parse_uses_hashed_buffer(self):
+        path = self.write("a.md", "---\ntype: concept\nstatus: draft\n---\n# Original\n")
+        initial = path.read_bytes()
+        original_parse = bench.parse_page
+        def mutate(data, *args):
+            path.write_text("---\ntype: concept\nstatus: stable\n---\n# Changed!\n")
+            page = original_parse(data, *args)
+            path.write_bytes(initial)
             return page
-        with patch.object(bench.lint, "_page_metadata", side_effect=mutate):
+        with patch.object(bench, "parse_page", side_effect=mutate):
+            report = self.cache.scan(self.root)
+        doc = next(iter(self.cache.documents.values()))
+        self.assertIn(("original",), doc.page.headings)
+        self.assertEqual(doc.status, "draft")
+        self.assertEqual(doc.digest, bench.hashlib.sha256(initial).hexdigest())
+        self.assertEqual(report, bench.lint.lint_vault(self.root, as_of="2026-01-01"))
+
+    def test_buffer_decoding_matches_reference(self):
+        path = self.root / "wiki" / "a.md"
+        path.write_bytes(b"\xef\xbb\xbf---\r\ntype: concept\r\nstatus: draft\r\n---\r\n# Title\rtext\r")
+        self.parity()
+        self.parity()
+
+    def test_changed_fingerprint_during_read_reports_error(self):
+        self.write("a.md", "---\ntype: concept\n---\n# Title\n")
+        with patch.object(bench, "fingerprint", side_effect=[(1, 2, 3, 4, 5), (1, 2, 3, 4, 6)]):
             report = self.cache.scan(self.root)
         self.assertEqual(len(report["read_errors"]), 1)
         self.assertFalse(self.cache.documents)
         self.parity()
+
+    def test_warm_metadata_reused_and_edit_parity(self):
+        path = self.write("a.md", "---\ntype: concept\nstatus: unusual\nresource: missing.md\n---\n# Title\ntext\n")
+        self.parity()
+        validator = bench.lint._validator()
+        with (patch.object(bench, "parse_page", wraps=bench.parse_page) as page,
+              patch.object(validator, "_parse_frontmatter_yaml", wraps=validator._parse_frontmatter_yaml) as yaml,
+              patch.object(bench.lint, "_status_outside_vocabulary", wraps=bench.lint._status_outside_vocabulary) as status,
+              patch.object(bench.lint, "_orphan_candidate", wraps=bench.lint._orphan_candidate) as eligible):
+            warm = self.cache.scan(self.root)
+            self.assertEqual((page.call_count, yaml.call_count, status.call_count, eligible.call_count), (0, 0, 0, 0))
+        self.assertEqual(warm, bench.lint.lint_vault(self.root, as_of="2026-01-01"))
+        self.assertEqual(warm["status_out_of_vocabulary"][0]["status"], "unusual")
+        self.assertEqual(warm["orphans"], [{"path": "wiki/a.md"}])
+        path.write_text("---\ntype: concept\nstatus: stable\nresource: target.md\n---\n# Changed\n[[target]]\n")
+        self.write("target.md", "---\ntype: concept\n---\n# Target\ntext\n")
+        edited = self.parity()
+        self.assertFalse(edited["status_out_of_vocabulary"])
+        self.assertNotIn({"path": "wiki/target.md"}, edited["orphans"])
+        meta = self.root / "wiki" / "meta"
+        meta.mkdir()
+        path.rename(meta / "a.md")
+        moved = self.parity()
+        self.assertNotIn({"path": "wiki/meta/a.md"}, moved["orphans"])
 
     def test_small_benchmark(self):
         result = bench.run(4, 2)

@@ -18,19 +18,26 @@ SHA-256 of source bytes, device/inode/size/mtime/ctime fingerprint, lint's parse
 page (including frontmatter, masked text, headings and block IDs), parsed links,
 frontmatter data, status and orphan eligibility. Every scan rereads and hashes
 all Markdown sources, including when their fingerprints match. A changed hash or
-fingerprint rebuilds the record. The original parser reads separately; a second
-hash and fingerprint must match before publishing a new record. A detected
-change during construction becomes the existing lint read-error path. Deleted
-files are removed from the cache. Nothing is serialized or added to runtime.
+fingerprint rebuilds the record. The digest and parsed page are derived from the
+same single byte buffer; decoding mirrors lint's UTF-8 BOM and universal-newline
+handling. Fingerprints before and after the read must match, or the existing lint
+read-error path is used. Even an A→B→A change while parsing cannot attach B's
+metadata to A's digest: parsing never rereads the file. Deleted files are removed
+from the cache. Nothing is serialized or added to runtime.
 
-Only per-document parsing and link extraction are reused. The real lint engine
-still walks the entire tree, constructs a fresh resolver and recomputes all
+The prototype supplies the cached frontmatter parse, status-vocabulary result,
+orphan eligibility and parsed links to lint on warm scans. A focused test spies on
+the underlying parsers and computations to establish that they are not called
+for an unchanged page, and compares complete reports to the unmodified reference
+after frontmatter, status, link and eligibility-affecting edits. The real lint
+engine still walks the entire tree, constructs a fresh resolver and recomputes
 cross-page link resolution, incoming links, categories, configuration,
-provenance and the complete report on every scan. The benchmark compares the
-entire report to unmodified `lint_vault`, with a fixed audit date. Tests cover
-heading and alias changes, deleted and reintroduced targets, ambiguity from a
-new target, same-fingerprint changed bytes, and source mutation during parsing.
-They do not prove parity for every input or concurrent edit. As with the
+provenance and the complete report on every scan. Comparisons use a fixed audit
+date. Tests also cover heading and alias changes, deleted and reintroduced
+targets, ambiguity, same-fingerprint changed bytes, a simulated A→B→A change,
+read-time fingerprint changes and BOM/newline handling.
+
+These tests do not prove parity for every input or concurrent edit. As with the
 reference scan, a file can change after verification; there is no atomic vault
 snapshot. The prototype does not safely serve concurrent calls, and assumes its
 private cached records are not externally modified. It does not validate
@@ -61,11 +68,11 @@ pages and seven warm iterations (individual times, seconds):
 
 | Scan | Times | Median |
 | --- | --- | --- |
-| Full lint | 0.085374, 0.084728, 0.084405, 0.084125, 0.083591, 0.083804, 0.084423 | 0.084405 |
-| Shared metadata | 0.045218, 0.045745, 0.046316, 0.045335, 0.044689, 0.044452, 0.045177 | 0.045218 |
+| Full lint | 0.081207, 0.081321, 0.084033, 0.083528, 0.083415, 0.083119, 0.086992 | 0.083415 |
+| Shared metadata | 0.015752, 0.015384, 0.020134, 0.019456, 0.019148, 0.018876, 0.017188 | 0.018876 |
 
-The warm median was approximately **46% lower** in this run. Cold prototype:
-0.134078 s; one-target-edit prototype: 0.045465 s. Across all prototype scans,
+The warm median was approximately **77% lower** in this run. Cold prototype:
+0.091406 s; one-target-edit prototype: 0.017263 s. Across all prototype scans,
 there were 2,399 hits and 301 misses. Complete reports matched the reference
 in all comparisons. These numbers characterize only this generated workload and
 machine, not real vaults, large documents, cold storage, concurrent operation,
