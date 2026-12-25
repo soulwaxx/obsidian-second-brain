@@ -275,9 +275,13 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
   // another vault with the same page path differs only by a trailing space.
   const exactVault = path.join(tmp, "trailing-vault");
   const spacedVault = exactVault + " ";
-  for (const [selectedVault, content] of [[exactVault, "# Plain\nplain evidence\n"], [spacedVault, "# Spaced\nspaced evidence\n"]]) {
+  const siblingVaults = [[exactVault, "---\ntype: note\n---\n# Plain\nselectneedle plain evidence\n"], [spacedVault, "---\ntype: note\n---\n# Spaced\nselectneedle spaced evidence\n"]];
+  for (const [selectedVault, content] of siblingVaults) {
     fs.mkdirSync(path.join(selectedVault, "wiki"), { recursive: true });
     fs.writeFileSync(path.join(selectedVault, "wiki/shared.md"), content);
+    execFileSync(python, ["-B", path.join(root, "scripts/bm25-index.py"), "build", "--vault", selectedVault], { env: { ...process.env, ...baseEnv }, cwd });
+  }
+  for (const [selectedVault, content] of siblingVaults) {
     const cliCall = (operation, ...args) => JSON.parse(execFileSync(process.execPath, [launcher, operation, "--vault", selectedVault, "--json", ...args], { cwd, encoding: "utf8", env: { ...process.env, ...baseEnv } }));
     const cliCatalog = cliCall("catalog");
     assert.deepEqual(cliCatalog.paths, ["wiki/shared.md"]);
@@ -286,6 +290,25 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
     const readInput = { ...outlineInput, expectedHash: cliOutline.sourceHash, start: 0, end: content.length };
     const cliRead = cliCall("read", "--page", readInput.page, "--expected-hash", readInput.expectedHash, "--start", "0", "--end", String(content.length));
     assert.equal(cliRead.text, content);
+    const cliSearch = JSON.parse(execFileSync(process.execPath, [launcher, "search", "selectneedle", "--vault", selectedVault, "--no-hybrid", "--filter-type", "note", "--json"], { cwd, encoding: "utf8", env: { ...process.env, ...baseEnv } }));
+    const searchInput = { vault: selectedVault, query: "selectneedle", hybrid: false, filters: { type: "note" } };
+    const expectedHash = createHash("sha256").update(content).digest("hex");
+    assert.equal(cliSearch.vault, fs.realpathSync(selectedVault));
+    assert.equal(cliSearch.results[0].readRef.expectedHash, expectedHash);
+    const cliRef = cliSearch.results[0].readRef;
+    const cliRefRead = cliCall("read", "--page", cliRef.page, "--expected-hash", cliRef.expectedHash, "--start", String(cliRef.start), "--end", String(cliRef.end), "--view", cliRef.view);
+    assert.match(cliRefRead.text, selectedVault === spacedVault ? /spaced evidence/ : /plain evidence/);
+    for (const [label, result] of [["Pi", bridge("search", searchInput)], ["MCP", (await client.callTool("wiki_search", searchInput)).result.structuredContent]]) {
+      assert.equal(result.ok, true, `${label} search: ${JSON.stringify(result)}`);
+      assert.equal(result.payload.vault, fs.realpathSync(selectedVault));
+      const ref = result.payload.results[0].readRef;
+      assert.equal(ref.expectedHash, expectedHash, `${label} binds the requested sibling`);
+      const readParams = { ...ref, vault: selectedVault };
+      const readResult = label === "Pi" ? bridge("read", readParams) : (await client.callTool("wiki_read", readParams)).result.structuredContent;
+      assert.equal(readResult.ok, true, `${label} search readRef is readable`);
+      assert.equal(readResult.payload.sourceHash, expectedHash);
+      assert.equal(readResult.payload.text, cliRefRead.text);
+    }
     for (const [tool, operation, input, expected] of [
       ["wiki_catalog", "catalog", { vault: selectedVault }, cliCatalog],
       ["wiki_outline", "outline", outlineInput, cliOutline],

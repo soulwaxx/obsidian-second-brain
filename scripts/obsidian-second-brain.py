@@ -46,9 +46,13 @@ def config_path(explicit: str | None) -> Path:
 
 
 def resolve_vault(explicit: str | None, config: dict[str, Any] | None) -> Path | None:
-    selected = explicit or os.environ.get("OBSIDIAN_VAULT_PATH")
-    if isinstance(selected, str):
-        selected = selected.strip() or None
+    # An explicit argument names a filesystem path, not a whitespace-padded setting.
+    # Keep environment and config selection semantics unchanged.
+    selected = explicit
+    if not selected:
+        selected = os.environ.get("OBSIDIAN_VAULT_PATH")
+        if isinstance(selected, str):
+            selected = selected.strip() or None
     if selected is None and config and isinstance(config.get("vaultPath"), str):
         selected = config["vaultPath"]
     if not selected:
