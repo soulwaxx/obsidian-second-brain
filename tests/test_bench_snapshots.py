@@ -59,6 +59,38 @@ class SnapshotExperimentTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     bench.snapshot(self.vault, method)
 
+    def test_hybrid_reused_page_changed_before_final_scan_is_rejected(self):
+        start = bench.snapshot(self.vault, 'hybrid')
+        class TrackingBaseline(dict):
+            def __init__(self, values):
+                super().__init__(values)
+                self.reads = []
+
+            def __getitem__(self, key):
+                self.reads.append(key)
+                return super().__getitem__(key)
+
+        baseline = TrackingBaseline(start)
+        original_scan = bench.SOURCES.scan
+        scans = []
+        def racing_scan(root, reserved):
+            if scans:
+                # The hybrid loop has reused the unchanged fingerprint and hash.
+                self.a.write_text(page('changed between the two scans'))
+            scanned = original_scan(root, reserved)
+            scans.append(scanned)
+            return scanned
+
+        with mock.patch.object(bench.SOURCES, 'scan', side_effect=racing_scan), \
+             mock.patch.object(bench.SOURCES, 'read_source', wraps=bench.SOURCES.read_source) as read:
+            with self.assertRaisesRegex(ValueError, 'index sources changed while reading'):
+                bench.snapshot(self.vault, 'hybrid', baseline)
+        self.assertEqual(len(scans), 2)
+        self.assertEqual(scans[0]['wiki/a.md'], start['wiki/a.md'][0])
+        self.assertNotEqual(scans[1]['wiki/a.md'], scans[0]['wiki/a.md'])
+        self.assertEqual(baseline.reads.count('wiki/a.md'), 2)
+        read.assert_not_called()
+
     def test_lifecycle_reporting_and_session_isolation(self):
         owner = 'fixture-run'
         # Avoid host Git/config and use an isolated lifecycle directory inside the temporary vault.
