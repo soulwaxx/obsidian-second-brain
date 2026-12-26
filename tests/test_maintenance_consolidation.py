@@ -1,0 +1,55 @@
+"""Standalone tests for the pure consolidation candidate heuristics."""
+import copy
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+from maintenance_consolidation import findings
+
+
+def page(body):
+    return {'text': '---\ntype: note\n---\n' + body, 'body': body,
+            'meta': {'type': 'note'}, 'links': [], 'missing': 0}
+
+
+class ConsolidationTests(unittest.TestCase):
+    def test_normal_reference_and_false_positives(self):
+        body = '# Reference\n## Overview\nCurrent text.\n## History\nOne prior fact.\n## Examples\n2025-01-01 was a date.\n'
+        self.assertEqual(list(findings({'wiki/reference.md': page(body)})), [])
+        body = '## Update 2025-01-01\na\n## Update 2025-01-01\nb\n## Update 2025-99-99\nc\n'
+        self.assertEqual(list(findings({'wiki/dates.md': page(body)})), [])
+        body = '## 2025-01-01 release\na\n## 2025-02-01 release\nb\n## 2025-03-01 release\nc\n'
+        self.assertEqual(list(findings({'wiki/releases.md': page(body)})), [])
+
+    def test_code_does_not_count(self):
+        body = ('```md\n' + ('## Update 2025-01-01\n' * 10000) + '```\n'
+                + '    ## Update 2025-02-01\n    ## Update 2025-03-01\n')
+        self.assertEqual(list(findings({'wiki/code.md': page(body)})), [])
+        self.assertEqual(list(findings({'wiki/unclosed.md': page('~~~\n' + body)})), [])
+
+    def test_signals_and_contract_are_deterministic_and_pure(self):
+        updates = ''.join('## Update 2025-0%d-01\n%s\n' % (n, 'past\n' * 4) for n in range(1, 4))
+        pages = {'wiki/z.md': page(updates), 'wiki/a.md': page(('long prose ' * 3000) + '\n' + '## Same\nx\n' * 3)}
+        original = copy.deepcopy(pages)
+        result = list(findings(pages))
+        self.assertEqual(pages, original)
+        self.assertEqual([(r['page'], r['code']) for r in result], [
+            ('wiki/a.md', 'long-page'), ('wiki/a.md', 'repeated-headings'),
+            ('wiki/z.md', 'dated-updates'), ('wiki/z.md', 'historical-density')])
+        for finding in result:
+            self.assertEqual(set(finding), {'page', 'type', 'severity', 'code', 'message'})
+            self.assertEqual(finding['type'], 'consolidation')
+            self.assertIn(finding['severity'], {'info', 'warning'})
+            self.assertLess(len(finding['message']), 200)
+            self.assertNotIn('past', finding['message'])
+        self.assertEqual(result, list(findings(pages)))
+
+    def test_historical_scope_ends_at_peer_heading(self):
+        body = ('## History\nold\n## Prior\nold\n## Archive\nold\n'
+                '## Current\n' + 'current\n' * 20)
+        self.assertNotIn('historical-density', [r['code'] for r in findings({'wiki/a.md': page(body)})])
+
+
+if __name__ == '__main__':
+    unittest.main()
