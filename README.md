@@ -1,8 +1,8 @@
 # obsidian-second-brain
 
-Maintain an [Open Knowledge Format (OKF) v0.3](skills/wiki/SKILL.md) wiki in an
+Maintain an [Open Knowledge Format (OKF) v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/dfef2d1572aba0f9a1b7d305f6cf02836b62cce1/SPEC.md) wiki in an
 Obsidian vault from Claude Code or Pi, without moving the agent out of its
-current repository. The package supplies a wiki skill, destination-based file
+current repository. The package supplies a [wiki skill](skills/wiki/SKILL.md), destination-based file
 protection, lifecycle maintenance, and local retrieval tools.
 
 **The package never commits, pulls, pushes, or syncs.** Who does is the vault's
@@ -14,8 +14,7 @@ usable while Obsidian is closed; with `obsidian-git`, automatic sync requires th
 running app and plugin.
 
 The vault remains yours. Setup previews proposed changes before confirmation,
-preserves existing notes and unrelated settings, and refuses conflicts. See
-[NOTICE.md](NOTICE.md) and [LICENSE](LICENSE) for attribution and license terms.
+preserves existing notes and unrelated settings, and refuses conflicts.
 
 ## Requirements
 
@@ -553,3 +552,9 @@ Require **CI passed** and **PR title passed** in the main ruleset. Publishing
 refuses direct pushes and mismatched or expired verification evidence. See
 [CI/CD maintenance](docs/ci-cd.md) for rollout, locked release tools, the temporary
 critical-blocking audit policy, and recovery of partially published tags.
+
+## License and attribution
+
+[MIT](LICENSE). The wiki skill, references and middleware include adaptations
+of [AgriciDaniel/claude-obsidian](https://github.com/AgriciDaniel/claude-obsidian).
+See [NOTICE.md](NOTICE.md) for source credits and redistribution guidance.

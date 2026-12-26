@@ -328,6 +328,11 @@ class FrameworkTests(ConnectCase):
         self.assertTrue(all(item["op"] == "unchanged" for item in again["plan"]["files"]))
         self.assertTrue(any("not connected" in note for note in again["notes"]))
 
+    def test_portable_wiki_includes_license(self):
+        self.apply("fixture-json")
+        notice = self.json_dir / "skills/wiki/references/license.md"
+        self.assertEqual(notice.read_bytes(), (ROOT / "LICENSE").read_bytes())
+
     def test_remove_deletes_files_connect_created(self):
         self.apply("fixture-json")
         self.apply("fixture-json", extra=("--remove",))

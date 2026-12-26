@@ -18,10 +18,8 @@ know the vault pass `--wiki <vault>/wiki`.
 Usage:
     validate.py <path-to-.md-file> [--wiki <wiki-dir>] [--existing]
 
-`--existing` validates a page that is already in the bundle: a `.md` file
-without frontmatter or without `type` is not a concept (OKF §3.2) and is
-reported as a warning instead of an error. Without it (the write path) such a
-page is refused.
+For existing Markdown files, `--existing` warns when YAML frontmatter or its
+`type` field is missing (OKF §3.2). The write path rejects such pages.
 
 Exit codes:
     0: valid OKF frontmatter (warnings may be present)

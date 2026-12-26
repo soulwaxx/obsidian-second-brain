@@ -5,6 +5,7 @@
   "plugins": [
     {
       "name": "obsidian-second-brain",
+      "license": "MIT",
       "source": {
         "source": "npm",
         "package": "@soulwaxx/obsidian-second-brain"

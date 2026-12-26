@@ -3,6 +3,8 @@
   "description": "Obsidian wiki lifecycle and OKF skill for Claude Code",
   "version": "0.1.0",
   "author": { "name": "soulwaxx" },
+  "license": "MIT",
+  "repository": "https://github.com/soulwaxx/obsidian-second-brain",
   "mcpServers": {
     "obsidian-wiki": {
       "command": "node",
