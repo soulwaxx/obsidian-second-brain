@@ -92,6 +92,89 @@ class MaintenanceTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "findings limit"):
                 maintenance.report(self.vault)
 
+    def test_flat_thousand_pages(self):
+        for number in range(998):
+            self.write(f"p{number:04}.md", "---\ntype: concept\n---\nbody\n")
+        result, output = self.cli("--type", "hub")
+        self.assertEqual(result.returncode, 0, result.stderr or output)
+        self.assertTrue(output["findings"])
+
+    def test_relative_markdown_does_not_fall_back(self):
+        self.write("sub/h.md", "---\ntype: hub\nlast_updated: 2020-01-01\n---\n[x](./b.md) [y](../absent.md)\n")
+        self.write("elsewhere/absent.md", "---\ntype: concept\n---\n")
+        pages, _ = maintenance.scan(self.vault)
+        self.assertEqual(pages["wiki/sub/h.md"]["links"], [])
+        self.assertEqual(pages["wiki/sub/h.md"]["missing"], 2)
+        self.write("sub/b.md", "---\ntype: concept\n---\n")
+        self.write("absent.md", "---\ntype: concept\n---\n")
+        pages, _ = maintenance.scan(self.vault)
+        self.assertEqual(pages["wiki/sub/h.md"]["links"], ["wiki/absent.md", "wiki/sub/b.md"])
+        self.assertEqual(pages["wiki/sub/h.md"]["missing"], 0)
+
+    def test_index_type_invalid_unquoted_timestamp(self):
+        self.write("authored.md", "---\ntype: index\nlast_updated: 2026-02-30\n---\n[[b]]\n")
+        result, output = self.cli("--type", "hub", "--page", "wiki/authored.md")
+        self.assertEqual(result.returncode, 0, result.stderr or output)
+        self.assertEqual([f["code"] for f in output["findings"]], ["hub-date-unavailable"])
+        self.write("b.md", "---\ntype: concept\nlast_updated: 2026-02-30\n---\n")
+        self.write("authored.md", "---\ntype: index\nlast_updated: 2020-01-01\n---\n[[b]]\n")
+        _, output = self.cli("--type", "hub", "--page", "wiki/authored.md")
+        self.assertEqual([f["code"] for f in output["findings"]], ["hub-date-unavailable"])
+
+    def test_link_work_only_for_hubs(self):
+        self.write("b.md", "---\ntype: concept\n---\n" + "[[x]] [y](z.md) " * 1000)
+        original = maintenance.LINT._parse_links
+        with mock.patch.object(maintenance.LINT, "_parse_links", wraps=original) as parse:
+            maintenance.report(self.vault, kind="hub")
+            self.assertEqual([call.args[0].path for call in parse.call_args_list], ["wiki/a.md"])
+        with mock.patch.object(maintenance.LINT, "_parse_links", wraps=original) as parse:
+            maintenance.report(self.vault, kind="relationship")
+            parse.assert_not_called()
+
+    def test_overlap_work_is_linear(self):
+        lint = maintenance.LINT
+        counter = [0]
+        class Span(tuple):
+            def __getitem__(self, key):
+                counter[0] += 1
+                return super().__getitem__(key)
+            def __iter__(self):
+                counter[0] += 1
+                return super().__iter__()
+        class Match:
+            def __init__(self, match):
+                self.match = match
+            def __getattr__(self, name):
+                return getattr(self.match, name)
+            def span(self):
+                return Span(self.match.span())
+        class Pattern:
+            def finditer(self, text):
+                return (Match(match) for match in original.finditer(text))
+        original = lint._WIKILINK_RE
+        count = 1000
+        text = " ".join(f"[[w{i}]] [m](p{i}.md)" for i in range(count))
+        fm = lint._Frontmatter(False, frozenset(), (), 0)
+        page = lint._Page("wiki/a.md", self.vault / "wiki/a.md", text, text, fm, frozenset(), frozenset(), True)
+        with mock.patch.object(lint, "_WIKILINK_RE", Pattern()):
+            links = lint._parse_links(page)
+        self.assertEqual(len(links), count * 2)
+        self.assertLess(counter[0], count * 4)
+
+    def test_missing_markdown_dependency(self):
+        for json_mode in (True, False):
+            command = [sys.executable, "-S", "-B", str(CLI), "maintenance", "--vault", str(self.vault)]
+            if json_mode:
+                command.append("--json")
+            result = subprocess.run(command, env=self.env, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            message = json.loads(result.stdout)["error"] if json_mode else result.stderr
+            self.assertIn("markdown-it-py", message)
+            self.assertIn("pip install", message)
+            self.assertNotIn("Traceback", result.stderr)
+            if json_mode:
+                self.assertEqual(json.loads(result.stdout)["code"], "dependency-missing")
+
     def test_invalid_inputs_and_limits(self):
         for args in (("--limit", "0"), ("--limit", "101"), ("--offset", "1"), ("--scope", "wiki/../x"),
                      ("--page", "wiki/index.md"), ("--expected-snapshot", "x"), ("--type", "other"), ("--severity", "error")):

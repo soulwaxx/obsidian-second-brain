@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import posixpath
 from pathlib import Path
 import re
 import sys
@@ -22,6 +23,9 @@ MAX_BYTES = 16 * 1024 * 1024
 MAX_FILE_BYTES = 256 * 1024
 MAX_FINDINGS = 10000
 MAX_MESSAGE = 1000
+# Two reads per page, each checking the terminal siblings twice. Reserve
+# another million entries for parent-directory checks and unrelated siblings.
+MAX_SIBLING_ENTRIES = 4 * MAX_PAGES * MAX_PAGES + 1000000
 MODULES = (maintenance_consolidation, maintenance_hubs, maintenance_relationships)
 TYPES = ("consolidation", "hub", "relationship")
 
@@ -33,7 +37,7 @@ class Budget:
 
     def entry(self):
         self.entries += 1
-        if self.entries > 2000000:
+        if self.entries > MAX_SIBLING_ENTRIES:
             raise ValueError("maintenance scan entry limit exceeded")
 
     def file_size(self, size):
@@ -44,7 +48,30 @@ class Budget:
         self.bytes_left -= size
 
 
-def scan(vault):
+def _metadata(text, validator):
+    meta, error = validator._parse_frontmatter_yaml(text)
+    if not error:
+        return meta if isinstance(meta, dict) else {}
+    # Invalid unquoted YAML timestamps raise during construction. Retry with
+    # the same duplicate-key-safe loader but retain timestamp scalars as text;
+    # malformed YAML and all other invalid values still fail closed.
+    span, span_error = validator._frontmatter_span(text)
+    if span_error:
+        return {}
+    source = text[span[0]:span[1]]
+    if re.search(r"(?m)^\.\.\.[ \t]*(?:\r?\n|$)", source):
+        return {}
+    class TimestampTextLoader(validator._UniqueKeyLoader):
+        pass
+    TimestampTextLoader.add_constructor("tag:yaml.org,2002:timestamp", lambda loader, node: loader.construct_scalar(node))
+    try:
+        meta = validator.yaml.load(source, Loader=TimestampTextLoader)
+    except (validator.yaml.YAMLError, ValueError):
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def scan(vault, *, include_links=True):
     paths, offset, snapshot = [], 0, None
     while True:
         result = wiki_catalog.catalog(vault, limit=100, offset=offset, expected_snapshot=snapshot)
@@ -65,19 +92,32 @@ def scan(vault):
         raw, digest = retrieval_reads.read_snapshot(vault, path, budget=budget)
         text = raw.decode("utf-8-sig")
         fm = LINT._parse_frontmatter(text)
-        meta, error = validator._parse_frontmatter_yaml(text)
-        if error or not isinstance(meta, dict):
-            meta = {}
-        masked = LINT._mask_markdown_code(text, fm.end_offset)
+        meta = _metadata(text, validator)
+        if not fm.aliases:
+            aliases = []
+            for key in ("alias", "aliases"):
+                value = meta.get(key)
+                if isinstance(value, str):
+                    aliases.append(value)
+                elif isinstance(value, list):
+                    aliases.extend(item for item in value if isinstance(item, str))
+            fm = LINT._Frontmatter(fm.present, fm.fields, tuple(sorted(set(aliases))), fm.end_offset)
+        masked = LINT._mask_markdown_code(text, fm.end_offset) if include_links and meta.get("type") in ("hub", "index") else ""
         parsed[path] = LINT._Page(path, vault / path, text, masked, fm, frozenset(), frozenset(), True)
         pages[path] = {"text": text, "body": text[fm.end_offset:], "meta": meta, "links": [], "missing": 0}
         hashes.append((path, digest))
     targets = [LINT._Target(path, vault / path, parsed[path]) for path in paths]
     resolver = LINT._Resolver(targets, "wiki")
     for path in paths:
+        if not include_links or pages[path]["meta"].get("type") not in ("hub", "index"):
+            continue
         links = set()
         for link in LINT._parse_links(parsed[path]):
-            candidates = resolver.resolve(link)
+            if link.markdown_relative and link.file_part.startswith(("./", "../")):
+                relative = posixpath.normpath(posixpath.join(posixpath.dirname(path), link.file_part))
+                candidates = resolver._exact(relative) if relative.startswith("wiki/") else []
+            else:
+                candidates = resolver.resolve(link)
             if len(candidates) == 1:
                 links.add(candidates[0].path)
             else:
@@ -112,7 +152,7 @@ def report(vault, *, page=None, scope=None, kind=None, severity=None, limit=10, 
         raise ValueError("invalid snapshot")
     if offset and expected_snapshot is None:
         raise ValueError("continuation requires expected snapshot")
-    pages, hashes = scan(vault)
+    pages, hashes = scan(vault, include_links=kind in (None, "hub"))
     findings = []
     for module, expected_type in zip(MODULES, TYPES):
         for item in module.findings(pages):

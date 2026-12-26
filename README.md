@@ -20,7 +20,7 @@ preserves existing notes and unrelated settings, and refuses conflicts.
 
 Supported platforms: macOS and Linux.
 
-- Claude Code or Pi; Python 3.14 or newer with PyYAML; markdown-it-py for evidence reports, outlines, and section-selected reads.
+- Claude Code or Pi; Python 3.14 or newer with PyYAML; markdown-it-py for maintenance and evidence reports, outlines, and section-selected reads.
 - Node.js 18 or newer for the package CLI launcher. Use a supported Node.js LTS
   release; Node 18 is end-of-life. Pi has its own Node.js requirement, which can
   be higher than this package minimum.
@@ -44,7 +44,7 @@ python3 -m venv "$HOME/.venvs/obsidian-second-brain"
 python3 -m pip install -r requirements.txt
 ```
 
-`markdown-it-py` is used by `evidence-report`, `outline`, and section-selected
+`markdown-it-py` is used by `maintenance`, `evidence-report`, `outline`, and section-selected
 `read` commands. Doctor, search, and explicit-span reads do not require it. If a
 parser-dependent command cannot import it, the CLI prints an installation
 instruction instead of silently using incomplete Markdown scanning.

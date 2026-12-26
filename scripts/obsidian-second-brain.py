@@ -1336,8 +1336,20 @@ def main() -> int:
         module = load_source("wiki_cli_index_adopt", str(Path(__file__).with_name("index_adopt.py")))
         return module.main(sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault)
     if sys.argv[1:2] == ["maintenance"]:
-        return load_source("wiki_cli_maintenance", str(Path(__file__).with_name("maintenance.py"))).main(
-            sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault, load_config=load_config)
+        try:
+            module = load_source("wiki_cli_maintenance", str(Path(__file__).with_name("maintenance.py")))
+        except ModuleNotFoundError as exc:
+            if exc.name not in {"markdown_it", "mdurl"}:
+                raise
+            message = ("maintenance requires markdown-it-py; install it with "
+                       "python3 -m pip install 'markdown-it-py>=4.2.0,<5' "
+                       "or install the package's requirements.txt")
+            if "--json" in sys.argv[2:]:
+                print(json.dumps({"code": "dependency-missing", "error": message}, ensure_ascii=False))
+            else:
+                print(f"obsidian-second-brain: {message}", file=sys.stderr)
+            return 1
+        return module.main(sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault, load_config=load_config)
     if sys.argv[1:2] == ["okf-upgrade"]:
         # `okf-upgrade` (CLI only: no MCP or Pi tool) has its own options and mutually exclusive modes.
         return load_source("wiki_cli_okf_upgrade", str(Path(__file__).with_name("okf_upgrade.py"))).main(

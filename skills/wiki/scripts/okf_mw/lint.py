@@ -447,8 +447,13 @@ def _parse_links(page: _Page) -> list[_Link]:
         )
         occupied.append(match.span())
 
+    # Both regex iterators produce ordered, non-overlapping spans. Advance past
+    # each wiki span once rather than rechecking every earlier span per link.
+    occupied_index = 0
     for match in _MARKDOWN_LINK_RE.finditer(page.masked):
-        if any(start <= match.start() < end for start, end in occupied):
+        while occupied_index < len(occupied) and occupied[occupied_index][1] <= match.start():
+            occupied_index += 1
+        if occupied_index < len(occupied) and occupied[occupied_index][0] <= match.start():
             continue
         destination = _markdown_destination(match.group("destination"))
         if (
