@@ -1335,6 +1335,9 @@ def main() -> int:
     if sys.argv[1:2] == ["index-adopt"]:
         module = load_source("wiki_cli_index_adopt", str(Path(__file__).with_name("index_adopt.py")))
         return module.main(sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault)
+    if sys.argv[1:2] == ["maintenance"]:
+        return load_source("wiki_cli_maintenance", str(Path(__file__).with_name("maintenance.py"))).main(
+            sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault, load_config=load_config)
     if sys.argv[1:2] == ["okf-upgrade"]:
         # `okf-upgrade` (CLI only: no MCP or Pi tool) has its own options and mutually exclusive modes.
         return load_source("wiki_cli_okf_upgrade", str(Path(__file__).with_name("okf_upgrade.py"))).main(

@@ -283,6 +283,16 @@ configuration, exclusions, indexes, logs, caches, or pages as an implicit
 health-check side effect. Repairs require a separate explicit request and must
 follow their existing setup or wiki-write approval workflow.
 
+For a requested structural maintenance audit, Claude Code, Pi, and omp may run
+`maintenance --vault <absolute-vault-root> --json` through the package-relative
+launcher above. It is a read-only advisory report, not an MCP or Pi tool; it is
+not available to MCP-only agents, who can ask the user to run it from Claude,
+Pi, or the CLI. Review findings rather than treating them as authorization to
+edit. Prefer consolidating current knowledge in canonical pages over unbounded
+dated updates. Explicit reviewed opt-in frontmatter corrections are part of the
+existing `okf-upgrade` workflow, never automatic. See the package docs
+`docs/maintenance.md` and `docs/maintenance-autofix.md`.
+
 For an explicitly requested native-link compatibility audit, use the separate
 read-only `scripts/obsidian_compat.py` report described in
 the package doc `docs/link-compatibility.md` (package-run; not available to

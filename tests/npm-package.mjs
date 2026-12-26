@@ -28,6 +28,7 @@ try {
     "scripts/retrieval.py", "scripts/retrieval_filters.py", "scripts/search_lifecycle.py", "scripts/declared_freshness.py", "scripts/evaluate-retrieval.py", "scripts/retrieval_projection.py", "scripts/retrieval_tokenizer.py",
     "scripts/obsidian-second-brain.py", "scripts/obsidian-second-brain.mjs", "scripts/pi_wiki_tools.py", "scripts/wiki_catalog.py", "scripts/evidence_reports.py", "scripts/evidence_ledger.py", "scripts/wiki_batch.py", "scripts/source_baselines.py", "scripts/source_drift.py", "scripts/retrieval_reads.py",
     "scripts/obsidian_compat.py", "scripts/fs_probe.py", "scripts/drive_hygiene.py",
+    "scripts/maintenance.py", "scripts/maintenance_hubs.py", "scripts/maintenance_relationships.py", "scripts/maintenance_consolidation.py",
     "scripts/connect.py", "scripts/connect_adapters/__init__.py", "scripts/connect_adapters/spec.py",
     "skills/wiki/SKILL.md", "skills/wiki-query/SKILL.md", "skills/wiki-save/SKILL.md",
     "skills/wiki-ingest/SKILL.md", "skills/wiki-research/SKILL.md", "skills/wiki-health/SKILL.md",
@@ -36,7 +37,7 @@ try {
     "skills/wiki/scripts/okf_mw/guard.py", "skills/wiki/scripts/okf_mw/validate.py",
     "skills/wiki/scripts/okf_mw/sync.py", "skills/wiki/scripts/okf_mw/lint.py",
     "skills/wiki/scripts/okf_mw/okf_paths.py", "skills/wiki/scripts/okf_mw/ownership.py", "skills/wiki/scripts/okf_mw/state_layout.py",
-    "docs/setup.md", "docs/link-compatibility.md", "docs/pi-tools.md", "docs/mcp.md", "docs/agents.md", "docs/source-baselines.md", "docs/source-drift.md",
+    "docs/setup.md", "docs/link-compatibility.md", "docs/pi-tools.md", "docs/mcp.md", "docs/agents.md", "docs/source-baselines.md", "docs/source-drift.md", "docs/maintenance.md", "docs/maintenance-autofix.md",
   ]) {
     assert.ok(files.has(resource), `missing npm resource: ${resource}`);
   }
@@ -117,6 +118,18 @@ try {
   const cliVault = path.join(work, "cli-vault");
   fs.mkdirSync(path.join(cliVault, "wiki"), { recursive: true });
   const cli = path.join(prefix, "node_modules/.bin/obsidian-second-brain");
+  const maintenanceVault = path.join(work, "maintenance vault");
+  fs.mkdirSync(path.join(maintenanceVault, "wiki"), { recursive: true });
+  fs.writeFileSync(path.join(maintenanceVault, "wiki/fixture.md"), "---\ntype: Note\n---\n# Fixture\nContent.\n");
+  const maintenanceSnapshot = () => fs.readdirSync(maintenanceVault, { recursive: true }).sort().map((name) => {
+    const target = path.join(maintenanceVault, name);
+    const stat = fs.lstatSync(target);
+    return [name, stat.mode, stat.mtimeMs, stat.isFile() ? fs.readFileSync(target).toString("base64") : null];
+  });
+  const beforeMaintenance = maintenanceSnapshot();
+  const maintenance = JSON.parse(run(cli, ["maintenance", "--vault", maintenanceVault, "--json"], { cwd: work, encoding: "utf8" }));
+  assert.ok(maintenance && typeof maintenance === "object" && !Array.isArray(maintenance), "installed maintenance returns a JSON report");
+  assert.deepEqual(maintenanceSnapshot(), beforeMaintenance, "installed maintenance must not modify the vault");
   const catalogVault = path.join(work, "catalog vault");
   fs.mkdirSync(path.join(catalogVault, "wiki/topic"), { recursive: true });
   fs.writeFileSync(path.join(catalogVault, "wiki/topic/packed.md"), "packed catalog fixture\n");

@@ -413,8 +413,35 @@ def plan_x_keys(page: Page, ctx: Any, draft: Draft) -> None:
         draft.patch("x-keys", patch)
 
 
+def plan_legacy_updated(page: Page, ctx: Any, draft: Draft) -> None:
+    if "updated" not in page.data:
+        return
+    if "last_updated" in page.data:
+        draft.needs_manual("legacy-updated", "last_updated already exists; resolve the conflict by hand")
+        return
+    pair = page.top.get("updated")
+    if pair is None or not simple(pair[0]):
+        draft.needs_manual("legacy-updated", "the updated key is not a single-line scalar")
+        return
+    key = pair[0]
+    start, end = page.abs(key.start_mark), page.abs(key.end_mark)
+    original = page.text[start:end]
+    # Do not rewrite escaped or tagged spellings: only the literal key can be renamed safely.
+    if original not in ("updated", "'updated'", '"updated"'):
+        draft.needs_manual("legacy-updated", "the updated key has a nonliteral spelling")
+        return
+    draft.edit(start, end, original.replace("updated", "last_updated"), "legacy-updated", "rename updated -> last_updated")
+
+    def patch(data: dict) -> None:
+        items = list(data.items())
+        data.clear()
+        data.update(("last_updated" if name == "updated" else name, value) for name, value in items)
+
+    draft.patch("legacy-updated", patch)
+
+
 STEPS: dict[str, Callable[[Page, Any, Draft], None]] = {
-    "status": plan_status, "sources": plan_sources, "timestamps": plan_timestamps, "x-keys": plan_x_keys,
+    "status": plan_status, "sources": plan_sources, "timestamps": plan_timestamps, "x-keys": plan_x_keys, "legacy-updated": plan_legacy_updated,
 }
 
 
