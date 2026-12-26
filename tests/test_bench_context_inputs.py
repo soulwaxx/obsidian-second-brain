@@ -3,6 +3,7 @@ import copy
 import tempfile
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 import bench_context_inputs as b
 
 
@@ -18,6 +19,45 @@ class ContextInputsTests(unittest.TestCase):
                      ('body', {'query': '', 'document': 'd'}, 'model', 'digest', 'context'),
                      ('body', p, 'model', 'digest', 'raw')]:
             self.assertNotEqual(key, b.identity(*args))
+
+    def test_vector_cache_reuses_and_recomputes_actual_encodings(self):
+        meta = b.PAGES['wiki/a.md']
+        source = b.source_for(meta)
+        unit = b.C.text_units(source, 128)[-1]
+        text = b.enriched('wiki/a.md', source, unit, meta)
+        altered = copy.deepcopy(meta)
+        altered['aliases'] = ['different alias']
+        changed_text = b.enriched('wiki/a.md', source, unit, altered)
+        cache = b.VectorCache()
+        prompt = {'query': '', 'document': ''}
+        base = (text, prompt, 'model', 'digest', 'context')
+        variants = [
+            (text, prompt, 'other-model', 'digest', 'context'),
+            (text, prompt, 'model', 'other-digest', 'context'),
+            (text, {'query': '', 'document': 'document: '}, 'model', 'digest', 'context'),
+            (text, {'query': 'query: ', 'document': ''}, 'model', 'digest', 'context'),
+            (changed_text, prompt, 'model', 'digest', 'context'),
+            (text, prompt, 'model', 'digest', 'raw'),
+        ]
+        with patch.object(b, 'vector', wraps=b.vector) as encoder:
+            first = cache.encode(*base)
+            self.assertIs(first, cache.encode(*base))
+            self.assertEqual(encoder.call_count, 1)
+            for i, args in enumerate(variants, 2):
+                value = cache.encode(*args)
+                self.assertEqual(encoder.call_count, i)
+                self.assertIs(value, cache.encode(*args))
+            self.assertEqual((cache.misses, cache.hits), (7, 7))
+            self.assertIn('document: ' + text, [call.args[0] for call in encoder.call_args_list])
+
+    def test_benchmark_uses_cache_for_vectors(self):
+        with patch.object(b, 'vector', wraps=b.vector) as encoder:
+            report = b.run()
+        for variant in ('raw', 'context'):
+            data = report['variants'][variant]
+            self.assertEqual((data['cacheMisses'], data['cacheHits']), (10, 10))
+        # 20 document misses plus two query encodings per variant.
+        self.assertEqual(encoder.call_count, 24)
 
     def test_each_context_field_changes_input(self):
         meta = b.PAGES['wiki/a.md']

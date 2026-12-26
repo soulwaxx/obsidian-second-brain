@@ -36,6 +36,13 @@ On macOS, Python 3.14.10, the commands above reported:
 | Raw | 10 | 281 | 2/2 | 2/2 | 0/2 |
 | Context | 10 | 1447 | 2/2 | 2/2 | 2/2 |
 
+Each variant's disposable in-memory cache recorded 10 misses and 10 hits:
+the benchmark encodes each page's inputs and immediately repeats the same
+inputs as a warm probe. The warm vectors equal the first pass, which supplies
+the actual production chunking/scoring path. These counts are fixture-specific,
+not model requests, timings, or a full incremental-build measurement. Query
+vectors are encoded separately and are not cached.
+
 MRR@2 is 1.0 in both. Each invented target has fixed, result-independent
 line-level current judgments for its non-answer context, separate from its
 current answer sentence. All four top excerpts are judged current; the raw
@@ -54,11 +61,16 @@ production cache build was exercised.
 ## Identity, offsets, safety and rollback
 
 The prototype identity tuple combines the exact candidate input hash with model
-name, verified model digest, production prompt scheme/options (both query and
-document prefixes), and a distinct experimental context namespace. Tests show
-changes to each contextual field, model, digest and both prefixes change the
-input or identity. This models a safe namespace; it does **not** test actual
-cache migration, publication, unknown model identity, or reuse. A real design
+name, supplied model digest, production prompt scheme/options (both query and
+document prefixes), and a distinct experimental context namespace. The digest
+and model name are synthetic labels, not verified model identity. The in-memory
+cache uses that tuple for document vectors and passes the document prefix to
+the encoder. Tests observe actual encoder calls: unchanged inputs reuse a
+vector; changing the model name, digest, document prefix, query prefix, context
+or variant recomputes it. A query-prefix change invalidates document vectors
+even though it does not change their encoded text. This is a local cache
+prototype; it does **not** test production reuse, migration, publication,
+unknown model identity, or persistence. A real design
 must hash the exact post-enrichment input and bind extraction version, model
 identity and both profile prefixes before considering reuse; metadata edits
 can invalidate many units. Truncation, token limits, ambiguous frontmatter,

@@ -82,6 +82,24 @@ def vector(text):
     return out
 
 
+class VectorCache:
+    """Disposable experiment-only exact-input cache; no model verification or I/O."""
+    def __init__(self):
+        self.vectors = {}
+        self.hits = 0
+        self.misses = 0
+
+    def encode(self, text, prompt, model, model_digest, variant):
+        key = identity(text, prompt, model, model_digest, variant)
+        if key in self.vectors:
+            self.hits += 1
+            return self.vectors[key]
+        result = vector((prompt.get('document') or '') + text)
+        self.vectors[key] = result
+        self.misses += 1
+        return result
+
+
 def run():
     rows = {}
     with tempfile.TemporaryDirectory(prefix='context-inputs-') as tmp:
@@ -91,6 +109,9 @@ def run():
             (vault / path).write_text(source_for(meta), encoding='utf-8')
         for variant in ('raw', 'context'):
             pages, total_chars, count = {}, 0, 0
+            cache = VectorCache()
+            prompt = {'query': '', 'document': ''}
+            model, digest = 'fixture-feature-hash', 'fixture-digest-v1'
             for path, meta in PAGES.items():
                 source = (vault / path).read_text(encoding='utf-8')
                 projected = C.projection.current(source)
@@ -98,7 +119,12 @@ def run():
                 inputs = [u['text'] if variant == 'raw' else enriched(path, projected, u, meta) for u in units]
                 total_chars += sum(map(len, inputs))
                 count += len(inputs)
-                chunks = C.document_chunks(path, source, [vector(value) for value in inputs], 128, 80)
+                vectors = [cache.encode(value, prompt, model, digest, variant) for value in inputs]
+                # Explicit second pass exercises unchanged-input reuse on the actual inputs.
+                warm = [cache.encode(value, prompt, model, digest, variant) for value in inputs]
+                if vectors != warm:
+                    raise AssertionError('warm vectors differ')
+                chunks = C.document_chunks(path, source, vectors, 128, 80)
                 for chunk in chunks:
                     chunk['pageHash'] = C.sha256(source)
                     chunk['source'] = source
@@ -120,7 +146,8 @@ def run():
                 evidence = EVAL.evidence_metrics([result], gold, vault)
                 queries.append({'query': query, 'top': page, 'metrics': metric, 'answerHit': evidence['answerHit'],
                                 'exposedLabel': evidence['exposedLabels'][0], 'visibleEnd': visible_end})
-            rows[variant] = {'inputs': count, 'inputChars': total_chars, 'queries': queries}
+            rows[variant] = {'inputs': count, 'inputChars': total_chars, 'cacheHits': cache.hits,
+                             'cacheMisses': cache.misses, 'queries': queries}
     return {'experiment': 'context-inputs-v1', 'model': 'deterministic feature hash, not a model', 'variants': rows}
 
 
