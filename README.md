@@ -20,7 +20,7 @@ preserves existing notes and unrelated settings, and refuses conflicts.
 
 Supported platforms: macOS and Linux.
 
-- Claude Code or Pi; Python 3.14 or newer with PyYAML; markdown-it-py for evidence reports, outlines, and section-selected reads.
+- Claude Code or Pi; Python 3.14 or newer with PyYAML; markdown-it-py for maintenance and evidence reports, outlines, and section-selected reads.
 - Node.js 18 or newer for the package CLI launcher. Use a supported Node.js LTS
   release; Node 18 is end-of-life. Pi has its own Node.js requirement, which can
   be higher than this package minimum.
@@ -44,7 +44,7 @@ python3 -m venv "$HOME/.venvs/obsidian-second-brain"
 python3 -m pip install -r requirements.txt
 ```
 
-`markdown-it-py` is used by `evidence-report`, `outline`, and section-selected
+`markdown-it-py` is used by `maintenance`, `evidence-report`, `outline`, and section-selected
 `read` commands. Doctor, search, and explicit-span reads do not require it. If a
 parser-dependent command cannot import it, the CLI prints an installation
 instruction instead of silently using incomplete Markdown scanning.
@@ -290,6 +290,8 @@ syncs the vault (Obsidian Git by default) does so independently. The integration
 pulls, or pushes.
 
 ## Query and diagnose
+
+For a read-only advisory structural report, run `obsidian-second-brain maintenance --vault "$VAULT" --json` through the CLI; it is not an MCP or Pi tool. Review findings rather than treating them as automatic edits. Prefer consolidating current knowledge in canonical pages over appending unbounded dated updates. Explicit, reviewed opt-in frontmatter corrections are part of the existing `okf-upgrade` workflow, never automatic. See [maintenance](docs/maintenance.md) and [frontmatter corrections](docs/maintenance-autofix.md).
 
 When search misses or has no index, `wiki_catalog` lists visible page paths directly from disk, independently of generated indexes. Narrow by directory prefix and follow its snapshot-bound continuation; a scan-limit error is not proof of absence. The CLI equivalent is `catalog --vault <absolute-vault-root> --json`. See [the catalog contract](docs/pi-tools.md).
 

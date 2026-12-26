@@ -30,8 +30,8 @@ BATCH = load_source("okf_upgrade_batch", str(Path(__file__).with_name("wiki_batc
 LINT, VALIDATE = EDITS.LINT, EDITS.VALIDATE
 
 # A new OKF version adds an entry here (its steps, in the order they run) and its edit functions.
-STEPS_BY_TARGET = {"0.3": ("status", "sources", "timestamps", "x-keys", "version")}
-# `x-keys` renames an explicit list of keys and `version` bumps the declared version: both are always explicit.
+STEPS_BY_TARGET = {"0.3": ("status", "sources", "timestamps", "x-keys", "legacy-updated", "version")}
+# Key renames and the version bump are always explicit; the default migration steps stay unchanged.
 DEFAULT_STEPS = {"0.3": ("status", "sources", "timestamps")}
 SCAN_DEADLINE = 600.0
 LABELS = {"statusOutOfVocabulary": "status outside draft/stable/deprecated", "legacySources": "legacy string sources",
@@ -449,7 +449,7 @@ def main(argv: list[str], *, config_path: Callable[[str | None], Path], resolve_
     parser.add_argument("--recover", action="store_true", help="resume the interrupted apply confirmed by --confirm")
     parser.add_argument("--confirm", help="exact plan hash shown by --plan")
     parser.add_argument("--mapping", help="mapping JSON: status, keepOriginalAs, supersededBy, renameKeys")
-    parser.add_argument("--steps", help="comma-separated steps: status, sources, timestamps, x-keys, version (default status,sources,timestamps)")
+    parser.add_argument("--steps", help="comma-separated steps: status, sources, timestamps, x-keys, legacy-updated, version (default status,sources,timestamps)")
     parser.add_argument("--assume-offset", help="timestamps: offset (Z or +hh:mm) to append to date-times that have none")
     parser.add_argument("--json", action="store_true", help="print machine-readable JSON")
     args = parser.parse_args(argv)

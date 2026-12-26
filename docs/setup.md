@@ -829,8 +829,8 @@ obsidian-second-brain okf-upgrade --vault "$V" --to 0.3 --recover --confirm <pla
   unfinished batch as `cliOnly`.
 - **Re-plan** after a successful apply is empty: every step is idempotent.
 
-Steps (`--steps`, default `status,sources,timestamps`; `x-keys` and `version` are
-always explicit):
+Steps (`--steps`, default `status,sources,timestamps`; `x-keys`, `legacy-updated` and `version` are
+always explicit). For the standalone reviewed correction workflow, see [frontmatter autofix](maintenance-autofix.md):
 
 | Step | Edit | Not edited, listed instead |
 |---|---|---|
@@ -838,6 +838,7 @@ always explicit):
 | `sources` | each legacy string or scalar entry becomes `{ resource, title }` | pages with an entry that is plain text, a dead link, or in a flow-style list (the whole page is skipped); mappings without `resource` (never synthesized) |
 | `timestamps` | appends `--assume-offset` (`Z` or `±hh:mm`) to date-times without an offset; date-only values stay | every naive value, while `--assume-offset` is absent |
 | `x-keys` | renames the top-level keys named in `renameKeys` to `x-osb-<name>` | keys already prefixed, OKF keys, nested keys |
+| `legacy-updated` | renames literal top-level `updated` to `last_updated`, preserving the value and surrounding text | pages with both keys, unsafe YAML or a nonliteral key; resolve by hand |
 | `version` | sets `okf_version: "0.3"` in the root `wiki/index.md`, the rest of its frontmatter byte for byte | refused until the bundle, as this plan would leave it, has no blocking count |
 
 The mapping file (`--mapping`) is JSON; `status` is required whenever a page has

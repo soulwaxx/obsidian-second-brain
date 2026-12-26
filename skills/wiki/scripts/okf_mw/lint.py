@@ -128,7 +128,7 @@ _WIKILINK_RE = re.compile(r"(?P<embed>!)?\[\[(?P<body>[^\]\r\n]+?)\]\]")
 # CommonMark angle-bracket destinations may contain ")"; try them before the
 # plain form, which stops at the first ")".
 _MARKDOWN_LINK_RE = re.compile(
-    r"(?P<embed>!)?\[(?P<label>(?:\\.|[^\]\r\n])*)\]\((?P<destination>"
+    r"(?P<embed>!)?\[(?P<label>(?:\\.|[^\\\]\r\n])*)\]\((?P<destination>"
     r"[ \t]*<[^<>\r\n]*>(?:[ \t]+(?:\"[^\"\r\n]*\"|'[^'\r\n]*'))?[ \t]*"
     r"|[^\r\n)]*)\)"
 )
@@ -447,8 +447,13 @@ def _parse_links(page: _Page) -> list[_Link]:
         )
         occupied.append(match.span())
 
+    # Both regex iterators produce ordered, non-overlapping spans. Advance past
+    # each wiki span once rather than rechecking every earlier span per link.
+    occupied_index = 0
     for match in _MARKDOWN_LINK_RE.finditer(page.masked):
-        if any(start <= match.start() < end for start, end in occupied):
+        while occupied_index < len(occupied) and occupied[occupied_index][1] <= match.start():
+            occupied_index += 1
+        if occupied_index < len(occupied) and occupied[occupied_index][0] <= match.start():
             continue
         destination = _markdown_destination(match.group("destination"))
         if (
@@ -494,8 +499,16 @@ class _Resolver:
         self.by_without_link_suffix: dict[str, list[_Target]] = {}
         self.by_basename: dict[str, list[_Target]] = {}
         self.by_alias: dict[str, list[_Target]] = {}
+        self.by_suffix: dict[str, list[_Target]] = {}
         for target in self.targets:
             full = path_identity(target.path)
+            # Index precisely the suffixes accepted by the former endswith
+            # scan, at path separators, for both full and extensionless names.
+            names = (full, path_identity(target.without_link_suffix)) if target.without_link_suffix is not None else (full,)
+            for name in names:
+                for index, character in enumerate(name):
+                    if character == "/":
+                        self.by_suffix.setdefault(name[index + 1:], []).append(target)
             self.by_full.setdefault(full, []).append(target)
             name = PurePosixPath(target.path).name
             self.by_basename.setdefault(path_identity(name), []).append(target)
@@ -564,16 +577,7 @@ class _Resolver:
             return self._deduplicate(candidates)
 
         suffix = path_identity(posixpath.normpath(raw))
-        candidates = [
-            target
-            for target in self.targets
-            if path_identity(target.path).endswith(f"/{suffix}")
-            or (
-                target.without_link_suffix is not None
-                and path_identity(target.without_link_suffix).endswith(f"/{suffix}")
-            )
-        ]
-        return self._deduplicate(candidates)
+        return self._deduplicate(self.by_suffix.get(suffix, ()))
 
 
 def _allowlist_values(data: Any) -> list[str]:

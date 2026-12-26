@@ -31,7 +31,9 @@ Surgical updates to an existing wiki.
    (ISO 8601). If the page has legacy `updated`, migrate it while making the
    substantive edit. This stamp records a content revision, not proof that all
    claims are current. Git history can be rewritten; compare source evidence
-   and freshness metadata rather than blanket-restamping old pages.
+   and freshness metadata rather than blanket-restamping old pages. Consolidate
+   current knowledge into the canonical section instead of accumulating an
+   unbounded series of dated updates; preserve meaningful history and provenance.
 
 5. **Soft diff budget.** For a small source change, prefer 1-2 new pages and
    surgical canonical updates. Do not skip relevant cross-page corrections
