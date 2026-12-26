@@ -1,7 +1,8 @@
-"""Repeatable benchmark contract and cache publication concurrency regression."""
+"""Semantic cache publication concurrency regression."""
+import hashlib
 import json
+import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import threading
@@ -10,25 +11,33 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from module_loading import load_source
-BENCHMARK = ROOT / "scripts/benchmark-semantic-retrieval.py"
+RETRIEVAL = load_source("semantic_score_contract", str(ROOT / "scripts/retrieval.py"))
 CHUNKS = load_source(
     "integration_semantic_chunks", str(ROOT / "scripts/semantic-chunks.py"))
 
 
 class SemanticIntegrationTests(unittest.TestCase):
-    def test_deterministic_benchmark_covers_retrieval_and_freshness_cases(self):
-        runs = [subprocess.run([sys.executable, str(BENCHMARK), "--json"], check=True,
-                               text=True, capture_output=True).stdout for _ in range(2)]
-        self.assertEqual(runs[0], runs[1], "the checked-in fixture report is repeatable")
-        report = json.loads(runs[0])
-        self.assertFalse(report["liveModelQualityEvaluated"])
-        self.assertIn("not evidence of natural-language model quality", report["interpretation"])
-        cases = {item["case"]: item for item in report["cases"]}
-        self.assertEqual(set(cases), {"exact-name", "paraphrase", "paraphrase-role", "date", "long-page-tail", "update-freshness"})
-        for name in ("exact-name", "paraphrase", "paraphrase-role", "date", "long-page-tail"):
-            for method in ("semantic", "headingBaseline"):
-                self.assertIsNotNone(cases[name][method]["evidenceRank"], (name, method))
-        self.assertTrue(cases["update-freshness"]["staleEntryRejected"])
+    def test_semantic_scoring_rechecks_changed_deleted_and_symlinked_sources(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            vault = Path(temporary).resolve()
+            (vault / "wiki").mkdir()
+            page = vault / "wiki/page.md"
+            source = "alpha evidence"
+            page.write_text(source)
+            pages = {"wiki/page.md": [{"pageHash": hashlib.sha256(source.encode()).hexdigest(),
+                                      "vector": [1.0, 0.5]}]}
+            score = lambda: RETRIEVAL.score_semantic_pages(pages, [1.0, 0.5], vault)
+            self.assertEqual([row[0] for row in score()], ["wiki/page.md"])
+            stat = page.stat()
+            page.write_text("omega evidence")
+            os.utime(page, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            self.assertEqual(score(), [])
+            page.unlink()
+            self.assertEqual(score(), [])
+            outside = vault / "outside.md"
+            outside.write_text(source)
+            page.symlink_to(outside)
+            self.assertEqual(score(), [])
 
     def test_concurrent_atomic_cache_publication_never_leaves_partial_json(self):
         with tempfile.TemporaryDirectory() as temporary:
