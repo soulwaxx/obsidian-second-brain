@@ -25,6 +25,15 @@ class RelationshipTests(unittest.TestCase):
         }
         self.assertEqual(list(relationships.findings(pages)), [])
 
+    def test_uppercase_extension_and_exact_case_lookup(self):
+        pages = {"wiki/a.md": page([edge("related", "wiki/B.MD")]),
+                 "wiki/B.MD": page([edge("related", "wiki/a.md")])}
+        self.assertEqual(list(relationships.findings(pages)), [])
+        pages["wiki/a.md"] = page([edge("related", "wiki/b.md")])
+        self.assertEqual([(r["page"], r["code"]) for r in relationships.findings(pages)],
+                         [("wiki/B.MD", "relationship-missing-inverse"),
+                          ("wiki/a.md", "relationship-missing-target")])
+
     def test_links_do_not_supply_inverse_or_create_relationships(self):
         pages = {"wiki/a.md": page([edge("broader", "wiki/b.md")], ["wiki/b.md"]),
                  "wiki/b.md": page(links=["wiki/a.md"]),

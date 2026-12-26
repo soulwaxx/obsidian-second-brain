@@ -13,6 +13,8 @@ x-osb-relationships:
 
 Targets are exact, case-sensitive vault-relative `wiki/...md` paths in the
 supplied page set, not wikilinks, aliases, fragments, relative paths or URLs.
+The Markdown extension may use any case, but the complete target must match
+the visible path exactly (for example, `wiki/B.MD` is not `wiki/b.md`).
 The supported vocabulary is deliberately small:
 
 | Type | Meaning from this page to target | Explicit inverse on target |

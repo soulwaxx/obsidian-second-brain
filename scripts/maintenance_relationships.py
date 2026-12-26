@@ -1,5 +1,7 @@
 """Advisory checks for explicitly declared wiki relationships; no I/O."""
 
+from retrieval_filters import canonical_wiki_prefix
+
 # A None inverse denotes a deliberately one-way relationship.
 INVERSES = {"broader": "narrower", "narrower": "broader", "related": "related", "references": None}
 
@@ -13,10 +15,8 @@ MESSAGES = {
 
 
 def _valid_path(value):
-    if not isinstance(value, str) or not value.startswith("wiki/") or not value.endswith(".md"):
-        return False
-    parts = value.split("/")
-    return len(parts) >= 2 and all(part not in ("", ".", "..") for part in parts) and "\\" not in value
+    return (isinstance(value, str) and value.startswith("wiki/")
+            and value.casefold().endswith(".md") and canonical_wiki_prefix(value))
 
 
 def findings(pages):
