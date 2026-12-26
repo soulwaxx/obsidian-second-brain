@@ -72,6 +72,21 @@ class ConsolidationTests(unittest.TestCase):
         body = '<!-- ignored -->\n' + 'visible ' * 4000
         self.assertIn('long-page', [r['code'] for r in findings({'wiki/ref.md': page(body)})])
 
+    def test_long_page_exact_threshold_and_normalized_line_endings(self):
+        def is_long(body):
+            return 'long-page' in [item['code'] for item in findings({'wiki/a.md': page(body)})]
+
+        self.assertFalse(is_long('x' * 29999))
+        self.assertTrue(is_long('x' * 30000))
+        for ending in ('\n', '\r\n', '\r'):
+            with self.subTest(ending=repr(ending)):
+                self.assertFalse(is_long('x' * 29998 + ending))
+                self.assertTrue(is_long('x' * 29998 + ending * 2))
+                self.assertTrue(is_long('x' * 29999 + ending))
+                self.assertFalse(is_long('<!-- hidden -->' + ending + 'x' * 29999))
+                self.assertFalse(is_long('```' + ending + 'code' + ending + '```' + ending + 'x' * 29999))
+                self.assertTrue(is_long('<!-- hidden -->' + ending + ending + 'x' * 29999))
+
     def test_signals_and_contract_are_deterministic_and_pure(self):
         updates = ''.join('## Update 2025-0%d-01\n%s\n' % (n, 'past\n' * 4) for n in range(1, 4))
         pages = {'wiki/z.md': page(updates), 'wiki/a.md': page(('long prose ' * 3000) + '\n' + '## Same\nx\n' * 3)}

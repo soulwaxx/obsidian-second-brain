@@ -19,7 +19,9 @@ toward page length.
 
 Signals:
 
-- `long-page` (info): at least 30,000 prose characters, including line endings.
+- `long-page` (info): at least 30,000 prose characters, counting each actual unmasked
+  line ending as one character (CRLF, CR and LF are normalized). Masked-only
+  lines do not count.
 - `repeated-headings` (info): the same case-insensitive, whitespace-normalized
   ATX heading at the same level occurs at least three times.
 - `dated-updates` (warning): at least three distinct valid ISO dates in ATX

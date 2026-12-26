@@ -66,10 +66,12 @@ def _prose_lines(body):
             continue
         end = start + len(line)
         count = len(line) - sum(excluded[start:end])
-        # Masked-only lines must not contribute even a synthetic newline.
-        if count or not line and start == end and not excluded[start:start + 1]:
-            yield line, count + 1
-
+        # Count only a real, unmasked line ending, normalized to one character.
+        # A line consisting entirely of masked content contributes nothing.
+        if count or not line:
+            if end < len(body) and not excluded[end]:
+                count += 1
+            yield line, count
 
 
 def _dated_update(heading):
