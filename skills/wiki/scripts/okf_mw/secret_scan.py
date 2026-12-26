@@ -69,7 +69,7 @@ def _token(kind: str, pattern: str, flags: int = 0, *, need_digit: bool = False)
 # must stay linear: a body class that contains the prefix's own characters needs a
 # left-anchoring lookbehind (a bare \b lets every prefix inside a run rescan the
 # run to its end) and no lookahead over the body; digit requirements are checked
-# after the match (need_digit). tests/test_secret_scan.py times pathological input.
+# after the match (need_digit). tests/test_secret_scan.py covers pathological input and tests/experiment_secret_scan.py times it.
 _TOKEN_PATTERNS = (
     _token("private key block", r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"),
     _token("Anthropic API key", r"(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{20,}"),

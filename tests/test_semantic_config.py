@@ -5,6 +5,8 @@ recall, background refresh and model migration (#97 c, row A6).
 Every endpoint is a fake loopback HTTP server; vaults, configs and HOME are disposable. The tests drive the
 shipped CLI/hook/worker as subprocesses wherever possible, so they also run (and fail) against older code.
 """
+import builtins
+import io
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
@@ -604,17 +607,40 @@ class HybridRecallTests(Base):
         self.assertEqual(threading.active_count(), threads, "no helper thread outlives the recall")
 
     def test_the_owners_430_mb_legacy_cache_skips_hybrid_without_being_read(self):
+        self.check_sparse_cache_skip()
+
+    def check_sparse_cache_skip(self):
         auto_recall = load_source("semantic_config_recall_legacy", str(SCRIPTS / "auto_recall.py"))
         plain, _ = self.recall(hybrid=False)
-        with open(self.vault / ".vault-meta/retrieval/chunks.json", "wb") as stream:
-            stream.truncate(430 * 1000 * 1000)  # sparse: only its size matters, nothing may read it
+        cache = self.vault / ".vault-meta/retrieval/chunks.json"
+        with open(cache, "wb") as stream:
+            stream.truncate(430 * 1000 * 1000)  # sparse: only its size matters
+        opened = []
+        def guard_open(original):
+            def guarded(path, *args, **kwargs):
+                if isinstance(path, (str, bytes, os.PathLike)) and os.fsdecode(path) == str(cache):
+                    opened.append(path)
+                    raise AssertionError("oversized semantic cache opened")
+                return original(path, *args, **kwargs)
+            return guarded
         outcome = {}
         started = time.monotonic()
-        text = auto_recall.recall(self.vault, self.QUERY, 3, 800, hybrid_config=auto_recall.hybrid_config_of(self.config), outcome=outcome)
+        with mock.patch.object(builtins, "open", side_effect=guard_open(builtins.open)), \
+             mock.patch.object(io, "open", side_effect=guard_open(io.open)), \
+             mock.patch.object(os, "open", side_effect=guard_open(os.open)):
+            for opener, args in ((builtins.open, (cache, "rb")), (io.open, (cache, "rb")),
+                                 (os.open, (cache, os.O_RDONLY))):
+                with self.assertRaisesRegex(AssertionError, "oversized semantic cache opened"):
+                    opener(*args)
+            self.assertEqual(len(opened), 3)
+            opened.clear()
+            text = auto_recall.recall(self.vault, self.QUERY, 3, 800, hybrid_config=auto_recall.hybrid_config_of(self.config), outcome=outcome)
+        elapsed = time.monotonic() - started
+        self.assertEqual(opened, [], "a skipped hybrid must not open the semantic cache")
         self.assertEqual(text, plain)
-        self.assertLess(time.monotonic() - started, 1.0)
         self.assertIn("skipped", outcome["hybrid"])
         self.assertEqual(Ollama.tags_requests + len(Ollama.embeds), 0)
+        return elapsed
 
     def test_hybrid_recall_records_that_it_was_used_or_why_it_fell_back(self):
         auto_recall = load_source("semantic_config_recall_outcome", str(SCRIPTS / "auto_recall.py"))

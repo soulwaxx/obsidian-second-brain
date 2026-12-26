@@ -1,6 +1,5 @@
 """Small offline contract checks; the full performance run is opt-in."""
 import os
-import signal
 import subprocess
 import sys
 import tempfile
@@ -78,30 +77,6 @@ class ScaleBenchmarkTests(unittest.TestCase):
             self.assertEqual(result['gate_full_budget'], 'not applicable: no recall block')
             self.assertEqual(result['gate_after_bm25_recall'], 'not applicable: no recall block')
 
-    def test_production_gate_refuses_oversized_cache_without_search(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            vault = Path(tmp)
-            cache = vault / 'chunks.json'
-            cache.write_bytes(b'1234')
-            class CLI:
-                class INDEX_MODULE:
-                    @staticmethod
-                    def state_file(root, rel):
-                        return cache
-                class RETRIEVAL_MODULE:
-                    DEFAULT_CHUNKS = 'chunks.json'
-                @staticmethod
-                def search(*args, **kwargs):
-                    raise AssertionError('oversized cache must not trigger search')
-            outcome = {}
-            with mock.patch.object(bench.auto_recall, 'HYBRID_CACHE_BYTES_PER_SECOND', 1):
-                try:
-                    result = bench.auto_recall._hybrid_order(CLI, vault, bench.QUERY, {}, [],
-                                                             time.monotonic(), 3.0, outcome)
-                finally:
-                    signal.setitimer(signal.ITIMER_REAL, 0)
-            self.assertIsNone(result)
-            self.assertIn('exceeds', outcome['hybrid'])
 
 
 if __name__ == '__main__':
