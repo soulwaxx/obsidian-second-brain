@@ -6,6 +6,10 @@ explicit, versioned gold file. It is separate from the deterministic
 gate. Keep private corpus content, gold, queries and reports outside the source
 repository and published package. Commit only synthetic public-safe fixtures.
 
+Related source-checkout benchmarks: [semantic storage](bench-semantic-storage.md),
+[context inputs](bench-context-inputs.md), [lexical passages](bench-lexical-passages.md),
+and [model reranking](bench-model-rerank.md).
+
 ## Public passage mechanics experiment
 
 The repository-only [passage exposure experiment](https://github.com/soulwaxx/obsidian-second-brain/tree/main/experiments/passage-exposure)
