@@ -9,8 +9,17 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 BENCHMARK = ROOT / "scripts/benchmark-semantic-retrieval.py"
+sys.path.insert(0, str(ROOT / "scripts"))
+from module_loading import load_source
+chunks = load_source("benchmark_heading_chunks", str(ROOT / "scripts/semantic-chunks.py"))
 
 class SemanticBenchmarkTests(unittest.TestCase):
+    def test_heading_baseline_is_not_semantic(self):
+        source = "# T\nplain paragraph one.\nplain paragraph two.\n## Heading\nfinal.\n"
+        baseline = chunks.heading_chunks("wiki/t.md", source, max_chars=100)
+        self.assertTrue(any("Heading" in chunk["text"] for chunk in baseline))
+        self.assertTrue(all(chunk["strategy"] == "heading-baseline-v1" for chunk in baseline))
+
     def test_benchmark_imports_with_deprecations_as_errors(self):
         code = ("from module_loading import load_source\n"
                 f"load_source('warning_fixture_benchmark', {str(BENCHMARK)!r})")

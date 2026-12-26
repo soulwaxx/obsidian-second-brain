@@ -80,7 +80,7 @@
     }
   },
   "scripts": {
-    "test:experiments": "python3 tests/experiment_semantic_benchmark.py && python3 tests/test_bench_scale.py && python3 tests/test_bench_verification.py && python3 tests/test_bench_metadata.py && python3 tests/test_bench_snapshots.py && python3 tests/test_bench_semantic_storage.py && python3 tests/test_bench_context_inputs.py && python3 tests/test_bench_lexical_passages.py && python3 tests/test_bench_model_rerank.py && python3 tests/experiment_retrieval_evaluation.py && python3 tests/test_knowledge_maintenance.py && node tests/knowledge-maintenance-live.test.mjs && node tests/knowledge-maintenance-runtime.test.mjs",
+    "test:experiments": "python3 tests/experiment_lifecycle_throughput.py && python3 tests/experiment_secret_scan.py && python3 tests/experiment_semantic_benchmark.py && python3 tests/test_bench_scale.py && python3 tests/test_bench_verification.py && python3 tests/test_bench_metadata.py && python3 tests/test_bench_snapshots.py && python3 tests/test_bench_semantic_storage.py && python3 tests/test_bench_context_inputs.py && python3 tests/test_bench_lexical_passages.py && python3 tests/test_bench_model_rerank.py && python3 tests/experiment_retrieval_evaluation.py && python3 tests/test_knowledge_maintenance.py && node tests/knowledge-maintenance-live.test.mjs && node tests/knowledge-maintenance-runtime.test.mjs",
     "test:package": "node tests/npm-package.mjs",
     "test:pi-runtime": "node --test tests/pi-runtime-paths.test.mjs && node tests/pi-tools-launcher.mjs && python3 tests/test_pi_wiki_tools.py && node tests/pi-runtime-contract.mjs",
     "test:knowledge-maintenance-runtime": "node tests/knowledge-maintenance-runtime.test.mjs",

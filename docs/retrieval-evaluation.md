@@ -168,7 +168,7 @@ Reproduce the tracked, agent-authored development fixture against the checked-ou
 runtime (no model, network, private corpus, or frozen experiment artifact):
 
 ```sh
-A04_REPORT=1 python3 -m unittest discover -s tests -p test_retrieval_evaluation.py -k a04 -v
+A04_REPORT=1 python3 -m unittest discover -s tests -p experiment_retrieval_evaluation.py -k a04 -v
 ```
 
 The test builds separate temporary vaults and BM25 caches for two checkpoints,
@@ -457,7 +457,7 @@ the actual pre-A03b runtime instead, from a checkout containing the baseline:
 ```sh
 baseline=$(mktemp /tmp/a03b-baseline.XXXXXX.py)
 git show 6118bf54bbb8ea1ec3523539684e2520252765f6:scripts/auto_recall.py > "$baseline"
-OSB_A03B_BASELINE_RECALL="$baseline" A03B_REPORT=1 python3 -m unittest discover -s tests -p test_retrieval_evaluation.py -k a03b -v
+OSB_A03B_BASELINE_RECALL="$baseline" A03B_REPORT=1 python3 -m unittest discover -s tests -p experiment_retrieval_evaluation.py -k a03b -v
 rm "$baseline"
 ```
 

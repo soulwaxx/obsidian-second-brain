@@ -50,7 +50,7 @@ class SnapshotExperimentTests(unittest.TestCase):
             if path == 'wiki/a.md':
                 self.a.write_text(page('changed during scan'))
             return raw, fingerprint
-        for method in ('hash', 'content', 'hybrid'):
+        for method in ('content', 'hybrid'):
             with self.subTest(method=method), mock.patch.object(bench.SOURCES, 'read_source', side_effect=mutate):
                 # Force a different size even if this subtest follows a previous mutation.
                 self.a.write_text(page(method))

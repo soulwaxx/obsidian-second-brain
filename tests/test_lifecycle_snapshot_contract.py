@@ -8,6 +8,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import wiki_lifecycle as life
+from module_loading import load_source
+INDEX = load_source("lifecycle_snapshot_contract_index", str(ROOT / "scripts/bm25-index.py"))
 MIDDLEWARE = ROOT / "skills/wiki/scripts/okf_mw"
 
 def page(text):
@@ -24,6 +26,18 @@ class LifecycleSnapshotTests(unittest.TestCase):
         self.b = self.vault / 'wiki/b.md'
         self.a.write_text(page('alpha'))
         self.b.write_text(page('beta'))
+
+    def test_racing_edit_rejected_during_deep_hash_read(self):
+        original = INDEX.bm25_sources.read_source
+        def mutate(root, path, reserved):
+            raw, fingerprint = original(root, path, reserved)
+            if path == 'wiki/a.md':
+                self.a.write_text(page('changed during scan'))
+            return raw, fingerprint
+        self.a.write_text(page('hash'))
+        with mock.patch.object(INDEX.bm25_sources, 'read_source', side_effect=mutate):
+            with self.assertRaises(ValueError):
+                INDEX.source_manifest(self.vault)
 
     def test_lifecycle_reporting_and_session_isolation(self):
         owner = 'fixture-run'

@@ -457,12 +457,6 @@ class SemanticChunkTests(unittest.TestCase):
         self.assertTrue(any("### Still not a heading" in unit["text"] for unit in units))
         self.assertEqual(source[prose_start:], "Later prose stays in the real section.\n")
 
-    def test_heading_baseline_is_not_semantic(self):
-        source = "# T\nplain paragraph one.\nplain paragraph two.\n## Heading\nfinal.\n"
-        baseline = chunks.heading_chunks("wiki/t.md", source, max_chars=100)
-        self.assertTrue(any("Heading" in chunk["text"] for chunk in baseline))
-        self.assertTrue(all(chunk["strategy"] == "heading-baseline-v1" for chunk in baseline))
-
     def test_rejects_non_loopback_endpoint_and_symlink_cache_parent(self):
         with tempfile.TemporaryDirectory() as temporary:
             vault = Path(temporary)
