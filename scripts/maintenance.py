@@ -23,6 +23,8 @@ MAX_BYTES = 16 * 1024 * 1024
 MAX_FILE_BYTES = 256 * 1024
 MAX_FINDINGS = 10000
 MAX_MESSAGE = 1000
+# Bound repeated link-regex restarts in maintenance without changing lint.
+MAX_LINK_SCAN_WORK = 100_000_000
 # Two reads per page, each checking the terminal siblings twice. Reserve
 # another million entries for parent-directory checks and unrelated siblings.
 MAX_SIBLING_ENTRIES = 4 * MAX_PAGES * MAX_PAGES + 1000000
@@ -106,7 +108,8 @@ def scan(vault, *, include_links=True):
         if include_links and meta.get("type") in ("hub", "index"):
             # Keep source offsets and line numbers aligned with the full page.
             body = maintenance_consolidation.mask_examples(text[fm.end_offset:])
-            masked = LINT._mask_markdown_code(text[:fm.end_offset] + body, fm.end_offset)
+            prefix = "".join(ch if ch in "\r\n" else " " for ch in text[:fm.end_offset])
+            masked = LINT._mask_markdown_code(prefix + body, fm.end_offset)
         parsed[path] = LINT._Page(path, vault / path, text, masked, fm, frozenset(), frozenset(), True)
         pages[path] = {"text": text, "body": text[fm.end_offset:], "meta": meta, "links": [], "missing": 0}
         hashes.append((path, digest))
@@ -115,6 +118,11 @@ def scan(vault, *, include_links=True):
     for path in paths:
         if not include_links or pages[path]["meta"].get("type") not in ("hub", "index"):
             continue
+        work = 0
+        for line in parsed[path].masked.split("\n"):
+            work += len(line) * line.count("[")
+            if work > MAX_LINK_SCAN_WORK:
+                raise ValueError("link scan work limit exceeded")
         links = set()
         for link in LINT._parse_links(parsed[path]):
             if link.markdown_relative and link.file_part.startswith(("./", "../")):

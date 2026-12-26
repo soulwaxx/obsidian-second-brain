@@ -128,7 +128,7 @@ _WIKILINK_RE = re.compile(r"(?P<embed>!)?\[\[(?P<body>[^\]\r\n]+?)\]\]")
 # CommonMark angle-bracket destinations may contain ")"; try them before the
 # plain form, which stops at the first ")".
 _MARKDOWN_LINK_RE = re.compile(
-    r"(?P<embed>!)?\[(?P<label>(?:\\.|[^\]\r\n])*)\]\((?P<destination>"
+    r"(?P<embed>!)?\[(?P<label>(?:\\.|[^\\\]\r\n])*)\]\((?P<destination>"
     r"[ \t]*<[^<>\r\n]*>(?:[ \t]+(?:\"[^\"\r\n]*\"|'[^'\r\n]*'))?[ \t]*"
     r"|[^\r\n)]*)\)"
 )

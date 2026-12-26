@@ -162,6 +162,42 @@ class MaintenanceTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr or output)
         self.assertEqual([f["code"] for f in output["findings"]], ["hub-potentially-stale"])
 
+    def test_inline_comment_marker_keeps_live_link_and_updates(self):
+        self.write("inline.md", "---\ntype: hub\nlast_updated: 2020-01-01\n"
+                   "title: '<!--'\n---\n"
+                   "Literal `<!--` followed by [[b]].\n"
+                   "# Update 2020-01-01\n# Update 2020-01-02\n# Update 2020-01-03\n")
+        result, output = self.cli("--page", "wiki/inline.md")
+        self.assertEqual(result.returncode, 0, result.stderr or output)
+        codes = {f["code"] for f in output["findings"]}
+        self.assertIn("hub-potentially-stale", codes)
+        self.assertIn("dated-updates", codes)
+
+    def test_escaped_labels_and_unfinished_link_work(self):
+        lint = maintenance.LINT
+        fm = lint._Frontmatter(False, frozenset(), (), 0)
+        def page(text):
+            return lint._Page("wiki/a.md", self.vault / "wiki/a.md", text, text, fm, frozenset(), frozenset(), True)
+        text = r"[escaped\] label](./b.md) ![path\\name](<folder/a)b.md>) [[b]]"
+        links = lint._parse_links(page(text))
+        self.assertEqual({(link.syntax, link.target) for link in links},
+                         {("markdown-link", "./b.md"), ("markdown-embed", "folder/a)b.md"), ("wikilink", "b")})
+        self.assertEqual(lint._parse_links(page("[" + "\\" * 32)), [])
+        # Maintenance refuses before parsing, while ordinary lint can still
+        # parse the same valid fixture regardless of the maintenance cap.
+        for text in ("[" * 30, "[x](" * 30, "[[" * 30, "[x](b.md) [y](b.md)"):
+            with self.subTest(text=text):
+                self.write("a.md", "---\ntype: hub\n---\n" + text)
+                with mock.patch.object(maintenance, "MAX_LINK_SCAN_WORK", 20):
+                    parsed = lint._parse_links(page(text))
+                    if text.startswith("[x](b.md)"):
+                        self.assertEqual(len(parsed), 2)
+                        self.assertEqual(lint.lint_vault(self.vault)["summary"]["links_scanned"], 2)
+                    with mock.patch.object(lint, "_parse_links") as parse:
+                        with self.assertRaisesRegex(ValueError, "link scan work limit"):
+                            maintenance.report(self.vault, kind="hub")
+                        parse.assert_not_called()
+
     def test_overlap_work_is_linear(self):
         lint = maintenance.LINT
         counter = [0]
