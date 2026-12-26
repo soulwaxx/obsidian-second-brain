@@ -10,9 +10,14 @@ Messages are fixed, bounded advisories and never include page content. Output is
 ordered by path, then by the signal order below.
 
 The following independent heuristics operate on body prose, excluding fenced and
-indented code, including inside Markdown containers, using `markdown-it-py`
+indented code, including inside Markdown containers, and HTML comments, using `markdown-it-py`
 (the package runtime dependency). They are review prompts, not evidence that a
-page is wrong:
+page is wrong. The public `mask_examples(body)` helper replaces those examples
+with spaces while preserving line breaks and character offsets; an unclosed
+comment is masked through the end of the body. Masked characters do not count
+toward page length.
+
+Signals:
 
 - `long-page` (info): at least 30,000 prose characters, including line endings.
 - `repeated-headings` (info): the same case-insensitive, whitespace-normalized

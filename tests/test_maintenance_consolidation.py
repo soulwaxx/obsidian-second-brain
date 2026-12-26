@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from maintenance_consolidation import findings
+from maintenance_consolidation import findings, mask_examples
 
 
 def page(body):
@@ -47,6 +47,30 @@ class ConsolidationTests(unittest.TestCase):
         # An unclosed fence in a blockquote ends with its container, not the page.
         body = '> ```\n> example\n\n' + 'prose ' * 6000 + '\n'
         self.assertIn('long-page', [r['code'] for r in findings({'wiki/a.md': page(body)})])
+
+    def test_mask_comments_and_nested_code_preserves_coordinates(self):
+        comment = '<!--\r\n## Update 2025-01-01\r\n## Update 2025-02-01\r\n## Update 2025-03-01\r\n' + 'x' * 35000 + '\r\n-->'
+        body = ('# Ref\r\n' + comment + '\r\n> > ~~~~md\r\n> > [[wiki/example]] <!--\r\n'
+                '> > ~~~~\r\nAfter [[wiki/real]]\r\n')
+        masked = mask_examples(body)
+        self.assertEqual(len(masked), len(body))
+        self.assertEqual([i for i, c in enumerate(masked) if c in '\r\n'],
+                         [i for i, c in enumerate(body) if c in '\r\n'])
+        self.assertNotIn('[[wiki/example]]', masked)
+        self.assertEqual(masked.index('After [[wiki/real]]'), body.index('After [[wiki/real]]'))
+        self.assertEqual(list(findings({'wiki/ref.md': page(body)})), [])
+        indented = '    [[wiki/example]]\n\nAfter [[wiki/real]]\n'
+        self.assertNotIn('[[wiki/example]]', mask_examples(indented))
+        self.assertIn('[[wiki/real]]', mask_examples(indented))
+
+    def test_mask_inline_and_unclosed_comments(self):
+        body = 'Before <!-- ' + 'x' * 35000 + ' --> after\n'
+        self.assertEqual(list(findings({'wiki/ref.md': page(body)})), [])
+        self.assertTrue(mask_examples(body).endswith(' after\n'))
+        self.assertEqual(mask_examples('before <!-- hidden\n## Update 2025-01-01'),
+                         'before            \n                    ')
+        body = '<!-- ignored -->\n' + 'visible ' * 4000
+        self.assertIn('long-page', [r['code'] for r in findings({'wiki/ref.md': page(body)})])
 
     def test_signals_and_contract_are_deterministic_and_pure(self):
         updates = ''.join('## Update 2025-0%d-01\n%s\n' % (n, 'past\n' * 4) for n in range(1, 4))

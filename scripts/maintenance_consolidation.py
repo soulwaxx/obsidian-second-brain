@@ -14,27 +14,62 @@ _UPDATE = re.compile(r'\b(update[ds]?|revision|revised|change[ds]?)\b', re.I)
 _HISTORY = re.compile(r'\b(history|historical|previous|prior|archive[ds]?|superseded|update[ds]?)\b', re.I)
 
 
-def _prose_lines(body):
-    """Exclude Markdown code spans, including code nested in containers."""
-    # Token source maps are half-open line ranges, including fence delimiters.
-    # Normalizing line endings keeps the original lines aligned with the parser.
+def _mask_examples(body):
+    """Return masked text and a byte per original character marking exclusions."""
+    # The parser reports half-open line ranges against normalized line endings.
     normalized = body.replace('\r\n', '\n').replace('\r', '\n')
+    starts = [0]
+    starts.extend(match.end() for match in re.finditer(r'\r\n|\r|\n', body))
+    starts.append(len(body))
+    excluded = bytearray(len(body))
+    tokens = []
+    _MARKDOWN.block.parse(normalized, _MARKDOWN, {}, tokens)
+    for token in tokens:
+        if token.type in {'fence', 'code_block'} and token.map:
+            start, end = (starts[index] for index in token.map)
+            excluded[start:end] = b'\1' * (end - start)
+
+    # Mask code first, so comment delimiters inside it cannot consume prose.
+    code_masked = ''.join(' ' if excluded[i] and ch not in '\r\n' else ch
+                          for i, ch in enumerate(body))
+    pos = 0
+    while True:
+        start = code_masked.find('<!--', pos)
+        if start < 0:
+            break
+        end = code_masked.find('-->', start + 4)
+        end = len(body) if end < 0 else end + 3
+        excluded[start:end] = b'\1' * (end - start)
+        pos = end
+    masked = ''.join(' ' if excluded[i] and ch not in '\r\n' else ch
+                     for i, ch in enumerate(body))
+    return masked, excluded
+
+
+def mask_examples(body):
+    """Mask fenced/indented code and HTML comments, preserving source offsets."""
+    return _mask_examples(body)[0]
+
+
+def _prose_lines(body):
+    masked, excluded = _mask_examples(body)
+    normalized = masked.replace('\r\n', '\n').replace('\r', '\n')
+    starts = [0]
+    starts.extend(match.end() for match in re.finditer(r'\r\n|\r|\n', body))
     lines = normalized.split('\n')
     if lines[-1] == '':
         lines.pop()
-    code_ranges = [token.map for token in _MARKDOWN.parse(normalized)
-                   if token.type in {'fence', 'code_block'} and token.map]
-    ranges = iter(code_ranges)
-    code = next(ranges, None)
-    for number, line in enumerate(lines):
-        while code and number >= code[1]:
-            code = next(ranges, None)
-        if code and code[0] <= number < code[1]:
+    for index, line in enumerate(lines):
+        start = starts[index]
+        # Preserve the existing conservative exclusion of indented prose.
+        if body.startswith(('    ', '\t'), start):
             continue
-        # Preserve the existing conservative exclusion of indented lines.
-        if line.startswith(('    ', '\t')):
-            continue
-        yield line
+        end = start + len(line)
+        count = len(line) - sum(excluded[start:end])
+        # Masked-only lines must not contribute even a synthetic newline.
+        if count or not line and start == end and not excluded[start:start + 1]:
+            yield line, count + 1
+
 
 
 def _dated_update(heading):
@@ -57,7 +92,7 @@ def findings(pages):
         dates = set()
         history_level = None
         history_sections = historical_lines = total_lines = 0
-        for line in lines:
+        for line, _ in lines:
             match = _HEADING.match(line)
             if match:
                 level = len(match.group(1))
@@ -83,7 +118,7 @@ def findings(pages):
                     historical_lines += 1
 
         signals = []
-        if sum(len(line) + 1 for line in lines) >= 30000:
+        if sum(length for _, length in lines) >= 30000:
             signals.append(('long-page', 'info', 'Long prose page; consider consolidating related material.'))
         if any(count >= 3 for count in headings.values()):
             signals.append(('repeated-headings', 'info', 'Repeated headings may indicate overlapping sections; consider consolidation.'))
