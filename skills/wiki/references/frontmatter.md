@@ -1,5 +1,8 @@
 # OKF Frontmatter Requirements
 
+Section numbers refer to the [Open Knowledge Format v0.3 specification](https://github.com/open-knowledge-format/open-knowledge-format/blob/dfef2d1572aba0f9a1b7d305f6cf02836b62cce1/SPEC.md).
+This guide also describes package-specific checks and compatibility rules.
+
 Every non-reserved `.md` page written to `wiki/` is an OKF **concept document**
 and MUST carry a YAML frontmatter block delimited by `---`. Under Open
 Knowledge Format, `type` is the **only required field** — a page carrying just
@@ -73,13 +76,13 @@ leniently.
 
   ```yaml
   sources:
-    - id: fpa-handbook
-      resource: https://wiki.acme/finance/fpa-handbook
-      title: FP&A reporting handbook
-      author: team:finance-fpa
-      usage_count: 5000
-      last_modified: 2026-04-02
-  usage_window: { from: 2026-06-01, to: 2026-06-30 }
+    - id: backup-runbook
+      resource: https://example.org/operations/backups
+      title: Restoring the weekly backup
+      author: team:operations
+      usage_count: 18
+      last_modified: 2026-03-19
+  usage_window: { from: 2026-04-01, to: 2026-04-30 }
   ```
 
 - `generated` (mapping) — how the current content was produced:
@@ -91,8 +94,8 @@ leniently.
   proof of factual support/current truth. Apply the shared
   [evidence-state distinctions](../SKILL.md#wiki-first-answering); a recent
   `generated.at`, `verified.at`, or future `stale_after` alone verifies no claim.
-  OKF §5.3 counts only a verification whose `at` is equal to or later than
-  `generated.at` (or any, when `generated` is absent): rewriting a page after a
+  Under OKF §5.3, ignore reviews that predate `generated.at`. Without
+  `generated`, all reviews count. Rewriting a page after a
   human review drops it out of human-reviewed until a human confirms it again,
   so never restamp `verified` to hide a rewrite and keep earlier events as history.
 - `status` (string) — lifecycle state, one of `draft` (not yet reviewed),
@@ -107,8 +110,8 @@ leniently.
   that replaces a `status: deprecated` concept (type-checked under a v0.3
   bundle). To retire a page, keep the file, set `status: deprecated`, and add
   `superseded_by` when a replacement exists. When moving or renaming a
-  concept, leave a short deprecated page at the old path with `superseded_by`
-  set to the new path, so stored links keep working.
+  concept, preserve incoming links by keeping a deprecated stub at the old
+  location. Point its `superseded_by` field to the renamed page.
 - `stale_after` (date) — the date past which the concept should be treated as
   stale.
 - `x-osb-recall-role: archive` — optional, directly authored package extension
@@ -122,7 +125,7 @@ leniently.
 
 **Timestamps.** `generated.at`, `verified[].at`, `stale_after`,
 `sources[].last_modified`, and `usage_window.from`/`to` take a date-only value
-(`2026-06-30`, the start of that day in UTC) or a date-time with an offset
+(`2026-06-30` means midnight UTC at the beginning of June 30) or a date-time with an offset
 (`2026-06-30T14:00:00Z` or `+02:00`), quoted or YAML-native. Under a v0.3 bundle
 lowercase `t`/`z` are accepted in a quoted string, an impossible calendar value
 (`"2026-13-45"`) fails, and a blank or `null` value counts as absent. A
@@ -137,8 +140,8 @@ two events on one day. Extension keys such as `last_updated` are not affected.
 `computation`, `executor.resource`, and `attester.resource` hold a path or a
 URI and resolve by the OKF v0.3 rule (§6): a value with a URI scheme
 (`https:`) is a URL; a value starting with `/` resolves from the bundle root
-(`wiki/`); any other value resolves from the directory of the file that
-contains it, so `resource: ./sources/x.md` in `wiki/topics/a.md` is
+(`wiki/`). A relative path resolves from the directory of the file where
+it appears. For example, `resource: ./sources/x.md` in `wiki/topics/a.md` is
 `wiki/topics/sources/x.md`. Both in-bundle forms are valid; percent-encode
 spaces and reserved characters. A path that resolves to a concept is a graph
 edge, and `lint.py` counts it as an inbound link. While the bundle declares
@@ -323,7 +326,7 @@ hierarchy and the entry-point page.)
 ```yaml
 ---
 type: <Type name>                  # REQUIRED
-title: <Optional display name>
+title: <Page title, optional>
 description: <Optional one-sentence summary>
 resource: <Optional canonical URI for the underlying asset>
 tags: [<tag>, <tag>]

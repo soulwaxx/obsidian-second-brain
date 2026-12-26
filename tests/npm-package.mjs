@@ -74,7 +74,15 @@ try {
   const plugin = JSON.parse(fs.readFileSync(path.join(installed, ".claude-plugin/plugin.json"), "utf8"));
   const marketplace = JSON.parse(fs.readFileSync(path.join(installed, ".claude-plugin/marketplace.json"), "utf8"));
   assert.equal(plugin.version, manifest.version);
+  assert.equal(plugin.license, manifest.license);
+  const license = fs.readFileSync(path.join(installed, "LICENSE"), "utf8");
+  const upstream = fs.readFileSync(path.join(installed, "skills/wiki/scripts/okf_mw/LICENSE-claude-obsidian"), "utf8");
+  assert.ok(upstream.startsWith("MIT License\n\nCopyright (c) 2026 AgriciDaniel (AI Marketing Hub)\n"));
+  assert.match(license, /Copyright \(c\) 2026 soulwaxx and obsidian-second-brain contributors/);
+  assert.ok(license.includes(upstream.slice(upstream.indexOf("Copyright"))));
+  assert.equal(fs.readFileSync(path.join(installed, "skills/wiki/references/license.md"), "utf8"), license);
   const entry = marketplace.plugins.find((item) => item.name === plugin.name);
+  assert.equal(entry.license, manifest.license);
   assert.ok(!Object.hasOwn(entry, "version"));
   assert.deepEqual(entry.source, { source: "npm", package: manifest.name });
   assert.equal(manifest.publishConfig.access, "public");
