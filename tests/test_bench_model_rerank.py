@@ -55,7 +55,7 @@ class ModelRerankBenchTests(unittest.TestCase):
     def test_ensemble_uses_production_fusion(self):
         results = [{'path': 'a', 'score': 2}, {'path': 'b', 'score': 1}]
         with patch.object(B.E.R, 'fuse_ranks', wraps=B.E.R.fuse_ranks) as fuse:
-            ranked = B.rerank('cedar quota', results, {'a': 'cedar unrelated quota', 'b': 'cedar quota is twelve'}, self.models)
+            ranked = B.rerank('cedar quota', results, {'a': 'cedar unrelated quota', 'b': 'cedar quota is twelve'}, self.models, clock=lambda: 0)
         args = fuse.call_args.args
         expected, _ = B.E.R.fuse_ranks(*args)
         self.assertEqual([x['path'] for x in ranked['ensemble-rrf']], expected)
@@ -82,14 +82,15 @@ class ModelRerankBenchTests(unittest.TestCase):
         sources = {r['path']: 'x' for r in rows[:10]}
         original = list(rows)
         with patch.object(B, 'joint_score', wraps=B.joint_score) as score:
-            ranked = B.rerank('x', rows, sources, self.models)
+            ranked = B.rerank('x', rows, sources, self.models, clock=lambda: 0)
         self.assertEqual(score.call_count, 20)
         self.assertEqual(ranked['model-a'][10:], rows[10:])
         self.assertEqual(rows, original)
         self.assertEqual(len(B.tokens('word ' * 100, B.MAX_PASSAGE_TOKENS)), B.MAX_PASSAGE_TOKENS)
 
     def test_benchmark_reproducible_quality(self):
-        first, second = B.benchmark(), B.benchmark()
+        first, second = B.benchmark(budget_clock=lambda: 0), B.benchmark(budget_clock=lambda: 0)
+        self.assertEqual((first['fallbacks'], second['fallbacks']), (0, 0))
         self.assertEqual(first['means'], second['means'])
         self.assertEqual(first['queries'], 16)
         self.assertIn('no pretrained', first['trainedModelsEvaluated'])

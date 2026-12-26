@@ -185,7 +185,7 @@ def fixture(vault):
     return sources, {'version': 1, 'revision': 'synthetic-adjacency-v1', 'intents': cases}
 
 
-def benchmark():
+def benchmark(*, budget_clock=time.perf_counter):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         with patch.dict(os.environ, {'HOME': str(root), 'XDG_STATE_HOME': str(root / 'state'),
@@ -202,7 +202,7 @@ def benchmark():
             for row in report['queries']:
                 baseline = row['methods']['bm25']['results']
                 start = time.perf_counter()
-                ranked = rerank(row['query'], baseline, sources, models)
+                ranked = rerank(row['query'], baseline, sources, models, clock=budget_clock)
                 latencies.append(time.perf_counter() - start)
                 fallbacks += ranked['fallback'] is not None
                 for method in metrics:
