@@ -1009,6 +1009,28 @@ index to that generation, so a failed publication does not replace the active
 pair. Keep both sidecars and their temporary files Git-ignored. Old-format caches
 require a rebuild, not an implicit search migration.
 
+The package's `build` command and automatic lifecycle refreshes still perform a
+full BM25 rebuild. The lower-level `python3 "$PLUGIN_DIR/scripts/bm25-index.py"
+update --vault "$VAULT"` explicitly requests an incremental update: it hashes
+all eligible source files and reuses compatible unchanged index data. A missing,
+corrupt or incompatible cache falls back to a full rebuild. Both commands keep
+the existing state-layout checks and output-path restrictions. If an update is
+interrupted, rerun it; the previously published pair remains intact until the
+new generation is published. It can be stale if sources changed: freshness-gated
+consumers refuse it, and ordinary search reports its freshness rather than
+claiming it is current. To force a clean rebuild or recover after
+rolling back to an older package, run the package `build` command shown above;
+search and doctor do not migrate caches. Existing callers of `build` are unchanged.
+
+The primary v2 cache now includes an additive `contentDigest` binding its reusable
+content and history pointer. Older v2 caches without it remain readable by search,
+but the first explicit `update` rebuilds them rather than reusing their contents;
+subsequent builds and updates write the digest. Reuse also requires a matching
+lexical scheme and Python Unicode data version; a legacy, absent or mismatched
+reuse identity triggers a full rebuild. The history sidecar remains bound by its
+checksum. This cache is derived, so rollback recovery is a full `build`,
+not a vault content migration.
+
 Current lexical/semantic inputs and excerpts mask only clear single-line
 strikethrough, leaving code fences, inline/indented code, quotes, frontmatter,
 escapes, link/HTML lines and ambiguous Markdown unchanged. Projection preserves

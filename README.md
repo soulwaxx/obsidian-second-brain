@@ -415,7 +415,12 @@ the vault for `external` and `none`). In `obsidian-git` mode keep it and
 `.vault-meta/lifecycle/` effectively ignored in Git. Lifecycle refresh uses
 package-owned scripts; a missing/corrupt cache falls back to generated index
 navigation. Vault-local helper copying is no longer supported; use the active package's
-scripts instead. Package updates never delete existing vault-local files.
+scripts instead. Package updates never delete existing vault-local files. Automatic
+refresh and the package `build` command remain full rebuilds. An explicit
+`python3 "$PLUGIN_DIR/scripts/bm25-index.py" update --vault "$VAULT"` can reuse
+compatible unchanged BM25 data; missing, corrupt or incompatible caches trigger
+a full rebuild. If an update is interrupted, retry it or run `build` to recover;
+after rolling back the package, use `build` to regenerate the derived cache.
 
 Current retrieval conservatively masks clear single-line Markdown strikethrough
 outside literal/code/link contexts; authored history and original source offsets
