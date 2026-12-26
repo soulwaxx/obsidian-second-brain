@@ -72,6 +72,36 @@ class ConsolidationTests(unittest.TestCase):
         body = '<!-- ignored -->\n' + 'visible ' * 4000
         self.assertIn('long-page', [r['code'] for r in findings({'wiki/ref.md': page(body)})])
 
+    def test_inline_examples_do_not_swallow_live_content(self):
+        updates = ''.join('## Update 2025-0%d-01\nCurrent.\n' % n for n in range(1, 4))
+        body = ('Use `<!--` and `` `<!-- [[wiki/fake]]` ``.\n\n'
+                + updates + 'See [[wiki/real]].\n')
+        masked = mask_examples(body)
+        self.assertEqual(len(masked), len(body))
+        self.assertNotIn('<!--', masked)
+        self.assertNotIn('[[wiki/fake]]', masked)
+        self.assertEqual(masked.index('[[wiki/real]]'), body.index('[[wiki/real]]'))
+        self.assertIn('dated-updates', [r['code'] for r in findings({'wiki/a.md': page(body)})])
+
+    def test_inline_code_comments_escapes_and_unclosed_delimiters(self):
+        examples = [
+            ('Use ``a ` <!-- b`` then [[wiki/real]].', '[[wiki/real]]'),
+            ('Use `one\nstill <!-- [[wiki/fake]]\ntwo` then [[wiki/real]].', '[[wiki/real]]'),
+            ('<!-- comment with ` ticks `` --> [[wiki/real]]', '[[wiki/real]]'),
+            ('Unmatched ` tick, <!-- hidden --> [[wiki/real]]', '[[wiki/real]]'),
+            (r'Escaped \<!-- literal [[wiki/real]]', '[[wiki/real]]'),
+        ]
+        for body, live in examples:
+            with self.subTest(body=body):
+                masked = mask_examples(body)
+                self.assertEqual(len(masked), len(body))
+                self.assertEqual(masked.index(live), body.index(live))
+                self.assertNotIn('<!--', masked)
+        self.assertNotIn('[[wiki/hidden]]', mask_examples('a <!-- unclosed ` [[wiki/hidden]]'))
+        self.assertIn('[[wiki/real]]', mask_examples('unmatched ` here\n\n[[wiki/real]]'))
+        self.assertNotIn('[[wiki/hidden]]', mask_examples(r'\\<!-- [[wiki/hidden]]'))
+        self.assertNotIn('[[wiki/fake]]', mask_examples(r'\` literal `[[wiki/fake]]`'))
+
     def test_long_page_exact_threshold_and_normalized_line_endings(self):
         def is_long(body):
             return 'long-page' in [item['code'] for item in findings({'wiki/a.md': page(body)})]

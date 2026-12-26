@@ -29,25 +29,57 @@ def _mask_examples(body):
             start, end = (starts[index] for index in token.map)
             excluded[start:end] = b'\1' * (end - start)
 
-    # Mask code first, so comment delimiters inside it cannot consume prose.
-    code_masked = ''.join(' ' if excluded[i] and ch not in '\r\n' else ch
-                          for i, ch in enumerate(body))
+    # Bound inline spans to Markdown inline blocks. Precompute the next
+    # equal-length backtick run in each block, so unmatched runs stay linear.
+    closing = {}
+    for token in tokens:
+        if token.type != 'inline' or not token.map:
+            continue
+        start, end = (starts[index] for index in token.map)
+        runs = list(re.finditer(r'`+', body[start:end]))
+        next_run = {}
+        for run in reversed(runs):
+            position = start + run.start()
+            length = run.end() - run.start()
+            if length in next_run:
+                closing[position] = next_run[length] + length
+            next_run[length] = position
+
+    def escaped(position):
+        start = position
+        while start and body[start - 1] == '\\':
+            start -= 1
+        return (position - start) % 2 == 1
+
+    # Scan in source order: a comment hides ticks inside it, while a matched
+    # code span hides comment delimiters inside it. Block code is already masked.
     pos = 0
-    while True:
-        start = code_masked.find('<!--', pos)
-        if start < 0:
-            break
-        end = code_masked.find('-->', start + 4)
-        end = len(body) if end < 0 else end + 3
-        excluded[start:end] = b'\1' * (end - start)
-        pos = end
+    while pos < len(body):
+        if excluded[pos]:
+            pos += 1
+        elif body[pos] == '`' and pos in closing and not escaped(pos):
+            end = closing[pos]
+            excluded[pos:end] = b'\1' * (end - pos)
+            pos = end
+        elif body.startswith('<!--', pos):
+            if escaped(pos):
+                # Prevent a downstream comment scanner interpreting literal text.
+                excluded[pos:pos + 4] = b'\1' * 4
+                pos += 4
+            else:
+                end = body.find('-->', pos + 4)
+                end = len(body) if end < 0 else end + 3
+                excluded[pos:end] = b'\1' * (end - pos)
+                pos = end
+        else:
+            pos += 1
     masked = ''.join(' ' if excluded[i] and ch not in '\r\n' else ch
                      for i, ch in enumerate(body))
     return masked, excluded
 
 
 def mask_examples(body):
-    """Mask fenced/indented code and HTML comments, preserving source offsets."""
+    """Mask code and HTML comments, preserving source offsets and line breaks."""
     return _mask_examples(body)[0]
 
 
