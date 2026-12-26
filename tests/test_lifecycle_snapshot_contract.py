@@ -1,5 +1,6 @@
 """Production lifecycle reporting and isolation contracts."""
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -68,6 +69,11 @@ class LifecycleSnapshotTests(unittest.TestCase):
             self.assertEqual(life.merge_out_of_band(self.vault, MIDDLEWARE, owner, lambda x: x == owner, empty), {})
             self.assertEqual(empty, {})
             self.assertEqual(life.take_snapshot(self.vault, owner), 'taken')
+            original = self.a.read_bytes()
+            before = self.a.stat()
+            os.utime(self.a, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+            self.assertNotEqual(self.a.stat().st_mtime_ns, before.st_mtime_ns)
+            self.assertEqual(self.a.read_bytes(), original)
             subsequent = {}
             life.merge_out_of_band(self.vault, MIDDLEWARE, owner, lambda x: x == owner, subsequent)
             self.assertEqual(subsequent['updated'], [])

@@ -141,6 +141,29 @@ class PatternTests(unittest.TestCase):
         # Ledger JSON has no opt-out.
         self.assertIsNotNone(SCAN.refusal_for_content("wiki/meta/evidence/a.json", allowed, page=False))
 
+    def test_ambiguous_token_prefixes_have_non_repeating_left_guards(self):
+        # Every prefix below can occur within its own body alphabet. A word boundary
+        # or a body lookahead at every occurrence can repeatedly scan the suffix.
+        expected = {
+            "Anthropic API key": (r"(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{20,}", False),
+            "OpenAI-style API key": (r"(?<![A-Za-z0-9_-])sk-(?!ant-)(?:proj-|svcacct-|admin-)?(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{32,}", False),
+            "Slack token": (r"(?<![A-Za-z0-9-])xox[abeprs]-[A-Za-z0-9-]{10,}", True),
+            "Hugging Face token": (r"(?<![A-Za-z0-9_])hf_[A-Za-z0-9]{20,}", False),
+            "Slack app token": (r"(?<![A-Za-z0-9-])xapp-[A-Za-z0-9-]{10,}", True),
+            "SendGrid API key": (r"(?<![A-Za-z0-9_-])SG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{30,}", False),
+            "JSON Web Token": (r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}", False),
+        }
+        patterns = {kind: (pattern.pattern, need_digit) for kind, pattern, need_digit in SCAN._TOKEN_PATTERNS}
+        for kind, structure in expected.items():
+            with self.subTest(kind=kind):
+                # Guard, body alphabet and quantifiers must be reviewed together.
+                self.assertEqual(patterns[kind], structure)
+        # Assignments consume keys/whitespace possessively rather than backtracking
+        # through all splits of a structured name or a long whitespace run.
+        self.assertEqual(SCAN._ASSIGNMENT.pattern,
+                         r"""(?<![A-Za-z0-9_-])(?P<key>[A-Za-z0-9]++(?:[_-][A-Za-z0-9]++)*+)["']?\s*+[:=]""")
+        self.assertTrue(SCAN._ASSIGNMENT_VALUE.pattern.startswith(r"\s*+(?!=)"))
+
     def test_pathological_inputs_scan(self):
         # The hook fails open on timeout; retain every adversarial input in required tests.
         for unit, suffix, text in pathological_inputs():
