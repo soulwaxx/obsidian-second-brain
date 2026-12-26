@@ -52,7 +52,7 @@ def chunk_index(vault, paths):
     chunks, words, aliases = {}, {}, {}
     for path in sorted(set(paths)):
         file = vault / path
-        source = file.read_text(encoding='utf-8')
+        source = R.projection.read_source(file)
         view = R.projection.current(source)
         for n, chunk in enumerate(C.heading_chunks(path, view)):
             key = f'{path}:{n:04}'
@@ -71,7 +71,9 @@ def global_chunk_index(vault):
 
 def render(chunk, query):
     path, source, view, start, end = chunk
-    excerpt, first, last = R.projection.excerpt(view[start:end], I.tokens(query))
+    # The slice is already projected in whole-page context; do not project it
+    # again without the enclosing Markdown fences.
+    excerpt, first, last = R.projection.excerpt(view[start:end], I.tokens(query), historical=True)
     lines = E.CLI.READS_MODULE._lines(view[start:end])
     left, right = start + lines[first - 1][0], start + lines[last - 1][1]
     return {'path': path, 'charStart': start, 'charEnd': end,

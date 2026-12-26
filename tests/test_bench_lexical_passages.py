@@ -49,11 +49,11 @@ class PassageBenchmarkTests(unittest.TestCase):
             query = gold['intents'][1]['queries']['en']
             candidates = [{'path': 'wiki/record-01.md', 'excerpt': 'fallback'},
                           {'path': 'wiki/record-02.md', 'excerpt': 'fallback'}]
-            original_read = Path.read_text
+            original_read = B.R.projection.read_source
             opened = []
-            def tracked_read(path, *args, **kwargs):
+            def tracked_read(path):
                 opened.append(path.relative_to(vault).as_posix())
-                return original_read(path, *args, **kwargs)
+                return original_read(path)
 
             original_query = B.I.query
             scored = []
@@ -62,7 +62,7 @@ class PassageBenchmarkTests(unittest.TestCase):
                 return original_query(index, text)
 
             with patch.object(B, 'global_chunk_index', side_effect=AssertionError('global index accessed')):
-                with patch.object(Path, 'read_text', tracked_read), patch.object(B.I, 'query', tracked_query):
+                with patch.object(B.R.projection, 'read_source', tracked_read), patch.object(B.I, 'query', tracked_query):
                     selected, chunks = B.select_candidates(vault, candidates, query)
                 self.assertEqual(opened, sorted(item['path'] for item in candidates))
                 self.assertEqual(set(scored), set(chunks))
@@ -75,6 +75,52 @@ class PassageBenchmarkTests(unittest.TestCase):
                 self.assertEqual(fallback, candidates)
                 empty, chunks = B.select_candidates(vault, [], query)
                 self.assertEqual((empty, chunks), ([], {}))
+
+    def check_literal_source(self, source, answer, query):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp).resolve() / 'vault'
+            (vault / 'wiki').mkdir(parents=True)
+            path = 'wiki/literal.md'
+            (vault / path).write_bytes(source.encode('utf-8'))
+            answer_start = source.index(answer)
+            answer_end = answer_start + len(answer)
+            spans = [{'start': a, 'end': b, 'text': source[a:b], 'label': label,
+                      'supportsAnswer': label == 'current'}
+                     for a, b, label in ((0, answer_start, 'neither'),
+                                         (answer_start, answer_end, 'current'),
+                                         (answer_end, len(source), 'neither')) if a < b]
+            case = {'id': 'literal', 'intent': 'current', 'split': 'held-out', 'category': 'literal',
+                    'queries': {'en': query, 'it': query},
+                    'targets': [{'path': path, 'hash': B.E.digest(source.encode()), 'evidence': spans}]}
+            B.E.validate_gold({'version': 1, 'revision': 'literal-test', 'intents': [case]}, vault)
+            selected, chunks = B.select_candidates(vault, [{'path': path, 'excerpt': 'fallback'}], query)
+            result = selected[0]
+            matching_chunk = next(c for c in chunks.values()
+                                  if c[3] == result['charStart'] and c[4] == result['charEnd'])
+            self.assertEqual(matching_chunk[1], source)
+            self.assertLessEqual(result['charStart'], answer_start)
+            self.assertGreaterEqual(result['charEnd'], answer_end)
+            self.assertLessEqual(result['excerptStart'], answer_start)
+            self.assertGreaterEqual(result['excerptEnd'], answer_end)
+            self.assertEqual(source[answer_start:answer_end], answer)
+            view = B.R.projection.current(source)
+            rendered, _ = B.R.projection.render_span(view, result['excerptStart'], result['excerptEnd'])
+            self.assertEqual(result['excerpt'], rendered)
+            self.assertIn(answer.strip(), result['excerpt'])
+            self.assertEqual(B.E.evidence_metrics(selected, case, vault)['answerHit'], 1)
+            return result
+
+    def test_crlf_coordinates_bind_to_original_source(self):
+        answer = 'meridian allocation is twelve.\r\n'
+        source = '# CRLF record\r\n\r\n' + 'Routine background.\r\n' * 110 + answer + 'End.\r\n'
+        self.check_literal_source(source, answer, 'meridian allocation')
+
+    def test_oversized_fence_keeps_literal_strikethrough(self):
+        answer = 'meridian allocation ~~twelve~~.\n'
+        source = '# Record\n\n```text\n' + 'fenced filler line.\n' * 120 + answer + '```\n'
+        result = self.check_literal_source(source, answer, 'meridian allocation')
+        self.assertGreater(result['charStart'], source.index('```text') + len('```text'))
+        self.assertIn('~~twelve~~', result['excerpt'])
 
     def test_ranker_uses_production_query_and_offsets(self):
         with tempfile.TemporaryDirectory() as tmp:

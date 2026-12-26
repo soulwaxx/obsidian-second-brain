@@ -46,7 +46,15 @@ production tokenizer, postings and BM25 query implementation (including exact
 and alias backfill), over projected current text. Page-first corpus statistics
 are computed over candidate chunks only, so their scores can differ from the
 separately built full-corpus comparator. The first arm reuses candidate chunks,
-without scoring them. The evaluator's existing `page_metrics`
+without scoring them. Source reads preserve CRLF character coordinates. The
+full page is projected before chunking; excerpt selection operates on that
+already-projected slice without a second projection (the excerpt helper's
+`historical=True` bypasses reprojection, not the current-query policy). This
+preserves fenced literals even when a chunk starts inside an oversized fence.
+Excerpt coordinates refer to the original source; evaluator checks bind the
+rendered text to those coordinates. Focused CRLF and oversized-fence tests cover
+these properties, but they are not included in the benchmark's quality counts.
+The evaluator's existing `page_metrics`
 and `evidence_metrics` judge the rendered excerpts and full selected spans.
 Only target pages are judged; non-targets are unjudgeable. Answer hit counts a
 supported, current answer fully visible within any top-10 result, not just page
@@ -74,10 +82,10 @@ establish incorrectness. Exact parity for page-first follows from construction,
 not a general proof about a future integration.
 
 Each query returned 10 candidate pages containing 31 chunks; the complete corpus
-had 40 chunks. Median production page search was 9.01 ms. Candidate-only
-selection took a further 11.35 ms median, including candidate page reads,
+had 40 chunks. Median production page search was 10.18 ms. Candidate-only
+selection took a further 10.82 ms median, including candidate page reads,
 chunking, index construction, scoring and rendering. The separate full-corpus
-index took 12.39 ms to build once; its median query and render time was 1.90 ms.
+index took 12.78 ms to build once; its median query and render time was 0.42 ms.
 These operations do different work: the full index is reused while page-first
 rebuilds per query. The full index was built before query timing, warming the
 process and filesystem. These are single-run, small-corpus measurements, not
