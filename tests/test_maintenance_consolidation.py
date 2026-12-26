@@ -22,6 +22,15 @@ class ConsolidationTests(unittest.TestCase):
         body = '## 2025-01-01 release\na\n## 2025-02-01 release\nb\n## 2025-03-01 release\nc\n'
         self.assertEqual(list(findings({'wiki/releases.md': page(body)})), [])
 
+    def test_heading_closing_hashes_and_long_whitespace(self):
+        def codes(body):
+            return [item['code'] for item in findings({'wiki/a.md': page(body)})]
+
+        self.assertNotIn('repeated-headings', codes('## C\n## C#\n## C\n'))
+        self.assertIn('repeated-headings', codes('## C\n## C ###\n## C\n'))
+        self.assertIn('repeated-headings', codes('## C\n## C' + ' ' * 100000 + '###\n## C\n'))
+        self.assertNotIn('repeated-headings', codes('## C\n## C#' + ' ' * 100000 + '\n## C\n'))
+
     def test_code_does_not_count(self):
         body = ('```md\n' + ('## Update 2025-01-01\n' * 10000) + '```\n'
                 + '    ## Update 2025-02-01\n    ## Update 2025-03-01\n')

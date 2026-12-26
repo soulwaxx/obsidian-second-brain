@@ -5,7 +5,7 @@ from collections import Counter
 from datetime import date
 
 
-_HEADING = re.compile(r'^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$')
+_HEADING = re.compile(r'^ {0,3}(#{1,6})[ \t]+(.*)$')
 _FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})')
 _DATE = re.compile(r'(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)')
 _UPDATE = re.compile(r'\b(update[ds]?|revision|revised|change[ds]?)\b', re.I)
@@ -54,6 +54,11 @@ def findings(pages):
             if match:
                 level = len(match.group(1))
                 title = match.group(2).strip()
+                without_hashes = title.rstrip('#')
+                if without_hashes and without_hashes[-1] in ' \t':
+                    title = without_hashes.rstrip()
+                if not title:
+                    continue
                 headings[(level, ' '.join(title.casefold().split()))] += 1
                 dated = _dated_update(title)
                 if dated:
