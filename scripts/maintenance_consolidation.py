@@ -29,6 +29,12 @@ def _mask_examples(body):
             start, end = (starts[index] for index in token.map)
             excluded[start:end] = b'\1' * (end - start)
 
+    def escaped(position):
+        start = position
+        while start and body[start - 1] == '\\':
+            start -= 1
+        return (position - start) % 2 == 1
+
     # Bound inline spans to Markdown inline blocks. Precompute the next
     # equal-length backtick run in each block, so unmatched runs stay linear.
     closing = {}
@@ -43,13 +49,11 @@ def _mask_examples(body):
             length = run.end() - run.start()
             if length in next_run:
                 closing[position] = next_run[length] + length
+            # An escape consumes only the first tick of an opening run.
+            # Closing runs inside code remain their full, literal length.
+            if length > 1 and length - 1 in next_run and escaped(position):
+                closing[position + 1] = next_run[length - 1] + length - 1
             next_run[length] = position
-
-    def escaped(position):
-        start = position
-        while start and body[start - 1] == '\\':
-            start -= 1
-        return (position - start) % 2 == 1
 
     # Scan in source order: a comment hides ticks inside it, while a matched
     # code span hides comment delimiters inside it. Block code is already masked.

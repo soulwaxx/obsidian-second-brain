@@ -102,6 +102,32 @@ class ConsolidationTests(unittest.TestCase):
         self.assertNotIn('[[wiki/hidden]]', mask_examples(r'\\<!-- [[wiki/hidden]]'))
         self.assertNotIn('[[wiki/fake]]', mask_examples(r'\` literal `[[wiki/fake]]`'))
 
+    def test_escaped_first_tick_in_opening_run(self):
+        updates = ''.join('## Update 2025-0%d-01\nCurrent.\n' % n for n in range(1, 4))
+        examples = [
+            r'\``<!-- [[wiki/fake]]`',
+            r'\\\``<!-- [[wiki/fake]]`',
+            r'\```<!-- [[wiki/fake]]``',
+            r'\\``<!-- [[wiki/fake]]``',
+            r'\``<!-- [[wiki/fake]]\`',
+        ]
+        for example in examples:
+            body = example + '\n\n' + updates + '[[wiki/real]]\n'
+            with self.subTest(example=example):
+                masked = mask_examples(body)
+                self.assertEqual(len(masked), len(body))
+                self.assertNotIn('<!--', masked)
+                self.assertNotIn('[[wiki/fake]]', masked)
+                self.assertEqual(masked.index('[[wiki/real]]'), body.index('[[wiki/real]]'))
+                self.assertIn('dated-updates', [r['code'] for r in findings({'wiki/a.md': page(body)})])
+        # Unmatched opening runs must not turn a suffix into a code span unless
+        # the first tick was escaped; the following comment is therefore real.
+        for prefix, ticks in ((r'\``', '```'), (r'\\``', '`')):
+            body = prefix + '<!-- hidden' + ticks + ' [[wiki/hidden]]'
+            self.assertNotIn('[[wiki/hidden]]', mask_examples(body))
+        body = r'\``unmatched' + '\n\n[[wiki/real]]'
+        self.assertIn('[[wiki/real]]', mask_examples(body))
+
     def test_long_page_exact_threshold_and_normalized_line_endings(self):
         def is_long(body):
             return 'long-page' in [item['code'] for item in findings({'wiki/a.md': page(body)})]

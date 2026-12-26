@@ -109,7 +109,7 @@ def scan(vault, *, include_links=True):
             # Keep source offsets and line numbers aligned with the full page.
             body = maintenance_consolidation.mask_examples(text[fm.end_offset:])
             prefix = "".join(ch if ch in "\r\n" else " " for ch in text[:fm.end_offset])
-            masked = LINT._mask_markdown_code(prefix + body, fm.end_offset)
+            masked = prefix + body
         parsed[path] = LINT._Page(path, vault / path, text, masked, fm, frozenset(), frozenset(), True)
         pages[path] = {"text": text, "body": text[fm.end_offset:], "meta": meta, "links": [], "missing": 0}
         hashes.append((path, digest))

@@ -173,6 +173,23 @@ class MaintenanceTest(unittest.TestCase):
         self.assertIn("hub-potentially-stale", codes)
         self.assertIn("dated-updates", codes)
 
+    def test_unmatched_backticks_in_separate_paragraphs(self):
+        self.write("inline.md", "---\ntype: hub\nlast_updated: 2020-01-01\n---\n"
+                   "Unmatched ` tick.\n\n[[b]]\n\nAnother unmatched ` tick.\n")
+        result, output = self.cli("--page", "wiki/inline.md")
+        self.assertEqual(result.returncode, 0, result.stderr or output)
+        self.assertIn("hub-potentially-stale", {f["code"] for f in output["findings"]})
+
+    def test_escaped_tick_adjacent_to_inline_comment_marker(self):
+        self.write("inline.md", "---\ntype: hub\nlast_updated: 2020-01-01\n---\n"
+                   "Literal \\``<!--` followed by [[b]].\n"
+                   "# Update 2020-01-01\n# Update 2020-01-02\n# Update 2020-01-03\n")
+        result, output = self.cli("--page", "wiki/inline.md")
+        self.assertEqual(result.returncode, 0, result.stderr or output)
+        codes = {f["code"] for f in output["findings"]}
+        self.assertIn("hub-potentially-stale", codes)
+        self.assertIn("dated-updates", codes)
+
     def test_escaped_labels_and_unfinished_link_work(self):
         lint = maintenance.LINT
         fm = lint._Frontmatter(False, frozenset(), (), 0)
