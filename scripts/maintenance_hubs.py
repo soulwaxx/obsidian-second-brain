@@ -28,7 +28,8 @@ def findings(pages):
     """Yield bounded advisories, without reading files or exposing page content."""
     for path in sorted(pages):
         page = pages[path]
-        if page["meta"].get("type") != "hub":
+        if (path.rsplit("/", 1)[-1].casefold() == "index.md"
+                or page["meta"].get("type") not in ("hub", "index")):
             continue
         links = [link for link in page["links"] if link != path]
         if page["missing"] or any(link not in pages for link in links):

@@ -59,6 +59,20 @@ class HubTests(unittest.TestCase):
         self.assertTrue(all("Advisory" in x["message"] for x in result))
         self.assertEqual(result[0]["severity"], "warning")
 
+    def test_authored_index_hubs_and_reserved_index_files(self):
+        pages = {"wiki/section.md": page({"type": "index", "last_updated": "2026-01-01"},
+                                          ["wiki/a.md"], 1),
+                 "wiki/a.md": page({"last_updated": "2026-01-02"}),
+                 "wiki/index.md": page({"type": "index"}, missing=1),
+                 "wiki/sub/INDEX.MD": page({"type": "hub"}, missing=1),
+                 "wiki/sub/index.md": page({"type": "index"}, missing=1),
+                 "wiki/nonhub.md": page({"type": "note"}, missing=1)}
+        result = list(maintenance_hubs.findings(pages))
+        self.assertEqual([x["code"] for x in result],
+                         ["hub-missing-references", "hub-potentially-stale"])
+        self.assertTrue(all(x["page"] == "wiki/section.md" and x["type"] == "hub"
+                            and "Advisory" in x["message"] for x in result))
+
     def test_only_hubs_self_links_and_deterministic_order(self):
         pages = {"wiki/z.md": page({"type": "hub"}, ["wiki/z.md"], 1),
                  "wiki/n.md": page({"type": "note"}, missing=1),
