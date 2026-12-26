@@ -4,26 +4,34 @@ import re
 from collections import Counter
 from datetime import date
 
+from markdown_it import MarkdownIt
+
 
 _HEADING = re.compile(r'^ {0,3}(#{1,6})[ \t]+(.*)$')
-_FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})')
+_MARKDOWN = MarkdownIt("commonmark")
 _DATE = re.compile(r'(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)')
 _UPDATE = re.compile(r'\b(update[ds]?|revision|revised|change[ds]?)\b', re.I)
 _HISTORY = re.compile(r'\b(history|historical|previous|prior|archive[ds]?|superseded|update[ds]?)\b', re.I)
 
 
 def _prose_lines(body):
-    """Exclude fenced and indented code, including unclosed fences."""
-    fence_char, fence_length = None, 0
-    for line in body.splitlines():
-        fence = _FENCE.match(line)
-        if fence_char:
-            if fence and fence.group(1)[0] == fence_char and len(fence.group(1)) >= fence_length and not line[fence.end():].strip():
-                fence_char = None
+    """Exclude Markdown code spans, including code nested in containers."""
+    # Token source maps are half-open line ranges, including fence delimiters.
+    # Normalizing line endings keeps the original lines aligned with the parser.
+    normalized = body.replace('\r\n', '\n').replace('\r', '\n')
+    lines = normalized.split('\n')
+    if lines[-1] == '':
+        lines.pop()
+    code_ranges = [token.map for token in _MARKDOWN.parse(normalized)
+                   if token.type in {'fence', 'code_block'} and token.map]
+    ranges = iter(code_ranges)
+    code = next(ranges, None)
+    for number, line in enumerate(lines):
+        while code and number >= code[1]:
+            code = next(ranges, None)
+        if code and code[0] <= number < code[1]:
             continue
-        if fence:
-            fence_char, fence_length = fence.group(1)[0], len(fence.group(1))
-            continue
+        # Preserve the existing conservative exclusion of indented lines.
         if line.startswith(('    ', '\t')):
             continue
         yield line

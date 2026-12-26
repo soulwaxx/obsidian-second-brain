@@ -37,6 +37,17 @@ class ConsolidationTests(unittest.TestCase):
         self.assertEqual(list(findings({'wiki/code.md': page(body)})), [])
         self.assertEqual(list(findings({'wiki/unclosed.md': page('~~~\n' + body)})), [])
 
+    def test_nested_fences_and_surrounding_prose(self):
+        example = '> x' + 'x' * 35000 + '\n'
+        body = '# Reference\n> [!example]\n> ```md\n' + example + '> ```\nEnd.\n'
+        self.assertEqual(list(findings({'wiki/callout.md': page(body)})), [])
+        nested = ('> > ~~~~md\n> > ' + 'x' * 35000 + '\n> > ~~~~\n'
+                  '- item\n  - ```md\n    ' + 'x' * 35000 + '\n    ```\n')
+        self.assertEqual(list(findings({'wiki/nested.md': page(nested)})), [])
+        # An unclosed fence in a blockquote ends with its container, not the page.
+        body = '> ```\n> example\n\n' + 'prose ' * 6000 + '\n'
+        self.assertIn('long-page', [r['code'] for r in findings({'wiki/a.md': page(body)})])
+
     def test_signals_and_contract_are_deterministic_and_pure(self):
         updates = ''.join('## Update 2025-0%d-01\n%s\n' % (n, 'past\n' * 4) for n in range(1, 4))
         pages = {'wiki/z.md': page(updates), 'wiki/a.md': page(('long prose ' * 3000) + '\n' + '## Same\nx\n' * 3)}
