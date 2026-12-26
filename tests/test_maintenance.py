@@ -131,6 +131,37 @@ class MaintenanceTest(unittest.TestCase):
             maintenance.report(self.vault, kind="relationship")
             parse.assert_not_called()
 
+    def test_distinct_missing_suffix_lookups_are_bounded(self):
+        lint = maintenance.LINT
+        targets = [lint._Target(f"wiki/group{i % 20}/p{i}.md", self.vault / "x", None) for i in range(999)]
+        resolver = lint._Resolver(targets, "wiki")
+        with mock.patch.object(lint, "path_identity", wraps=lint.path_identity) as identity:
+            for i in range(1000):
+                link = lint._Link("wiki/h.md", 1, "", f"missing/p{i}", None, None, "wikilink", False)
+                self.assertEqual(resolver.resolve(link), [])
+            self.assertLess(identity.call_count, 8000)
+
+    def test_suffix_ambiguity_and_identity(self):
+        lint = maintenance.LINT
+        paths = ["wiki/a/topic/Café.md", "wiki/b/topic/Cafe\u0301.md", "wiki/a/other.md"]
+        resolver = lint._Resolver([lint._Target(p, self.vault / p, None) for p in paths], "wiki")
+        link = lint._Link("wiki/h.md", 1, "", "topic/caf%C3%A9", None, None, "wikilink", False)
+        self.assertEqual([item.path for item in resolver.resolve(link)], paths[:2])
+        link = lint._Link("wiki/h.md", 1, "", "topic/caf%C3%A9.md", None, None, "wikilink", False)
+        self.assertEqual([item.path for item in resolver.resolve(link)], paths[:2])
+
+    def test_hub_callout_fenced_links_are_not_findings(self):
+        self.write("authored.md", "---\ntype: index\nlast_updated: 2020-01-01\ntitle: '[[b]]'\n---\n"
+                   "> [!example]\n> ~~~md\n> [[b]] [[absent]]\n> ~~~\n<!-- [[b]] -->\n")
+        result, output = self.cli("--type", "hub", "--page", "wiki/authored.md")
+        self.assertEqual(result.returncode, 0, result.stderr or output)
+        self.assertEqual(output["findings"], [])
+        self.write("authored.md", "---\ntype: index\nlast_updated: 2020-01-01\n---\n"
+                   "> [!example]\n> ~~~md\n> [[absent]]\n> ~~~\n\n[[b]]\n")
+        result, output = self.cli("--type", "hub", "--page", "wiki/authored.md")
+        self.assertEqual(result.returncode, 0, result.stderr or output)
+        self.assertEqual([f["code"] for f in output["findings"]], ["hub-potentially-stale"])
+
     def test_overlap_work_is_linear(self):
         lint = maintenance.LINT
         counter = [0]

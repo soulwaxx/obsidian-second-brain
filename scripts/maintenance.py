@@ -102,7 +102,11 @@ def scan(vault, *, include_links=True):
                 elif isinstance(value, list):
                     aliases.extend(item for item in value if isinstance(item, str))
             fm = LINT._Frontmatter(fm.present, fm.fields, tuple(sorted(set(aliases))), fm.end_offset)
-        masked = LINT._mask_markdown_code(text, fm.end_offset) if include_links and meta.get("type") in ("hub", "index") else ""
+        masked = ""
+        if include_links and meta.get("type") in ("hub", "index"):
+            # Keep source offsets and line numbers aligned with the full page.
+            body = maintenance_consolidation.mask_examples(text[fm.end_offset:])
+            masked = LINT._mask_markdown_code(text[:fm.end_offset] + body, fm.end_offset)
         parsed[path] = LINT._Page(path, vault / path, text, masked, fm, frozenset(), frozenset(), True)
         pages[path] = {"text": text, "body": text[fm.end_offset:], "meta": meta, "links": [], "missing": 0}
         hashes.append((path, digest))
