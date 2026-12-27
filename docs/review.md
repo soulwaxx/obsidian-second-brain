@@ -8,6 +8,10 @@ Optional `--classifications /path/to/labels.json` attaches caller-provided label
 
 [Review inbox](review-inbox.md) operates on review state, not wiki content; it pins the agreed state layout and rechecks the selected configuration and layout during the operation, refusing if they change. Use `review inbox scan` to refresh it, `review inbox list` to inspect it, and `review inbox accept|dismiss|defer|comment --id ID --evidence-hash HASH` to record a decision or comment; `comment` also requires `--comment TEXT`. Decisions are bound to evidence and stale items need a fresh scan. State is stored under the selected lifecycle state directory, not in wiki pages. `review verify` prepares and checks an independently supplied review of a draft, without applying it; see [verification](review-verify.md). Both accept `--vault` and `--json` and delegate their subsequent arguments to their own subcommands. Neither authorizes automatic edits. Use the existing reviewed wiki writing workflow for any changes.
 
+## Retrieval policy
+
+A `no-search` or `withdrawn` page ([retrieval policy](retrieval-policy.md)) is never one of the two evidence pages, never `support`, and gives no terms, links or page counts to the ranking of other pairs, in every kind including `compare`. It is still a link target, so a link to it does not resolve to another page. `--page` for such a page gives `total: 0`. Scan limits still count it. `no-recall` changes nothing. See [review inbox](review-inbox.md#retrieval-policy) for stored items and [verification](review-verify.md) for sources.
+
 ## Bounded, ranked and scoped scans
 
 A large vault can produce thousands of proposals, mostly `relationship`. Without the options below, `review scan` returns every candidate, sorted by kind and identity, as before. Any of them switches to a ranked list:

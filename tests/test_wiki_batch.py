@@ -59,6 +59,23 @@ class WikiBatchTests(unittest.TestCase):
                 info.st_mode, info.st_mtime_ns, content)
         return result
 
+    def test_withdrawn_page_is_not_disclosed_by_hash_mismatch_or_review_diff(self):
+        target = self.vault / "wiki/alpha.md"
+        for policy, hidden in (("withdrawn", True), ("typo", True), ("no-search", False)):
+            old = f"---\ntype: note\nx-osb-retrieval: {policy}\n---\n\n# Secretword\n"
+            target.write_text(old)
+            actual = MODULE.sha(old.encode())
+            with self.subTest(policy=policy):
+                with self.assertRaisesRegex(MODULE.BatchError, "target precondition mismatch") as caught:
+                    self.inspect(self.bundle(self.operation(expected="0" * 64)))
+                self.assertEqual(actual in str(caught.exception), not hidden)
+                bundle = self.bundle(self.operation(expected=actual))
+                summary = MODULE.review(self.vault, bundle, self.config)
+                item = summary["operations"][0]
+                self.assertEqual("Secretword" in json.dumps(summary), not hidden)
+                self.assertEqual((item["diffTruncated"], item.get("withdrawn", False)), (hidden, hidden))
+                self.assertEqual(summary["planHash"], self.inspect(bundle)["planHash"])
+
     def test_terminal_receipt_replaces_payload_only_after_success(self):
         old = PAGE_A + "removed-private-marker\n"
         new = PAGE_B + "replacement-private-marker\n"

@@ -1557,6 +1557,8 @@ def lint_vault(
         {"path": page.path}
         for page in wiki_pages
         if _orphan_candidate(page, wiki_prefix) and not incoming.get(page.path)
+        # Generated indexes leave hidden pages out, so a missing link is intended.
+        and _validator().retrieval_policy(page.text) in (None, "no-recall")
     ]
     missing_frontmatter = []
     empty_sections: list[dict[str, Any]] = []

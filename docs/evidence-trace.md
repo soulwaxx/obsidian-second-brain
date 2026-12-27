@@ -51,6 +51,19 @@ reserved pages are excluded. Results may omit relevant material, and absence
 is not evidence that no source, contradiction or affected page exists. Treat
 statements and passages as potentially sensitive before sharing them.
 
+## Retrieval policy
+
+A claim is selected by ID, so no page is named by the user. A `no-search` or
+`withdrawn` page ([retrieval policy](retrieval-policy.md)) that cites the claim
+contributes no passage, and reconciliation rows for its baselines are left out;
+`policyOmitted: true` says so.
+
+Ledger records are not wiki pages and are **still shown** for a claim that a
+withdrawn page cites: the claim statement and uncertainty, support and
+contradiction source IDs, locators, hashes and freshness, and observations with
+their asset locators and times. A statement can repeat the page's words. Review
+or remove those records separately.
+
 ## Limits and snapshot behavior
 
 `--limit` applies independently to the `evidence`, `observations`,

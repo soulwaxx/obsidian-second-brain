@@ -10,6 +10,7 @@ import stat
 import unicodedata
 
 import retrieval_filters as filters
+import retrieval_policy
 import retrieval_reads as reads
 
 MAX_ENTRIES = 10000
@@ -17,7 +18,13 @@ MAX_DEPTH = 32
 MAX_PATH_CHARS = 1024
 MAX_PAGE_BYTES = 48 * 1024
 MAX_LIMIT = 100
+MAX_FRONTMATTER_BYTES = 64 * 1024
+_FIRST_READ_BYTES = 4096
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+# The same delimiters as validate.py, over bytes, so a partial read can stop at the closing one.
+_BOM = b"\xef\xbb\xbf"
+_OPENING = re.compile(rb"---[ \t]*\r?\n")
+_CLOSING = re.compile(rb"(?m)^---[ \t]*\r?\n")
 
 
 class CatalogError(ValueError):
@@ -50,13 +57,59 @@ def _prefix_parts(prefix: str) -> list[str]:
     return parts
 
 
+def _discoverable(stream) -> bool:
+    """Apply the page's retrieval policy, reading no further than its frontmatter.
+
+    A page that may open a frontmatter block which does not close within
+    MAX_FRONTMATTER_BYTES has an unknown policy, so it is left out.
+    """
+    data = b""
+    for size in (_FIRST_READ_BYTES, MAX_FRONTMATTER_BYTES + 1 - _FIRST_READ_BYTES):
+        data += stream.read(size)
+        start = 0
+        while data.startswith(_BOM, start):
+            start += len(_BOM)
+        opening = _OPENING.match(data, start)
+        if opening:
+            closing = _CLOSING.search(data, opening.end())
+            if closing and closing.end() <= MAX_FRONTMATTER_BYTES:
+                return retrieval_policy.discoverable(data[:closing.end()].decode("utf-8", errors="replace"))
+        elif len(data) - start >= 3 and (b"\n" in data[start:] or not data.startswith(b"---", start)):
+            return True  # no frontmatter block, so no declaration
+    # Without a closing line in reach, only a page that was read completely can be judged.
+    return (len(data) <= MAX_FRONTMATTER_BYTES
+            and retrieval_policy.discoverable(data.decode("utf-8", errors="replace")))
+
+
+def _visible_page(parent: int, name: str, expected: os.stat_result) -> bool:
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    except PermissionError:
+        return False
+    except FileNotFoundError:
+        raise CatalogChanged("wiki changed during catalog scan") from None
+    with os.fdopen(fd, "rb") as stream:
+        if _stamp(os.fstat(fd)) != _stamp(expected):
+            raise CatalogChanged("wiki changed during catalog scan")
+        visible = _discoverable(stream)
+        if _stamp(os.fstat(fd)) != _stamp(expected):
+            raise CatalogChanged("wiki changed during catalog scan")
+    return visible
+
+
 def catalog(vault: Path, *, prefix: str = "wiki", limit: int = 10,
-            offset: int = 0, expected_snapshot: str | None = None) -> dict:
+            offset: int = 0, expected_snapshot: str | None = None,
+            visible_only: bool = False) -> dict:
     """Return sorted page paths and a snapshot-bound offset continuation.
 
     Prefix names an exact, visible directory under wiki. A scan limit or unsafe
     prefix fails closed; no partial inventory is returned. The snapshot binds the
-    vault identity, prefix and eligible paths, not page content.
+    vault identity, prefix and returned paths, not page content.
+
+    With ``visible_only``, which every user-facing catalog passes, pages whose
+    retrieval policy makes them non-discoverable are absent from paths and
+    pagination; their frontmatter is read for that. Internal callers need every
+    page, so by default no page is opened.
     """
     parts = _prefix_parts(prefix)
     if type(limit) is not int or not 1 <= limit <= MAX_LIMIT:
@@ -132,7 +185,7 @@ def catalog(vault: Path, *, prefix: str = "wiki", limit: int = 10,
                     directories.append((name, _stamp(info), children))
                 finally:
                     os.close(child)
-            else:
+            elif not visible_only or _visible_page(fd, name, info):
                 found.append(child_path)
         if _stamp(os.fstat(fd)) != before:
             raise CatalogChanged("wiki changed during catalog scan")

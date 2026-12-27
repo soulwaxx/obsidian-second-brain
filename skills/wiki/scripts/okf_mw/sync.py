@@ -24,7 +24,7 @@ import sys
 import uuid
 from urllib.parse import quote
 
-from validate import _parse_frontmatter_yaml, _frontmatter_offsets, _bundle_version_info
+from validate import _parse_frontmatter_yaml, _frontmatter_offsets, _bundle_version_info, retrieval_policy
 from pathlib import Path
 
 # Files to exclude from listings (hidden from generated indexes). Shared with
@@ -277,6 +277,10 @@ def build_index_content(dirpath, is_root, directory_fd=None,
 
     Returns the full markdown string, or ``None`` when the directory contains
     no .md files (after exclusions), no .base views, and no subdirectories.
+
+    Pages whose retrieval policy makes them non-discoverable are not listed. A
+    directory that holds only such pages keeps a marker-only index, so its
+    parent's entry and authored ``folder/`` links still resolve.
     """
     if directory_fd is None:
         files = _md_files(dirpath)
@@ -306,11 +310,14 @@ def build_index_content(dirpath, is_root, directory_fd=None,
             desc = None
             try:
                 if directory_fd is None:
-                    with open(os.path.join(dirpath, fname), 'r',
+                    with open(os.path.join(dirpath, fname), 'r', newline='',
                               encoding='utf-8', errors='replace') as fh:
                         page_content = fh.read()
                 else:
                     page_content = _read_page_at(directory_fd, fname)
+                # Policy first: a hidden page's metadata is not parsed or listed.
+                if retrieval_policy(page_content) not in (None, 'no-recall'):
+                    continue
                 title, desc = parse_frontmatter(page_content)
             except (OSError, IOError):
                 pass
@@ -323,7 +330,8 @@ def build_index_content(dirpath, is_root, directory_fd=None,
                 section.append(f'- [{_index_text(title)}]({href}) - {_index_text(desc)}')
             else:
                 section.append(f'- [{_index_text(title)}]({href})')
-        sections.append(section)
+        if len(section) > 2:  # at least one page below the heading
+            sections.append(section)
 
     if bases:
         section = ['# Bases', '']
@@ -345,7 +353,8 @@ def build_index_content(dirpath, is_root, directory_fd=None,
         lines.append('')
 
     lines.insert(0, GENERATED_MARKER)
-    body = '\n'.join(lines)
+    # With every page hidden the marker line still needs its newline to mark the file.
+    body = '\n'.join(lines) if sections else GENERATED_MARKER + '\n'
     if not is_root:
         return body
     if frontmatter is None:

@@ -1,5 +1,6 @@
 """Advisory checks for explicitly declared wiki relationships; no I/O."""
 
+from page_identity import hidden
 from retrieval_filters import canonical_wiki_prefix
 
 # A None inverse denotes a deliberately one-way relationship.
@@ -50,7 +51,8 @@ def findings(pages):
 
     for page, kind, target in edges:
         inverse = INVERSES[kind]
-        if inverse is not None and (target, inverse, page) not in edges:
+        # An excluded target's declarations are not reported on, so its inverse is not checked.
+        if inverse is not None and not hidden(pages[target]) and (target, inverse, page) not in edges:
             issues[page].add("relationship-missing-inverse")
 
     for page in sorted(issues):

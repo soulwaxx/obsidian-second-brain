@@ -39,3 +39,7 @@ one edge. Each page has at most one warning per code (five codes maximum),
 with fixed content-free messages; findings do not include relationship values.
 No pages are read or written by this module. This module is not itself a CLI
 or automatic maintenance integration.
+
+In the maintenance report, the inverse of a relationship to a `no-search` or
+`withdrawn` page is not checked, and such a target is not reported as missing.
+See [retrieval policy](maintenance.md#retrieval-policy).

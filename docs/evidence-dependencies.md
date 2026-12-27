@@ -39,3 +39,7 @@ rolls back the declaration without changing pages or ledger records it names;
 an older version may ignore this extension, so retain a backup and do not treat
 its silence as evidence of no impact. No automatic vault rewrite or backfill is
 performed by this parser.
+
+A declared premise that is `withdrawn` or `no-search` is reported by
+[premises](evidence-premises.md) under that name, not as `missing`. See
+[retrieval policy](retrieval-policy.md).

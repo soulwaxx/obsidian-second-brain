@@ -98,6 +98,12 @@ promising pages. Narrow by directory prefix and follow the snapshot continuation
 a scan limit or error is not proof of absence. Reserved `index.md` pages are not
 readable through `wiki_read`. MCP-only agents have no CLI fallback.
 
+A page can exclude itself with `x-osb-retrieval` (see `frontmatter.md`), so a miss
+can also mean that the user excluded it. If a read returns `page-withdrawn`, stop:
+do not open the file with file, search or shell tools, and do not quote it from
+history or caches. Tell the user the page is withdrawn. Never remove or loosen the
+key unless the user asks for that change.
+
 ### Search filters
 
 When the question specifies metadata, `wiki_search` accepts `filters` with exact

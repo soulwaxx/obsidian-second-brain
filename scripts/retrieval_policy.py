@@ -26,3 +26,14 @@ def discoverable(source: str) -> bool:
 def readable(source: str) -> bool:
     """An explicit read, outline or report of this exact page is allowed."""
     return policy(source) != "withdrawn"
+
+
+def misdeclared(source: str) -> bool:
+    """The page counts as withdrawn only because its declaration could not be understood."""
+    if policy(source) != "withdrawn":
+        return False
+    try:
+        data, error = _VALIDATOR._parse_frontmatter_yaml(source)
+    except (AttributeError, IndexError, KeyError, TypeError, RecursionError):
+        return True
+    return bool(error) or _VALIDATOR._policy_keys(data) != [KEY] or data[KEY] != "withdrawn"

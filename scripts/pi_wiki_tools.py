@@ -196,7 +196,7 @@ def run(operation: str, params: dict[str, Any], client: str = "pi") -> dict[str,
         module = load_source("pi_wiki_catalog", str(Path(__file__).with_name("wiki_catalog.py")))
         try:
             payload = module.catalog(vault, prefix=params.get("prefix", "wiki"), limit=params.get("limit", 10),
-                                     offset=params.get("offset", 0), expected_snapshot=params.get("expectedSnapshot"))
+                                     offset=params.get("offset", 0), expected_snapshot=params.get("expectedSnapshot"), visible_only=True)
         except module.CatalogError as exc:
             code = "catalog-changed" if isinstance(exc, module.CatalogChanged) else "catalog-limit" if isinstance(exc, module.CatalogLimit) else "invalid-catalog"
             return fail(operation, code, str(exc))
@@ -289,7 +289,7 @@ def main() -> int:
         result = fail(operation, "dependency-missing", missing)
     except (OSError, UnicodeError, ValueError, TypeError, KeyError, OverflowError) as exc:
         # CLI-owned diagnostics are concise; never serialize a traceback or stderr.
-        code = "source-changed" if type(exc).__name__ == "SourceChanged" else "invalid-request"
+        code = {"SourceChanged": "source-changed", "PageWithdrawn": "page-withdrawn"}.get(type(exc).__name__, "invalid-request")
         result = fail(operation, code, str(exc))
     except Exception:
         result = fail(operation, "internal-error", "Wiki operation failed without a safe diagnostic")

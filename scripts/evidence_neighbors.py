@@ -80,7 +80,13 @@ def _links(vault, pages, graph):
         work += review_pairs._link_scan_work(text)
         if work > review_pairs.MAX_LINK_WORK:
             raise ValueError("neighbors link scan work limit exceeded; select kinds without link")
-        frontmatter = lint._parse_frontmatter(text)
+        try:
+            frontmatter = lint._parse_frontmatter(text)
+        except (ValueError, AttributeError, IndexError, KeyError, TypeError, RecursionError):
+            if not page_identity.hidden(entry):
+                raise
+            frontmatter = lint._Frontmatter(False, frozenset(), (), 0)
+            text = ""  # An excluded page that cannot be parsed stays a link target by path only.
         if not frontmatter.aliases:
             aliases = []
             for key in ("alias", "aliases"):
@@ -117,6 +123,8 @@ def _dependencies(pages, records, graph, kinds):
         try:
             declared_dependencies = evidence_dependencies.dependencies(pages[path]["meta"])
         except ValueError as exc:
+            if page_identity.hidden(pages[path]):
+                continue  # Never named by a refusal.
             raise ValueError(f"{path}: {exc}") from exc
         for dep in declared_dependencies:
             if "source" in dep:
@@ -219,6 +227,9 @@ def neighbors(vault: Path, records: dict, pages: dict, hashes: dict, *, page: st
     seed = page_identity.IdentityIndex(pages).resolve(page=page, page_id=page_id)
     if seed is None:
         raise ValueError("page not found")
+    page_identity.require_readable(pages, seed)
+    # Excluded pages are never listed, expanded, counted or named; only the fact of an omission is.
+    hidden = {path for path, entry in pages.items() if path != seed and page_identity.hidden(entry)}
 
     graph = _Graph()
     if "link" in kinds:
@@ -242,10 +253,15 @@ def neighbors(vault: Path, records: dict, pages: dict, hashes: dict, *, page: st
 
     def adjacent(node):
         """Neighbors of one page, and the shared records too large to expand."""
-        near = {other: set(edges) for other, edges in directed.get(node, {}).items()}
+        declared = directed.get(node, {})
+        near = {other: set(edges) for other, edges in declared.items() if other not in hidden}
+        omitted = len(near) < len(declared)
         oversized = {}
         for record in graph.groups.get(node, ()):
             members = graph.members[record]
+            if hidden and not hidden.isdisjoint(members):
+                omitted = True
+                members = {other: found for other, found in members.items() if other not in hidden}
             if len(members) > MAX_GROUP:
                 oversized["record", record] = len(members)
                 continue
@@ -253,9 +269,10 @@ def neighbors(vault: Path, records: dict, pages: dict, hashes: dict, *, page: st
                 if other != node:
                     detail = (record, tuple(sorted(reconciliations | members[node])))
                     near.setdefault(other, set()).add((KINDS.index("evidence"), "undirected", node, detail))
-        return near, oversized
+        return near, oversized, omitted
 
     seen = {seed}
+    policy_omitted = False
     frontier = [seed]
     reached = []
     skipped = {}
@@ -263,7 +280,8 @@ def neighbors(vault: Path, records: dict, pages: dict, hashes: dict, *, page: st
     for distance in range(1, depth + 1):
         level = defaultdict(set)
         for node in frontier:
-            near, oversized = adjacent(node)
+            near, oversized, omitted = adjacent(node)
+            policy_omitted = policy_omitted or omitted
             skipped.update(oversized)
             if node != seed and len(near) > MAX_GROUP:
                 skipped["page", node] = len(near)
@@ -277,9 +295,10 @@ def neighbors(vault: Path, records: dict, pages: dict, hashes: dict, *, page: st
         reached.extend((distance, other, sorted(level[other])) for other in frontier)
 
     def reaches_further(node):
-        near, oversized = adjacent(node)
+        near, oversized, _ = adjacent(node)
         return (any(other not in seen for other in near)
-                or any(other not in seen for _, record in oversized for other in graph.members[record]))
+                or any(other not in seen and other not in hidden
+                       for _, record in oversized for other in graph.members[record]))
 
     depth_truncated = any(reaches_further(node) for node in frontier)
 
@@ -310,7 +329,7 @@ def neighbors(vault: Path, records: dict, pages: dict, hashes: dict, *, page: st
         "seed": {**describe(seed), "pageId": pages[seed]["meta"].get("x-page-id")},
         "depth": depth, "direction": direction, "kinds": list(kinds), "limit": limit,
         "items": items, "total": len(reached),
-        "truncated": bool(limit_truncated or depth_truncated or skipped
+        "truncated": bool(limit_truncated or depth_truncated or skipped or policy_omitted
                           or any(item["omittedEdges"] for item in items)),
         "limitTruncated": limit_truncated, "depthTruncated": depth_truncated,
         "skippedGroups": [{kind: name, "pages": size}
@@ -318,6 +337,7 @@ def neighbors(vault: Path, records: dict, pages: dict, hashes: dict, *, page: st
         "skippedGroupCount": len(skipped),
         "unresolved": {kind: {reason: unresolved[kind, reason] for reason in ("missing", "ambiguous")}
                        for kind in kinds},
+        **({"policyOmitted": True} if policy_omitted else {}),
     }
     if len(json.dumps(result, ensure_ascii=False, sort_keys=True).encode("utf-8")) > MAX_RESULT_BYTES:
         raise ValueError("neighbors output size limit exceeded")

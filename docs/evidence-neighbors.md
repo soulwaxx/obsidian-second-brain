@@ -85,6 +85,10 @@ null. `seed`, `total` (neighbors found before `--limit`), `depth`,
   neighbors (it is listed, but traversal does not continue through it). The
   first 100 are named; `skippedGroupCount` counts all.
 - `omittedEdges`: at most 20 edges are shown per neighbor.
+- `policyOmitted`: present and true when a `no-search` or `withdrawn` page
+  ([retrieval policy](retrieval-policy.md)) was left out. Such pages are not
+  listed, traversed, counted in `skippedGroups` or named; links to them are not
+  `missing`. A `withdrawn` seed is refused and a `no-search` seed is accepted.
 - `truncated`: any of the above happened.
 
 `unresolved` counts, per selected kind, the declarations that could not be

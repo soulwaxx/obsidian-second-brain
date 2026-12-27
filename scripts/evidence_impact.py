@@ -45,6 +45,7 @@ def impact(pages, hashes, *, page=None, page_id=None, source=None, limit=50, dep
         initial = [("source", source)]
     else:
         seed_path = index.resolve(page=page, page_id=page_id)
+        page_identity.require_readable(pages, seed_path)
         seed = {"page": page, "pageId": page_id, "resolvedPage": seed_path,
                 "status": "resolved" if seed_path else "missing"}
         initial = [("id", page_id)] if page_id is not None else [("path", page)]
@@ -56,10 +57,16 @@ def impact(pages, hashes, *, page=None, page_id=None, source=None, limit=50, dep
 
     reverse = defaultdict(list)
     count = 0
+    policy_omitted = False
     for dependent in sorted(pages):
+        # An excluded dependent is never named, neither as an item nor by a refusal.
+        excluded = dependent != seed_path and page_identity.hidden(pages[dependent])
         try:
             declared_dependencies = evidence_dependencies.dependencies(pages[dependent]["meta"])
         except ValueError as exc:
+            if excluded:
+                policy_omitted = True
+                continue
             raise ValueError(f"{dependent}: {exc}") from exc
         for dep in declared_dependencies:
             count += 1
@@ -74,6 +81,9 @@ def impact(pages, hashes, *, page=None, page_id=None, source=None, limit=50, dep
                 try:
                     resolved = index.resolve(page=declared, page_id=identity)
                 except ValueError as exc:
+                    if excluded:
+                        policy_omitted = True
+                        continue
                     target = declared if identity is None else f"{declared} (pageId {identity})"
                     raise ValueError(f"{dependent}: dependency {target}: {exc}") from exc
                 key = ("id", identity) if identity is not None else ("path", declared)
@@ -105,6 +115,10 @@ def impact(pages, hashes, *, page=None, page_id=None, source=None, limit=50, dep
         for dependent, edge in reverse.get(key, ()):
             if dependent in seen_pages:
                 continue
+            if page_identity.hidden(pages[dependent]):
+                # Not expanded either: a path through it would disclose its declaration.
+                policy_omitted = True
+                continue
             if distance >= depth:
                 depth_truncated = True
                 continue
@@ -122,5 +136,6 @@ def impact(pages, hashes, *, page=None, page_id=None, source=None, limit=50, dep
     return {"impact": "okf-evidence-impact-v1", "seed": seed,
             "scope": "Declared dependencies suggest review candidates, not invalidity or factual conclusions.",
             "limit": limit, "depth": depth, "items": results[:limit],
-            "truncated": len(results) > limit or depth_truncated,
-            "limitTruncated": len(results) > limit, "depthTruncated": depth_truncated}
+            "truncated": len(results) > limit or depth_truncated or policy_omitted,
+            "limitTruncated": len(results) > limit, "depthTruncated": depth_truncated,
+            **({"policyOmitted": True} if policy_omitted else {})}

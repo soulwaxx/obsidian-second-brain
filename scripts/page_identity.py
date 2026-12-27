@@ -9,6 +9,19 @@ import wiki_catalog
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z", re.ASCII)
 _HASH = re.compile(r"[0-9a-f]{64}\Z", re.ASCII)
+# Scanned pages that reports must not name unless the user selected them.
+HIDDEN_POLICIES = ("no-search", "withdrawn")
+
+
+def hidden(entry):
+    """Whether a scanned page's retrieval policy makes it non-discoverable."""
+    return entry.get("policy") in HIDDEN_POLICIES
+
+
+def require_readable(pages, path):
+    """Refuse a withdrawn page as the selected page of a report; the message carries nothing from it."""
+    if path is not None and pages[path].get("policy") == "withdrawn":
+        raise ValueError("page is withdrawn from retrieval by its x-osb-retrieval declaration")
 
 
 def valid_id(value):
@@ -61,6 +74,7 @@ def identity(pages, hashes, *, page=None, page_id=None):
     """Return JSON-ready current identity evidence, without accessing history."""
     index = IdentityIndex(pages)
     path = index.resolve(page=page, page_id=page_id)
+    require_readable(pages, path)
     if path is None:
         return {"status": "missing", "page": None, "pageId": page_id, "contentHash": None}
     digest = hashes.get(path)

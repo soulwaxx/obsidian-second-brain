@@ -49,6 +49,9 @@ class RetrievalPolicyTests(unittest.TestCase):
                        page("x-osb-retrieval: no-recall\ndeep: " + "[" * 5000)):
             with self.subTest(source=source[:80]):
                 self.assertEqual(policy.policy(source), "withdrawn")
+                self.assertTrue(policy.misdeclared(source))
+        for source in (page("x-osb-retrieval: withdrawn"), page("x-osb-retrieval: no-search"), page("status: draft")):
+            self.assertFalse(policy.misdeclared(source))
 
     def test_writes_validate_the_value(self):
         with tempfile.TemporaryDirectory() as directory:

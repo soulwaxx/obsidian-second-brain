@@ -17,6 +17,7 @@ from config_contract import SEMANTIC_DEFAULTS, load_state_layout
 import bm25_history
 import bm25_postings
 import bm25_sources
+import retrieval_policy
 import retrieval_projection as projection
 from retrieval_tokenizer import tokens, whole_tokens, split_tokens
 
@@ -209,6 +210,8 @@ def lexical_identity():
 def extract_page(raw):
     """Extract current and historical words, aliases and optional title identically."""
     text = raw.decode("utf-8", errors="replace")
+    if not retrieval_policy.discoverable(text):
+        return [([], [], None), ([], [], None)]  # excluded pages keep only their path, hash and stat
     views = []
     for body in (projection.current(text), text):
         words, aliases = split_tokens(body)
@@ -254,7 +257,7 @@ def build(root=Path("."), output=None, *, _initial_identity=_IDENTITY_UNSET):
     historical_lengths, historical_postings = document_postings(history)
     common = {"version": INDEX_VERSION, "titles": titles, "sourceHashes": source_hashes,
               "sourceStats": source_stats, "projectionScheme": projection.SCHEME,
-              "lexicalIdentity": lexical_identity()}
+              "policyScheme": retrieval_policy.SCHEME, "lexicalIdentity": lexical_identity()}
     data = {**common, "documents": len(lengths), "lengths": lengths,
             "terms": bm25_postings.pack(postings, pages),
             "aliasTerms": bm25_postings.pack(document_postings(aliases)[1], pages)}
@@ -292,9 +295,11 @@ def _reusable_index(root, output, initial_identity):
             raise ValueError("missing or invalid reusable content digest")
         if data.get("lexicalIdentity") != lexical_identity():
             raise ValueError("unsupported lexical identity")
+        if data.get("policyScheme") != retrieval_policy.SCHEME:
+            raise ValueError("index may hold excluded pages")  # unchanged pages would be retained as they are
         pointer = bm25_history.validate_pointer(data.get("history"))
         historical = bm25_history.load_sidecar(fd, output.name, pointer)
-        for key in ("version", "projectionScheme", "lexicalIdentity", "sourceHashes", "sourceStats", "titles"):
+        for key in ("version", "projectionScheme", "policyScheme", "lexicalIdentity", "sourceHashes", "sourceStats", "titles"):
             if data.get(key) != historical.get(key):
                 raise ValueError("inconsistent historical cache")
         return _validate_index(data), _validate_index(historical, historical=True)
@@ -361,7 +366,7 @@ def update(root=Path("."), output=None):
     pages = sorted(source_hashes)
     common = {"version": INDEX_VERSION, "titles": titles, "sourceHashes": source_hashes,
               "sourceStats": source_stats, "projectionScheme": projection.SCHEME,
-              "lexicalIdentity": lexical_identity()}
+              "policyScheme": retrieval_policy.SCHEME, "lexicalIdentity": lexical_identity()}
     result = []
     for i in range(2):
         result.append({**common, "documents": len(lengths[i]), "lengths": lengths[i],

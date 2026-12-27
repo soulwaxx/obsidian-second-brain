@@ -25,7 +25,7 @@ CLI_MODULE = load_source("doctor_readiness_cli", str(CLI))
 
 LEGACY_KEYS = {"config", "dependencies", "vault"}
 VAULT_KEYS = {"batches"}
-NEW_KEYS = {"schemaVersion", "capabilities", "readiness", "autoRecall", "semantic", "connect", "pi", "okfUpgrade", "sync"}
+NEW_KEYS = {"schemaVersion", "capabilities", "readiness", "autoRecall", "semantic", "connect", "pi", "okfUpgrade", "sync", "retrievalPolicy"}
 OKF_UPGRADE_KEYS = {"declared", "target", "skipped", "ready", "complete", "reason", "pagesScanned", "counts", "informational", "nextActions"}
 OKF_BLOCKING = {"statusOutOfVocabulary", "legacySources", "sourcesWithoutResource", "naiveTimestamps", "verifiedMissingByAt", "fallbackOnlyPaths"}
 DEPENDENCY_KEYS = {"python", "pythonMinimum", "pythonSupported", "pythonError", "pyyaml", "git"}
@@ -578,6 +578,26 @@ class DoctorReadinessTests(unittest.TestCase):
             "generated: { by: agent, at: 2026-06-20T22:53:05 }\n"
             "verified:\n  - { by: \"human:ana\" }\n  - { by: \"process:nightly\", at: \"2026-06-26T02:00:00Z\" }\n"
             "---\nBody\n", encoding="utf-8")
+
+    def test_retrieval_policy_is_counted_without_naming_pages(self):
+        self.configure()
+        self.build()
+        clean = self.doctor()["retrievalPolicy"]
+        self.assertEqual(clean, {"complete": True, "pages": {"no-recall": 0, "no-search": 0, "withdrawn": 0}, "notUnderstood": 0, "excludedInSemanticCache": 0})
+        self.assertNotIn("Retrieval policy:", self.run_cli("doctor").stdout)
+        for name, value in (("one", "no-recall"), ("two", "no-search"), ("secretname", "withdrawn"), ("typo", "withdrwan")):
+            (self.vault / f"wiki/{name}.md").write_text(f"---\ntype: note\nx-osb-retrieval: {value}\n---\nBody\n", encoding="utf-8")
+        state = self.vault / ".vault-meta/lifecycle/state.json"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        pending = {f"wiki/{name}.md": {} for name in ("coffee", "secretname", "gone")}
+        state.write_text(json.dumps({"version": 1, "vault": str(self.vault), "pending": pending}), encoding="utf-8")
+        report = self.doctor()
+        self.assertEqual(report["retrievalPolicy"]["pages"], {"no-recall": 1, "no-search": 1, "withdrawn": 2})
+        self.assertEqual(report["retrievalPolicy"]["notUnderstood"], 1)
+        self.assertEqual(report["readiness"]["diagnostics"]["lifecycle"]["count"], 3)
+        self.assertEqual(report["readiness"]["diagnostics"]["lifecycle"]["paths"], ["wiki/coffee.md", "wiki/gone.md"])
+        self.assertNotIn("secretname", json.dumps(report))
+        self.assertIn("Retrieval policy: 1 no-recall, 1 no-search, 2 withdrawn, 1 of them with a value that was not understood", self.run_cli("doctor").stdout)
 
     def test_okf_upgrade_reports_blocking_and_informational_counts(self):
         self.configure()

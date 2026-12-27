@@ -43,6 +43,11 @@ identity. A path-only record cannot establish continuity across renames, and
 a reused ID can misattribute history. The lookup does not rewrite dependencies
 or follow historical paths automatically.
 
+A `withdrawn` page ([retrieval policy](retrieval-policy.md)) is refused, by path
+or ID. A `no-search` page is reported when you select it. IDs of excluded pages
+still count for uniqueness. The ID of a withdrawn page whose frontmatter cannot
+be parsed is not known.
+
 ## Migration and rollback
 
 Adopt IDs deliberately through the normal reviewed wiki write workflow: choose

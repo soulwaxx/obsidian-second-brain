@@ -31,6 +31,8 @@ has a state marked **yes**.
 | `not-recorded` | No `hash` is declared, so a change cannot be detected. | no: there is nothing to compare, and it is counted so that the gap stays visible |
 | `moved` | The `pageId` was found at another path. Combined with a hash state. | no: the declared identity is the same, and the hash state says whether the bytes are |
 | `missing` | No page has the declared `pageId`, or for a path-only premise, the path. | **yes**: the premise cannot be read |
+| `withdrawn` | The premise page is [withdrawn](retrieval-policy.md). Never reported as `missing`. | **yes**: it can no longer be read |
+| `no-search` | The premise page is `no-search`. It is not compared. | no: absent information, like `not-recorded` |
 | `deprecated` | The premise page has `status: deprecated`. | **yes**: its author retired it |
 | `superseded` | The premise page declares `superseded_by`. | **yes**: its author named a successor |
 | `ledger-source-current` | The source record declares `freshness: current`. | no |
@@ -48,6 +50,17 @@ Page premises follow the [evidence impact](evidence-impact.md) rules. A
 the ID (the page was deleted or its ID removed) the premise is `missing`, even
 if a file exists at the declared path. A path-only premise cannot distinguish a
 replacement from the former page.
+
+For a `withdrawn` or `no-search` premise the row has only the declared `page`,
+`pageId` and `recordedHash`; `resolvedPage` and `currentHash` are null,
+`hashStatus` is `unavailable`, and no other state is derived. These two states
+appear in `totals` only when a premise has them. To compare a `no-search` page,
+select it explicitly with `evidence impact --page`.
+
+A declaring page that is `no-search` or `withdrawn` is left out of items and
+totals, and the result has `policyOmitted: true`. Selecting a `no-search` page
+includes it; selecting a `withdrawn` page is refused. A withdrawn premise is a
+reason to review, not a finding that a conclusion is wrong.
 
 Ledger states come from the record only. External assets are not read, and a
 newer source record or observation for the same locator is not detected; use

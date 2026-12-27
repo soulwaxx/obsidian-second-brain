@@ -10,6 +10,7 @@ import re
 import stat
 import unicodedata
 
+import retrieval_policy
 from retrieval_reads import read_snapshot, _canonical_page
 
 CHECKS = ('lost_facts', 'qualifications', 'numbers', 'citations',
@@ -49,7 +50,16 @@ def _source_snapshot(vault, page, budget):
     if (len(page) > MAX_PATH_CHARS or len(parts) > MAX_PATH_DEPTH + 1
             or any(unicodedata.category(char) in {'Cc', 'Cs'} for char in page)):
         raise ValueError('invalid visible source path')
-    return read_snapshot(vault, page, budget=budget)[1]
+    raw, digest = read_snapshot(vault, page, budget=budget)
+    _require_readable(raw, 'a source page')
+    return digest
+
+
+def _require_readable(data, what):
+    """Refuse withdrawn content with a message that carries nothing from it."""
+    if not retrieval_policy.readable(data.decode('utf-8', 'replace')):
+        raise ValueError(f'withdrawn: {what} declares x-osb-retrieval: withdrawn (or an unusable value); '
+                         'review verify does not accept it')
 
 
 class _Parser(argparse.ArgumentParser):
@@ -131,6 +141,12 @@ def _json_file(vault, path):
         raise ValueError('invalid review JSON') from exc
 
 
+def _draft_digest(vault, path):
+    data = _external_file(vault, path, MAX_DRAFT_BYTES)
+    _require_readable(data, 'the draft')
+    return _digest(data)
+
+
 def _manifest_hash(manifest):
     return _digest(json.dumps(manifest, sort_keys=True, ensure_ascii=False,
                               separators=(',', ':')).encode('utf-8'))
@@ -142,7 +158,7 @@ def _check_bindings(vault, sources, draft):
     for source in sources:
         if _source_snapshot(vault, source['page'], budget) != source['sha256']:
             raise ValueError('stale source')
-    if _digest(_external_file(vault, draft['path'], MAX_DRAFT_BYTES)) != draft['sha256']:
+    if _draft_digest(vault, draft['path']) != draft['sha256']:
         raise ValueError('stale draft')
 
 
@@ -169,7 +185,7 @@ def run(vault: Path, args: list[str]) -> dict:
         sources = [{'page': page, 'sha256': _source_snapshot(vault, page, budget)}
                    for page in sorted(options.source)]
         draft = str(Path(options.draft))
-        digest = _digest(_external_file(vault, draft, MAX_DRAFT_BYTES))
+        digest = _draft_digest(vault, draft)
         manifest = {'version': 1, 'vault': str(vault), 'author': author,
                     'sources': sources, 'draft': {'path': draft, 'sha256': digest}}
         _check_bindings(vault, sources, manifest['draft'])

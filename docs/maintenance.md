@@ -13,6 +13,17 @@ Filters combine with AND: `--page` is an exact vault-relative page, `--scope` a 
 
 The scan refuses rather than returning partial results above 1,000 pages, 256 KiB per page, 16 MiB total source reads (including verification), 10,000 findings, or the catalog's directory and path limits. Hidden, reserved, ambiguous, symlinked and hardlinked pages are not visible. Link targets are visible Markdown pages and [verified generated indexes](#links-to-generated-indexes): attachments and other unavailable targets are counted as unresolved, so hub findings require human review. Neither a clean report nor a missing finding proves a wiki is healthy.
 
+## Retrieval policy
+
+The report applies each page's [`x-osb-retrieval`](retrieval-policy.md) declaration. `no-recall` changes nothing.
+
+- A `withdrawn` page has no findings, also with `--page`.
+- A `no-search` page has findings only when `--page` names it exactly. `--scope` and the unfiltered report leave it out.
+- A link or relationship to either is not a missing reference. The target is not freshness evidence for the linking hub, and its missing inverse relationship is not reported.
+- A page whose declaration or frontmatter cannot be understood counts as withdrawn and does not refuse the scan.
+
+An empty result for an excluded page does not mean it has no problems. A policy change changes the page bytes, so it makes a continuation stale.
+
 ## Links to generated indexes
 
 A hub link to a generated `index.md` under `wiki/` is not a missing reference when the index is verified. The link must resolve to exactly one target by the same rules as other links (so `[[index]]` means `wiki/index.md` when that exists and is ambiguous between several nested indexes when it does not), including directory links ending in `/`. A Markdown link must also name that exact path, from the hub's folder or, with a leading `/` or `wiki/`, from the wiki root: a missing `topics/index.md` is not satisfied by `archive/topics/index.md` or by the root index. Only `index.md` files under `wiki/` are considered. Verification needs all of:

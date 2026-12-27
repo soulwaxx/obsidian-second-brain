@@ -6,7 +6,7 @@ Each `tools/call` runs the existing bounded `--pi-tool` bridge, so validation, t
 
 `wiki_search` accepts the same optional structured `filters` object as Pi, including inclusive `date_from`/`date_to` bounds on `last_updated`. Invalid filters and source-verification failures are errors, never unfiltered retries. See [the search filter contract](pi-tools.md).
 
-`wiki_catalog` is a bounded, path-only scan independent of search and generated indexes; it can locate pages when search misses or has no index. Use an exact directory `prefix` to narrow a scan and pass its `continuation.offset` and `continuation.expectedSnapshot` on the next call with the same prefix. A changed snapshot or scan cap is reported rather than silently returning an incomplete catalog. See [the catalog contract](pi-tools.md).
+`wiki_catalog` is a bounded scan independent of search and generated indexes that returns paths only; it can locate pages when search misses or has no index. It reads each page's frontmatter to leave out `no-search` and `withdrawn` pages ([retrieval policy](retrieval-policy.md)), and `wiki_read` and `wiki_outline` refuse `withdrawn` pages with `page-withdrawn`. Use an exact directory `prefix` to narrow a scan and pass its `continuation.offset` and `continuation.expectedSnapshot` on the next call with the same prefix. A changed snapshot or scan cap is reported rather than silently returning an incomplete catalog. See [the catalog contract](pi-tools.md).
 
 ## Configure a client
 

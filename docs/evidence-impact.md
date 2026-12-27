@@ -37,3 +37,11 @@ This read-only report considers only declared metadata in the scanned visible
 wiki, not implicit links, historical versions, or undeclared dependencies.
 Candidates are advisory: neither a changed hash nor a listed dependent asserts
 invalidity or authorizes an edit. Review the underlying pages and evidence.
+
+## Retrieval policy
+
+A `withdrawn` seed is refused; a `no-search` seed is accepted when you select it.
+Other [excluded pages](retrieval-policy.md) are never listed and are not
+traversed, so a page that depends on the seed only through one is not listed
+either. The result then has `truncated: true` and `policyOmitted: true`.
+`--source` never selects a page, so both kinds are left out.

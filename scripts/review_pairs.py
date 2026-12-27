@@ -10,6 +10,7 @@ import re
 import maintenance
 import maintenance_consolidation
 import obsidian_compat
+import retrieval_policy
 import review_outdated
 import retrieval_projection
 import retrieval_reads
@@ -104,11 +105,29 @@ def _usefulness(ranked, data, documents, postings):
     return result
 
 
+def _frontmatter(lint, validator, text):
+    """The page's lint frontmatter, including aliases only the metadata loader can read, and its metadata."""
+    fm = lint._parse_frontmatter(text)
+    metadata = maintenance._metadata(text, validator)
+    aliases = []
+    for key in ('alias', 'aliases'):
+        value = metadata.get(key)
+        if isinstance(value, str):
+            aliases.append(value)
+        elif isinstance(value, list):
+            aliases.extend(x for x in value if isinstance(x, str))
+    if not fm.aliases and aliases:
+        fm = lint._Frontmatter(fm.present, fm.fields, tuple(sorted(set(aliases))), fm.end_offset)
+    return fm, metadata
+
+
 def read_pages(vault: Path):
     """Read every eligible page of a resolved vault within the scan limits.
 
     Returns ``(paths, snapshot, budget, data, parsed)``; call ``verify_pages``
-    before publishing anything derived from them.
+    before publishing anything derived from them. A page that is not
+    discoverable has ``hidden`` set and no text or metadata: it is never
+    evidence, and stays only so that links to it do not resolve elsewhere.
     """
     paths, offset, snapshot = [], 0, None
     while True:
@@ -129,18 +148,19 @@ def read_pages(vault: Path):
     link_work = 0
     for path in paths:
         raw, digest = retrieval_reads.read_snapshot(vault, path, budget=budget)
+        text = raw.decode('utf-8', 'replace')
+        if not retrieval_policy.discoverable(text):
+            try:
+                fm = _frontmatter(lint, validator, text)[0]
+            except (ValueError, AttributeError, IndexError, KeyError, TypeError, RecursionError):
+                fm = lint._Frontmatter(False, frozenset(), (), 0)
+            parsed[path] = lint._Page(path, vault / path, '', '', fm, frozenset(), frozenset(), True)
+            data[path] = {'page': path, 'hidden': True, 'text': '', 'prose': '',
+                          'readRef': {'page': path, 'expectedHash': digest, 'start': 0, 'end': 0, 'view': 'current'},
+                          'metadata': {}, 'links': set(), 'passageLinks': set()}
+            continue
         text = raw.decode('utf-8')
-        fm = lint._parse_frontmatter(text)
-        metadata = maintenance._metadata(text, validator)
-        aliases = []
-        for key in ('alias', 'aliases'):
-            value = metadata.get(key)
-            if isinstance(value, str):
-                aliases.append(value)
-            elif isinstance(value, list):
-                aliases.extend(x for x in value if isinstance(x, str))
-        if not fm.aliases and aliases:
-            fm = lint._Frontmatter(fm.present, fm.fields, tuple(sorted(set(aliases))), fm.end_offset)
+        fm, metadata = _frontmatter(lint, validator, text)
         current = retrieval_projection.current(text)
         body = current[fm.end_offset:]
         start = fm.end_offset
@@ -166,6 +186,8 @@ def verify_pages(vault: Path, paths, snapshot, budget, data) -> None:
         ref = data[path]['readRef']
         if digest != ref['expectedHash']:
             raise ValueError('wiki changed during review scan')
+        if data[path].get('hidden'):
+            continue
         projected = retrieval_projection.current(raw.decode('utf-8'))
         if projected[ref['start']:ref['end']] != data[path]['text']:
             raise ValueError('review evidence changed during scan')
@@ -184,8 +206,12 @@ def pairs(vault: Path, *, stats: dict | None = None) -> list[tuple[dict, dict]]:
     paths, snapshot, budget, data, parsed = read_pages(vault)
     lint = maintenance.LINT
     resolver = lint._Resolver([lint._Target(p, vault / p, parsed[p]) for p in paths], 'wiki')
+    # Excluded pages stay link targets above but give no links, terms or counts below.
+    visible = {path for path in paths if not data[path].get('hidden')}
     edges = set()
     for path in paths:
+        if path not in visible:
+            continue
         authored, _ = obsidian_compat._authored_links(parsed[path])
         ref = data[path]['readRef']
         markdown_keys, wiki_keys = _passage_link_keys(parsed[path], ref['start'], ref['end'])
@@ -196,7 +222,7 @@ def pairs(vault: Path, *, stats: dict | None = None) -> list[tuple[dict, dict]]:
                 targets = resolver._exact(relative) if relative.startswith('wiki/') else []
             else:
                 targets = resolver.resolve(link)
-            if len(targets) == 1 and targets[0].path in data and targets[0].path != path:
+            if len(targets) == 1 and targets[0].path in visible and targets[0].path != path:
                 target = targets[0].path
                 data[path]['links'].add(target)
                 if item['area'] == 'body':
@@ -214,7 +240,7 @@ def pairs(vault: Path, *, stats: dict | None = None) -> list[tuple[dict, dict]]:
     # page using the same canonicalization as the outdated classifier.
     for path in paths:
         target = review_outdated.successor(data[path])
-        if target in data and target != path:
+        if target in visible and target != path:
             edges.add(tuple(sorted((path, target))))
             if len(edges) > MAX_EDGES:
                 raise ValueError('review link edge limit exceeded')
@@ -238,7 +264,7 @@ def pairs(vault: Path, *, stats: dict | None = None) -> list[tuple[dict, dict]]:
     for term, members in postings.items():
         if len(members) < 2 or len(members) > MAX_POSTING:
             continue
-        weight = math.log((len(paths) + 1) / (len(members) + 1)) + 1
+        weight = math.log((len(visible) + 1) / (len(members) + 1)) + 1
         for i, left in enumerate(members):
             for right in members[i + 1:]:
                 scores[(left, right)] += weight
@@ -257,7 +283,7 @@ def pairs(vault: Path, *, stats: dict | None = None) -> list[tuple[dict, dict]]:
     for members in context.values():
         if len(members) < 2 or len(members) > MAX_CONTEXT_POSTING:
             continue
-        weight = math.log((len(paths) + 1) / (len(members) + 1)) + 1
+        weight = math.log((len(visible) + 1) / (len(members) + 1)) + 1
         for i, left in enumerate(members):
             for right in members[i + 1:]:
                 scores[(left, right)] += weight

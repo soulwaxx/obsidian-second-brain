@@ -23,6 +23,7 @@ import uuid
 from typing import Any
 from urllib.parse import quote
 from module_loading import load_source
+import retrieval_policy
 
 LIFECYCLE = load_source("wiki_batch_lifecycle", str(Path(__file__).with_name("wiki_lifecycle.py")))
 CONFIG = load_source("wiki_batch_config", str(Path(__file__).with_name("config_contract.py")))
@@ -900,6 +901,8 @@ def _plan(vault: Path, bundle: dict, config: Path, authority: str) -> dict:
                 os.close(parent)
         actual = sha(current) if current is not None else None
         if actual != op["expectedHash"]:
+            if _withdrawn(current):  # its hash is what unlocks the diff and the write
+                raise BatchError(f"target precondition mismatch for {op['path']}: expected {op['expectedHash']}; the page is withdrawn from retrieval")
             raise BatchError(f"target precondition mismatch for {op['path']}: expected {op['expectedHash']}, found {actual}")
         preimages.append(current)
     return {"plan": plan, "planHash": sha(canonical_json(plan)), "preimages": preimages}
@@ -920,6 +923,10 @@ def inspect(vault: Path, bundle: dict, config: Path, authority: str = "wiki-page
     return result
 
 
+def _withdrawn(content: bytes | None) -> bool:
+    return content is not None and not retrieval_policy.readable(content.decode("utf-8", errors="replace"))
+
+
 def review(vault: Path, bundle: dict, config: Path, authority: str = "wiki-page") -> dict:
     """Bounded review summary for the MCP inspect tool: the same plan hash as inspect(), without echoing the bundle."""
     planned = _plan(vault, bundle, config, authority)
@@ -929,13 +936,17 @@ def review(vault: Path, bundle: dict, config: Path, authority: str = "wiki-page"
         old = before.decode("utf-8", errors="replace").splitlines(keepends=True) if before is not None else []
         diff = "".join(difflib.unified_diff(old, op["content"].splitlines(keepends=True),
                                             f"a/{op['path']}" if before is not None else "/dev/null", f"b/{op['path']}", n=2))
+        withdrawn = _withdrawn(before)
+        if withdrawn:
+            diff = ""  # it would quote the withdrawn page
         operations.append({
             "path": op["path"],
             "operation": "create" if before is None else "no-change" if before == after else "update",
             "beforeBytes": len(before) if before is not None else None, "afterBytes": len(after),
             "beforeHash": op["expectedHash"], "afterHash": sha(after),
             "validation": "passed",  # _plan refuses (raises) on a failed path, OKF or secret check
-            "diff": diff[:REVIEW_DIFF_CHARS], "diffTruncated": len(diff) > REVIEW_DIFF_CHARS})
+            "diff": diff[:REVIEW_DIFF_CHARS], "diffTruncated": withdrawn or len(diff) > REVIEW_DIFF_CHARS,
+            **({"withdrawn": True} if withdrawn else {})})
     return {"planHash": planned["planHash"], "authority": authority,
             "targets": [item["path"] for item in operations], "operations": operations}
 

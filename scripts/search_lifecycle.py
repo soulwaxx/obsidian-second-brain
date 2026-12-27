@@ -9,6 +9,7 @@ import unicodedata
 from urllib.parse import unquote
 
 import declared_freshness as freshness
+import retrieval_policy
 import retrieval_reads as reads
 
 MAX_REPLACEMENTS = 8
@@ -241,6 +242,9 @@ def _replacement(vault, page, declared, budget):
             result['state'] = state
             return result
         current, text = target
+        if not retrieval_policy.discoverable(text):
+            # Name nothing resolved, not even an earlier visible hop: only the author's own string.
+            return {'declared': declared, 'state': 'excluded'}
         if 'target' not in result:
             result['target'] = current
         if _key(current) in seen:
@@ -440,6 +444,8 @@ def recall_terminal(vault, page, expected_hash, hashes, *, budget):
             return None
         if hashes[page] != digest:
             raise RecallSnapshotStale()
+        if not retrieval_policy.recallable(source):
+            return None
         seen.add(_key(page))
         assessment = recall_assessment(source, budget=budget, vault=vault)
         if assessment is None:
