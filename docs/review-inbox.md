@@ -70,10 +70,13 @@ repeats bounded candidate discovery under the lock before publication and
 refuses if the full candidate set differs, including graph support and reason;
 source, stage, directory, layout and exclusion checks then run again. Conflicting state changes,
 unsafe paths and staging substitution detected before publication are refused.
+The original staging descriptor stays open through verification, replacement
+and any cleanup, so an unlinked inode cannot be reused for a substituted stage.
 The lock coordinates cooperating writers, not unrelated programs; checks and
 rename cannot provide an atomic compare-and-swap against a hostile concurrent
 writer, nor can a source be locked against edits immediately after the final
-check. After a crash, an unreferenced private temporary file may remain. A
+check. After a crash or a failure to identify or clean up a stage, an unreferenced
+private temporary file may remain. A
 directory fsync failure after replacement returns `status: published-durability-unconfirmed`:
 the action is visible but its crash durability is uncertain. Inspect the inbox
 before retrying; in particular, retrying a comment may duplicate it. A failure

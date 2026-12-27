@@ -302,10 +302,11 @@ def _run(vault: Path, args: list[str], candidates, check_layout=None) -> dict:
         recheck_layout()
         _ignored(vault, layout, [NAME, temp])
         stage = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600, dir_fd=fd)
-        staged_info = os.fstat(stage)
+        staged_info = None
         published = False
         try:
-            with os.fdopen(stage, 'wb') as handle:
+            staged_info = os.fstat(stage)
+            with os.fdopen(stage, 'wb', closefd=False) as handle:
                 handle.write(payload)
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -333,13 +334,16 @@ def _run(vault: Path, args: list[str], candidates, check_layout=None) -> dict:
                 return {'operation': 'review inbox ' + options.action, 'advisory': True,
                         'items': len(data['items']), 'status': 'published-durability-unconfirmed'}
         finally:
-            if not published:
-                try:
-                    info = os.stat(temp, dir_fd=fd, follow_symlinks=False)
-                    if (info.st_dev, info.st_ino) == (staged_info.st_dev, staged_info.st_ino):
-                        os.unlink(temp, dir_fd=fd)
-                except FileNotFoundError:
-                    pass
+            try:
+                if not published and staged_info is not None:
+                    try:
+                        info = os.stat(temp, dir_fd=fd, follow_symlinks=False)
+                        if (info.st_dev, info.st_ino) == (staged_info.st_dev, staged_info.st_ino):
+                            os.unlink(temp, dir_fd=fd)
+                    except FileNotFoundError:
+                        pass
+            finally:
+                os.close(stage)
         return {'operation': 'review inbox ' + options.action, 'advisory': True, 'items': len(data['items']), 'status': 'published'}
     finally:
         os.close(fd)

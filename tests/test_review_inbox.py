@@ -164,6 +164,59 @@ class InboxTests(unittest.TestCase):
                     self.run_inbox(['scan'])
                 self.assertEqual(destination.read_bytes(), before)
 
+    def test_stage_descriptor_is_pinned_through_replace_and_cleanup(self):
+        real_open, real_fstat = os.open, os.fstat
+        real_replace, real_unlink = os.replace, os.unlink
+        real_verify = inbox._verify_stage
+        for mode in ('success', 'verify-failure', 'cleanup-failure', 'fstat-failure'):
+            with self.subTest(mode=mode):
+                stage = []
+                events = []
+                def opening(path, flags, *args, **kwargs):
+                    result = real_open(path, flags, *args, **kwargs)
+                    if isinstance(path, str) and path.startswith('.inbox-') and flags & os.O_CREAT:
+                        stage.append(result)
+                    return result
+                def fstat(fd):
+                    if mode == 'fstat-failure' and stage and fd == stage[0]:
+                        raise OSError('injected initial fstat failure')
+                    return real_fstat(fd)
+                def verify(*args):
+                    real_fstat(stage[0])
+                    events.append('verify')
+                    if mode in ('verify-failure', 'cleanup-failure'):
+                        raise ValueError('injected verify failure')
+                    return real_verify(*args)
+                def replace(*args, **kwargs):
+                    real_fstat(stage[0])
+                    events.append('replace')
+                    return real_replace(*args, **kwargs)
+                def unlink(path, *args, **kwargs):
+                    if isinstance(path, str) and path.startswith('.inbox-'):
+                        real_fstat(stage[0])
+                        events.append('cleanup')
+                        if mode == 'cleanup-failure':
+                            raise OSError('injected cleanup failure')
+                    return real_unlink(path, *args, **kwargs)
+                with mock.patch.object(inbox.os, 'open', side_effect=opening), \
+                     mock.patch.object(inbox.os, 'fstat', side_effect=fstat), \
+                     mock.patch.object(inbox.os, 'replace', side_effect=replace), \
+                     mock.patch.object(inbox.os, 'unlink', side_effect=unlink), \
+                     mock.patch.object(inbox, '_verify_stage', side_effect=verify):
+                    if mode == 'success':
+                        self.run_inbox(['scan'])
+                    else:
+                        with self.assertRaises(ValueError):
+                            self.run_inbox(['scan'])
+                self.assertEqual(len(stage), 1)
+                with self.assertRaises(OSError):
+                    real_fstat(stage[0])
+                expected = {'success': ['verify', 'replace'],
+                            'verify-failure': ['verify', 'cleanup'],
+                            'cleanup-failure': ['verify', 'cleanup'],
+                            'fstat-failure': []}
+                self.assertEqual(events, expected[mode])
+
     def test_source_growth_is_bounded_before_publication(self):
         c = self.candidate()
         self.run_inbox(['scan'])
