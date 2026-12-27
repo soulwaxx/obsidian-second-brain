@@ -31,7 +31,8 @@ reported as no records, not as evidence that nothing exists elsewhere.
 `limit` is an integer from 1 to 100 and bounds the **total** number of items,
 including claim evidence edges and empty-category markers. Items are emitted in
 the order above (baselines sorted by ID); `truncated: true` means later items
-were omitted, not that they do not exist. Text fields are capped at 1000
+were omitted, not that they do not exist. Support rows precede contradiction
+rows, so check a claim's `relationCounts` when truncated. Text fields are capped at 1000
 characters; `clippedFields` on an object names each field clipped there,
 independently of item truncation. Clipped statements or uncertainty may omit
 important qualifications. Input errors raise `ValueError`. The scan and ledger loading happen

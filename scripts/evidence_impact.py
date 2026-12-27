@@ -57,7 +57,11 @@ def impact(pages, hashes, *, page=None, page_id=None, source=None, limit=50, dep
     reverse = defaultdict(list)
     count = 0
     for dependent in sorted(pages):
-        for dep in evidence_dependencies.dependencies(pages[dependent]["meta"]):
+        try:
+            declared_dependencies = evidence_dependencies.dependencies(pages[dependent]["meta"])
+        except ValueError as exc:
+            raise ValueError(f"{dependent}: {exc}") from exc
+        for dep in declared_dependencies:
             count += 1
             if count > MAX_EDGES:
                 raise ValueError("impact dependency limit exceeded")
@@ -67,7 +71,11 @@ def impact(pages, hashes, *, page=None, page_id=None, source=None, limit=50, dep
             else:
                 declared = dep["page"]
                 identity = dep.get("pageId")
-                resolved = index.resolve(page=declared, page_id=identity)
+                try:
+                    resolved = index.resolve(page=declared, page_id=identity)
+                except ValueError as exc:
+                    target = declared if identity is None else f"{declared} (pageId {identity})"
+                    raise ValueError(f"{dependent}: dependency {target}: {exc}") from exc
                 key = ("id", identity) if identity is not None else ("path", declared)
                 expected = dep.get("hash")
                 current = hashes.get(resolved) if resolved is not None else None
@@ -76,6 +84,13 @@ def impact(pages, hashes, *, page=None, page_id=None, source=None, limit=50, dep
                 edge = {"page": declared, "pageId": identity, "resolvedPage": resolved,
                         "resolution": "missing" if resolved is None else "moved" if resolved != declared else "resolved",
                         "recordedHash": expected, "currentHash": current, "hashStatus": status}
+                if identity is not None and resolved is None:
+                    # The ID is gone (page deleted, or ID removed). Keep the
+                    # declared path reachable unless another identified page
+                    # has taken it over.
+                    current_id = pages[declared]["meta"].get("x-page-id") if declared in pages else None
+                    if not page_identity.valid_id(current_id):
+                        reverse[("path", declared)].append((dependent, edge))
             reverse[key].append((dependent, edge))
 
     # BFS discovers the shortest path. Sorting keys and dependents fixes which
@@ -98,9 +113,7 @@ def impact(pages, hashes, *, page=None, page_id=None, source=None, limit=50, dep
             keys = [("path", dependent)]
             identity = pages[dependent]["meta"].get("x-page-id")
             if page_identity.valid_id(identity):
-                # Refuse ambiguous identities rather than attributing edges to
-                # one of several pages with the same ID.
-                index.resolve(page_id=identity)
+                # An edge naming an ambiguous ID was already refused above.
                 keys.append(("id", identity))
             for next_key in sorted(keys):
                 if next_key not in seen_keys:

@@ -126,7 +126,9 @@ def explain(vault: Path, records: dict, pages: dict, hashes: dict, *, page: str,
             continue
         add({"kind": "claim", "id": identity, "state": claim["evidenceState"],
              "statement": claim["statement"], "reviewStatus": claim["review"]["status"],
-             "uncertainty": claim.get("uncertainty")})
+             "uncertainty": claim.get("uncertainty"),
+             # Truncation can drop evidence rows; the counts keep contradictions visible.
+             "relationCounts": {key: len(claim[key]) for key in ("support", "contradictions")}})
         for relation in ("support", "contradictions"):
             for source_id in claim[relation]:
                 if len(items) >= limit:

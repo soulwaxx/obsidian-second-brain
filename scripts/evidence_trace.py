@@ -75,7 +75,8 @@ def trace(vault: Path, records: dict, *, claim: str, pages: dict, hashes: dict, 
     obs_by_id = {r['id']: r for r in observations}
     evidence = []
     for relation in ('support', 'contradictions'):
-        for source_id in selected[relation]:
+        # Limit each relation separately so supports cannot hide contradictions.
+        for source_id in selected[relation][:limit]:
             source = records.get(source_id)
             row = {'id': source_id, 'relation': relation, 'issues': []}
             if source is None or source['kind'] != 'source':
@@ -129,9 +130,10 @@ def trace(vault: Path, records: dict, *, claim: str, pages: dict, hashes: dict, 
               'scope': 'recorded relationships and current page context; not factual verification',
               'claim': {k: selected[k] for k in ('id', 'statement', 'evidenceState')},
               'relationCounts': {k: len(selected[k]) for k in ('support', 'contradictions')},
-              'evidence': evidence[:limit], 'observations': observation_rows[:limit],
+              'evidence': evidence, 'observations': observation_rows[:limit],
               'reconciliations': baselines[:limit], 'passages': passages[:limit],
-              'truncated': {k: len(v) > limit for k, v in [('evidence', evidence), ('observations', observation_rows), ('reconciliations', baselines), ('passages', passages)]}}
+              'truncated': {k: len(v) > limit for k, v in [('observations', observation_rows), ('reconciliations', baselines), ('passages', passages)]}}
+    result['truncated']['evidence'] = any(count > limit for count in result['relationCounts'].values())
     result['claim']['recordHash'] = 'sha256:' + hashlib.sha256(json.dumps(selected, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
     if 'uncertainty' in selected:
         result['claim']['uncertainty'] = selected['uncertainty']

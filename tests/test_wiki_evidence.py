@@ -86,6 +86,31 @@ class EvidenceCliTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unsafe'):
             wiki_evidence._ledger(self.vault)
 
+    def test_finder_metadata_is_ignored_and_other_entries_are_named(self):
+        path = self.record(evidence_ledger.make_claim('claim-one', 'A claim'))
+        (path.parent / '.DS_Store').write_bytes(b'\x00')
+        self.assertEqual(list(wiki_evidence._ledger(self.vault)[0]), ['claim-one'])
+        (path.parent / 'notes.txt').write_text('x')
+        with self.assertRaisesRegex(ValueError, r'notes\.txt'):
+            wiki_evidence._ledger(self.vault)
+
+    def test_invalid_tagged_scalars_and_oversized_output_are_reported_as_json(self):
+        bad = self.vault / 'wiki/bad.md'
+        for value in ('!!bool foo', '!!timestamp foo', '!!int ""'):
+            bad.write_text(f'---\ntype: Note\nd: {value}\n---\n')
+            result = self.cli('identity', '--page-id', 'note-0')
+            with self.subTest(value=value):
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('wiki/bad.md', json.loads(result.stdout)['error'])
+        bad.unlink()
+        import contextlib
+        import io
+        output = io.StringIO()
+        with patch.object(wiki_evidence, 'MAX_OUTPUT_BYTES', 1), contextlib.redirect_stdout(output):
+            code = wiki_evidence.main(['identity', '--page-id', 'note-0', '--json'], config_path=lambda value: value,
+                                      resolve_vault=lambda *_: self.vault, load_config=lambda _: ({}, None))
+        self.assertEqual((code, json.loads(output.getvalue())), (1, {'error': 'evidence output limit exceeded'}))
+
     def test_ledger_change_during_report_is_refused(self):
         import contextlib
         import io

@@ -17,9 +17,13 @@ returning a misleading partial graph.
 A dependency with a page ID follows that ID across moves, even when its old
 path has been reused. A path-only dependency follows the current path; it cannot
 distinguish a replacement from the former page. Missing page paths and IDs can
-still be seeds, and matching declared references can be reported; a missing ID
-does not fall back to its old path. Duplicate IDs encountered while resolving
-are refused. A missing source ID may also be used as a seed; no ledger check is
+still be seeds, and matching declared references are reported. When no page
+carries a declared ID any more (the page was deleted or its ID removed), the
+dependency also matches a seed or intermediate page by its declared path, with
+`resolution: missing`, unless a page with a different ID now holds that path.
+An `--page-id` seed never falls back to a path. An invalid declaration, or a
+declared target whose ID is invalid or duplicated, refuses the whole report and
+names the declaring page. A missing source ID may also be used as a seed; no ledger check is
 performed.
 
 For page edges, `resolution` says `resolved`, `moved`, or `missing` and

@@ -50,8 +50,10 @@ def _ledger(vault):
                     raise ValueError("evidence ledger entry limit exceeded")
         records, fingerprints, total = {}, [], 0
         for name in sorted(names):
+            if name == ".DS_Store":  # Finder metadata, never a record
+                continue
             if not name.endswith(".json"):
-                raise ValueError("unrecognized evidence ledger entry")
+                raise ValueError(f"unrecognized evidence ledger entry: {name}")
             # Reject special files before opening them, then recheck the descriptor.
             listed = os.stat(name, dir_fd=directory, follow_symlinks=False)
             if not stat.S_ISREG(listed.st_mode):

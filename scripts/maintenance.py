@@ -105,11 +105,16 @@ def scan(vault, *, include_links=True, strict_metadata=False):
     for path in paths:
         raw, digest = retrieval_reads.read_snapshot(vault, path, budget=budget)
         text = raw.decode("utf-8-sig")
-        fm = LINT._parse_frontmatter(text)
         try:
+            fm = LINT._parse_frontmatter(text)
             meta = _metadata(text, validator, strict=strict_metadata)
         except ValueError as exc:
             raise ValueError(f"{path}: {exc}") from exc
+        except (AttributeError, IndexError, KeyError, TypeError) as exc:
+            # PyYAML constructors leak these for invalid explicitly tagged scalars.
+            if not strict_metadata:
+                raise
+            raise ValueError(f"{path}: invalid frontmatter") from exc
         if not fm.aliases:
             aliases = []
             for key in ("alias", "aliases"):

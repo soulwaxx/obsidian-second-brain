@@ -73,11 +73,30 @@ class EvidenceTraceTests(unittest.TestCase):
             evidence_trace.trace(self.vault, self.records, claim='claim-one', pages=pages, hashes=hashes)
 
     def test_support_and_contradictions_are_bounded(self):
-        self.assertEqual(len(self.trace(claim='claim-one', limit=1)['evidence']), 1)
+        supports = [self.source['id'], 'source-' + '1' * 24]
+        self.records['claim-one'] = ledger.make_claim('claim-one', 'A statement', support=supports,
+                                                      contradictions=['source-' + '0' * 24])
         result = self.trace(claim='claim-one', limit=1)
+        self.assertEqual([x['relation'] for x in result['evidence']], ['support', 'contradictions'])
+        self.assertTrue(result['truncated']['evidence'])
+        self.assertFalse(self.trace(claim='claim-one', limit=2)['truncated']['evidence'])
         self.assertNotIn('support', result['claim'])
         self.assertNotIn('contradictions', result['claim'])
-        self.assertEqual(result['relationCounts'], {'support': 1, 'contradictions': 1})
+        self.assertEqual(result['relationCounts'], {'support': 2, 'contradictions': 1})
+
+    def test_source_and_observation_hash_mismatches(self):
+        other = 'sha256:' + '0' * 64
+        self.records[self.source['id']] = {**self.source, 'contentHash': other}
+        result = self.trace(claim='claim-one')
+        self.assertIn('source-hash-mismatch', result['observations'][0]['issues'])
+        self.assertIn('source-identity-mismatch', result['evidence'][0]['issues'])
+        self.assertEqual(result['reconciliations'][0]['issues'], [])
+        self.records[self.source['id']] = self.source
+        entry = {**self.baseline['history'][0], 'contentHash': other}
+        self.records[self.baseline['id']] = {**self.baseline, 'history': [entry]}
+        result = self.trace(claim='claim-one')
+        self.assertEqual(result['observations'][0]['issues'], [])
+        self.assertEqual(result['reconciliations'][0]['issues'], ['observation-mismatch'])
 
     def test_legacy_identity_and_missing_asset(self):
         self.source['locator'] = 'local:notes/other.md'
@@ -91,8 +110,8 @@ class EvidenceTraceTests(unittest.TestCase):
         for kw in ({'claim': 'bad'}, {'claim': 'claim-one', 'limit': True}, {'claim': 'claim-one', 'limit': 101}, {'claim': 'claim-missing'}):
             with self.assertRaises(ValueError):
                 self.trace(**kw)
-        result = self.trace(claim='claim-one', limit=1)
-        self.assertTrue(result['truncated']['evidence'])
+        self.assertEqual(self.trace(claim='claim-one', limit=1)['truncated'],
+                         {k: False for k in ('evidence', 'observations', 'reconciliations', 'passages')})
         self.claim['statement'] = 'x' * 2 * 1024 * 1024
         with self.assertRaises(ValueError):
             self.trace(claim='claim-one')

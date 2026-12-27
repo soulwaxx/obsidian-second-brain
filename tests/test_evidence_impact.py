@@ -65,7 +65,31 @@ class ImpactTest(unittest.TestCase):
         self.assertEqual(by_id['items'][0]['via']['hashStatus'], 'unavailable')
         self.assertEqual(self.run_impact(page='wiki/missing.md')['items'][0]['page'], 'wiki/first.md')
         self.assertEqual(self.run_impact(source=SOURCE)['items'][0]['page'], 'wiki/third.md')
-        self.assertEqual(self.run_impact(page='wiki/gone.md')['items'], [])
+        gone = self.run_impact(page='wiki/gone.md')
+        self.assertEqual(gone['seed']['status'], 'missing')
+        self.assertEqual([x['page'] for x in gone['items']], ['wiki/first.md', 'wiki/second.md', 'wiki/third.md'])
+        self.assertEqual(gone['items'][0]['via']['resolution'], 'missing')
+
+    def test_removed_ids_keep_declared_paths_reachable(self):
+        # Rolling back x-page-id on the seed and on an intermediate page.
+        self.pages['wiki/old.md'] = page()
+        del self.pages['wiki/new.md']
+        self.pages['wiki/first.md']['meta'].pop('x-page-id')
+        items = self.run_impact(page='wiki/old.md')['items']
+        self.assertEqual([(x['page'], x['distance']) for x in items],
+                         [('wiki/first.md', 1), ('wiki/second.md', 2), ('wiki/third.md', 3)])
+        # A differently identified page at the old path is not the declared one.
+        self.pages['wiki/old.md'] = page('replacement')
+        self.assertEqual(self.run_impact(page='wiki/old.md')['items'], [])
+
+    def test_refusals_name_the_declaring_page_and_irrelevant_duplicates_do_not_refuse(self):
+        self.pages['wiki/d1.md'] = page('dup', [{'source': SOURCE}])
+        self.pages['wiki/d2.md'] = page('dup')
+        self.hashes.update({'wiki/d1.md': A, 'wiki/d2.md': A})
+        self.assertEqual([x['page'] for x in self.run_impact(source=SOURCE)['items']], ['wiki/d1.md', 'wiki/third.md'])
+        self.pages['wiki/third.md']['meta']['test_dependencies'] = [dep('d1')]
+        with self.assertRaisesRegex(ValueError, r'wiki/third\.md: dependency wiki/d1\.md: ambiguous page ID'):
+            self.run_impact(page='wiki/new.md')
 
     def test_cycles_limits_determinism(self):
         self.pages['wiki/new.md']['meta']['test_dependencies'] = [dep('third')]
@@ -111,7 +135,7 @@ class ParserIntegrationTest(unittest.TestCase):
         self.assertEqual([item['page'] for item in output['items']], ['wiki/b.md', 'wiki/c.md'])
         self.assertEqual(output['items'][0]['via']['resolution'], 'moved')
         pages['wiki/c.md']['meta']['x-evidence-dependencies'] = [{'page': '../bad'}]
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, r'wiki/c\.md: invalid evidence dependencies'):
             evidence_impact.impact(pages, hashes, page_id='a')
 
 

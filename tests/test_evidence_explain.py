@@ -44,6 +44,9 @@ class ExplainTests(unittest.TestCase):
         self.assertTrue(any(x.get("relation") == "support" and x["freshness"] == "stale" for x in items))
         self.assertTrue(any(x.get("relation") == "contradictions" and x["state"] == "missing-source-record" for x in items))
         self.assertTrue(any(x["state"] == "missing-claim-record" for x in items))
+        clipped = self.run_explain(limit=1)
+        self.assertTrue(clipped["truncated"])
+        self.assertEqual(clipped["items"][0]["relationCounts"], {"support": 1, "contradictions": 1})
         self.assertTrue(any(x["state"] == "missing" for x in items))
         self.assertTrue(any(x["state"] == "no-reconciliation-recorded" for x in items))
         self.assertEqual(before, (self.vault / self.path).read_bytes())
@@ -60,6 +63,11 @@ class ExplainTests(unittest.TestCase):
         self.records.update({r["id"]: r for r in (asset, local_source, observation, baseline)})
         item = next(x for x in self.run_explain()["items"] if x["kind"] == "reconciliation")
         self.assertEqual((item["state"], item["pageState"], item["issues"]), ("declared-reconciliation", "unchanged", []))
+        entry = {**baseline["history"][0], "contentHash": "sha256:" + "0" * 64}
+        self.records[baseline["id"]] = {**baseline, "history": [entry]}
+        item = next(x for x in self.run_explain()["items"] if x["kind"] == "reconciliation")
+        self.assertEqual(item["issues"], ["broken-baseline-history-link", "broken-baseline-source-link"])
+        self.records[baseline["id"]] = baseline
         del self.records[observation["id"]]
         self.hashes[self.path] = "0" * 64
         item = next(x for x in self.run_explain()["items"] if x["kind"] == "reconciliation")

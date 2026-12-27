@@ -55,8 +55,8 @@ statements and passages as potentially sensitive before sharing them.
 
 `--limit` applies independently to the `evidence`, `observations`,
 `reconciliations` and `passages` arrays; `truncated` identifies arrays cut
-short. The evidence array lists support before contradictions, so a small
-limit can omit contradiction rows even when `relationCounts` reports them.
+short. For `evidence` it applies to support and contradictions separately, so
+supports never displace contradictions; `relationCounts` gives the full totals.
 There is no continuation token. Run again with a larger limit within the
 allowed range if needed.
 
