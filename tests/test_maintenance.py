@@ -434,6 +434,28 @@ class GeneratedIndexTest(unittest.TestCase):
         self.assertLinks("[Root](wiki/index.md)", 0, "sub/hub.md")
         self.assertLinks("[Root](../index.md)", 0, "sub/hub.md")
 
+    def test_rooted_and_relative_paths_name_different_indexes(self):
+        self.write("topics/c.md", "---\ntype: concept\n---\nbody\n")
+        self.write("sub/topics/c.md", "---\ntype: concept\n---\nbody\n")
+        self.write("wiki/c.md", "---\ntype: concept\n---\nbody\n")
+        self.hub("text", "sub/hub.md")
+        self.hub("text")
+        self.sync()
+        rooted = ("[x](/index.md)", "[x](/index)", "[x](/index.md#Files)", "[x](/topics/)", "[x](/wiki/index.md)")
+        for body in (*rooted, "[x](index.md)", "[x](topics/)", "[x](wiki/index.md)", "[x](../index.md)"):
+            with self.subTest(body=body):
+                self.assertLinks(body, 0, "sub/hub.md")
+        for body in ("[x](wiki/)", "[x](wiki/index.md)", "[x](./wiki/)", "[x](/wiki/)"):
+            with self.subTest(body=body):
+                self.assertLinks(body, 0)
+        # The rooted path must not be satisfied by the hub's own folder, nor the reverse.
+        (self.vault / "wiki/topics/index.md").unlink()
+        self.assertLinks("[x](/topics/)", 1, "sub/hub.md")
+        self.assertLinks("[x](topics/)", 0, "sub/hub.md")
+        (self.vault / "wiki/index.md").unlink()
+        self.assertLinks("[x](/index.md)", 1, "sub/hub.md")
+        self.assertLinks("[x](index.md)", 0, "sub/hub.md")
+
     def test_deeply_nested_journal_leaves_the_index_unverified(self):
         self.hub("[Generated navigation](./index.md)")
         self.sync()

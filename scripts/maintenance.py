@@ -154,23 +154,25 @@ def _journal_entries(ownership, root):
     return state["entries"]
 
 
-def _names_index(link, index):
-    """Whether a link names this index itself rather than reaching it by a suffix or root fallback.
+def _named_index(link, by_identity):
+    """The one index a Markdown link names by its exact path, or None.
 
-    Wikilinks are vault-wide names. A Markdown path means one place, so a missing
-    `topics/index.md` must not be satisfied by `archive/topics/index.md`.
+    A Markdown path means one place, so a missing `topics/index.md` is not
+    satisfied by `archive/topics/index.md`, and `/index.md` is never the index
+    of the hub's own folder.
     """
-    if not link.markdown_relative:
-        return True
     raw = link.file_part.strip().replace("\\", "/")
     raw += "index.md" if raw.endswith("/") else ""
     rooted = raw.lstrip("/")
+    places = [posixpath.join("wiki" if raw.startswith("/") else posixpath.dirname(link.source), rooted)]
     if rooted.casefold().startswith("wiki/"):
-        base = ""
-    else:
-        base = "wiki" if raw.startswith("/") else posixpath.dirname(link.source)
-    named = LINT.path_identity(posixpath.normpath(posixpath.join(base, rooted)))
-    return LINT.path_identity(index) in (named, named + ".md")
+        places.append(rooted)
+    for place in places:
+        named = LINT.path_identity(posixpath.normpath(place))
+        found = by_identity.get(named, []) + by_identity.get(named + ".md", [])
+        if found:
+            return found[0] if len(found) == 1 else None
+    return None
 
 
 class _GeneratedIndexes:
@@ -179,6 +181,9 @@ class _GeneratedIndexes:
     def __init__(self, vault, budget):
         self.vault, self.budget = vault, budget
         self.paths = _index_paths(vault, budget)
+        self.by_identity = {}
+        for path in self.paths:
+            self.by_identity.setdefault(LINT.path_identity(path), []).append(path)
         self.accepted = {}  # path -> SHA-256, or None when unverified
         self.journal = None
 
@@ -302,8 +307,11 @@ def scan(vault, *, include_links=True, strict_metadata=False):
                 candidates = resolver.resolve(link)
             if len(candidates) == 1 and candidates[0].page:
                 links.add(candidates[0].path)
-            elif (len(candidates) != 1 or not _names_index(link, candidates[0].path)
-                  or not indexes.verified(candidates[0].path)):
+                continue
+            # Wikilinks are vault-wide names, so the resolver's single match stands.
+            index = (_named_index(link, indexes.by_identity) if link.markdown_relative
+                     else candidates[0].path if len(candidates) == 1 else None)
+            if index is None or not indexes.verified(index):
                 pages[path]["missing"] += 1
         pages[path]["links"] = sorted(links)
     # Detect additions, removals and changed source bytes before publishing.
