@@ -417,6 +417,29 @@ class GeneratedIndexTest(unittest.TestCase):
         journal.symlink_to(outside)
         self.assertLinks("[x](./index.md)", 1)
 
+    def test_markdown_link_is_not_satisfied_by_another_index(self):
+        self.write("archive/topics/c.md", "---\ntype: concept\n---\nbody\n")
+        self.hub("text", "sub/hub.md")
+        self.hub("text")
+        self.sync()
+        self.assertLinks("[Topics](topics/)", 1)
+        self.assertLinks("[Topics](topics/index.md)", 1)
+        self.assertLinks("[Archive](archive/topics/)", 0)
+        (self.vault / "wiki/topics").symlink_to(self.vault / "wiki/archive/topics", target_is_directory=True)
+        self.addCleanup((self.vault / "wiki/topics").unlink)
+        self.assertLinks("[Topics](topics/)", 1)
+        (self.vault / "wiki/sub/index.md").unlink()
+        self.assertLinks("[Index](index.md)", 1, "sub/hub.md")
+        self.assertLinks("[Root](/index.md)", 0, "sub/hub.md")
+        self.assertLinks("[Root](wiki/index.md)", 0, "sub/hub.md")
+        self.assertLinks("[Root](../index.md)", 0, "sub/hub.md")
+
+    def test_deeply_nested_journal_leaves_the_index_unverified(self):
+        self.hub("[Generated navigation](./index.md)")
+        self.sync()
+        with mock.patch.object(maintenance, "_journal_entries", side_effect=RecursionError):
+            self.assertEqual(self.findings(), ["hub-missing-references"])
+
     def test_ambiguous_index_wikilink(self):
         self.write("other/c.md", "---\ntype: concept\n---\nbody\n")
         self.hub("x")

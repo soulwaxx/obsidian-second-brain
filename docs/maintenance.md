@@ -15,7 +15,7 @@ The scan refuses rather than returning partial results above 1,000 pages, 256 Ki
 
 ## Links to generated indexes
 
-A hub link to a generated `index.md` under `wiki/` is not a missing reference when the index is verified. The link must resolve to exactly one target by the same rules as other links (so `[[index]]` means `wiki/index.md` when that exists and is ambiguous between several nested indexes when it does not), including directory links ending in `/`. Only `index.md` files under `wiki/` are considered. Verification needs all of:
+A hub link to a generated `index.md` under `wiki/` is not a missing reference when the index is verified. The link must resolve to exactly one target by the same rules as other links (so `[[index]]` means `wiki/index.md` when that exists and is ambiguous between several nested indexes when it does not), including directory links ending in `/`. A Markdown link must also name that exact path, from the hub's folder or, with a leading `/` or `wiki/`, from the wiki root: a missing `topics/index.md` is not satisfied by `archive/topics/index.md` or by the root index. Only `index.md` files under `wiki/` are considered. Verification needs all of:
 
 - the canonical name `index.md`, opened without a symlinked component, as a regular file without hardlink, case or Unicode-normalization aliases, no larger than 256 KiB;
 - the generated marker that `sync.py` writes;

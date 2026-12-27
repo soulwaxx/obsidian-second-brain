@@ -266,6 +266,21 @@ class FiltersTest(unittest.TestCase):
         info = path.stat()
         os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000))
 
+    def test_alias_present_from_the_start_is_refused(self):
+        wiki = self.vault / 'wiki'
+        wiki_id = (wiki.stat().st_dev, wiki.stat().st_ino)
+        original = os.scandir
+
+        @contextmanager
+        def scandir(fd):
+            info = os.fstat(fd)
+            with original(fd) as entries:
+                yield [*entries, *([SimpleNamespace(name='NO.md')] if (info.st_dev, info.st_ino) == wiki_id else [])]
+
+        with patch.object(filters.reads.os, 'scandir', scandir):
+            result = CLI.search(self.vault, 'needle', 10, hybrid=False, filters={'type': 'note'})
+        self.assert_refused(result, 'filter source unavailable')
+
     def test_alias_added_after_listing_was_stored(self):
         (self.vault / 'wiki/caf\u00e9').mkdir()
         wiki = self.vault / 'wiki'
@@ -345,7 +360,10 @@ class FiltersTest(unittest.TestCase):
             predicate.verify_listings()
 
     def test_replaced_directory_with_same_names_is_refused(self):
-        team, moved = self.vault / 'wiki/team', self.vault / 'moved'
+        # Outside the vault, so that only the directory's own identity can reveal the replacement.
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        team, moved = self.vault / 'wiki/team', Path(outside.name).resolve() / 'moved'
         for replacement in ('directory', 'symlink'):
             with self.subTest(replacement=replacement):
                 predicate = filters.VerifiedPredicate(self.vault, filters.validate({'type': 'note'}))
