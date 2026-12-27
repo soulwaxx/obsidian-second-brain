@@ -1335,6 +1335,10 @@ def main() -> int:
     if sys.argv[1:2] == ["index-adopt"]:
         module = load_source("wiki_cli_index_adopt", str(Path(__file__).with_name("index_adopt.py")))
         return module.main(sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault)
+    if sys.argv[1:2] == ["review"]:
+        return load_source("wiki_cli_review", str(Path(__file__).with_name("wiki_review.py"))).main(
+            sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault,
+            load_config=load_config, state_agreement=state_agreement)
     if sys.argv[1:2] == ["maintenance"]:
         try:
             module = load_source("wiki_cli_maintenance", str(Path(__file__).with_name("maintenance.py")))
