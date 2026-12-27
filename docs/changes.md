@@ -62,8 +62,9 @@ Pages are matched in this order:
 A page renamed and edited without an ID is `deleted` plus `added`. `deleted`
 means that the recorded page is no longer visible. That also covers a page that
 became a symlink, a hard link or a name collision: those are marked
-`stillPresent: true`. A page in a folder that became a symlink or cannot be read
-is not marked, because such folders are not opened. When a page with an ID moves
+`stillPresent: true`. A page in a folder that became a symlink is not marked,
+because symlinked folders are not opened. An unreadable folder refuses the whole
+comparison. When a page with an ID moves
 onto another page's path, the page that was there before is `deleted` although
 the path is in use. Timestamps are never used as evidence.
 
