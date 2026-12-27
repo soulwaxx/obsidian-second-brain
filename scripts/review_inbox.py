@@ -273,6 +273,7 @@ def _run(vault: Path, args: list[str], candidates, check_layout=None) -> dict:
         _same_directory(directory, fd)
         recheck_layout()
         current = _fresh(vault, candidates() if callable(candidates) else candidates)
+        current_snapshot = _encoded(current)
         recheck_layout()
         before_identity = _identity(fd, NAME)
         raw, data = _read(fd, vault)
@@ -297,6 +298,9 @@ def _run(vault: Path, args: list[str], candidates, check_layout=None) -> dict:
         payload = _encoded(data) + b'\n'
         if len(payload) > MAX_BYTES:
             raise ValueError('inbox exceeds size limit')
+        _same_directory(directory, fd)
+        recheck_layout()
+        _ignored(vault, layout, [NAME, temp])
         stage = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600, dir_fd=fd)
         staged_info = os.fstat(stage)
         published = False
@@ -305,7 +309,12 @@ def _run(vault: Path, args: list[str], candidates, check_layout=None) -> dict:
                 handle.write(payload)
                 handle.flush()
                 os.fsync(handle.fileno())
+            if callable(candidates):
+                refreshed = _fresh(vault, candidates())
+                if _encoded(refreshed) != current_snapshot:
+                    raise ValueError('review candidates changed during inbox operation')
             _same_directory(directory, fd)
+            recheck_layout()
             old, _ = _read(fd, vault)
             if old != raw or _identity(fd, NAME) != before_identity:
                 raise ValueError('inbox changed concurrently')

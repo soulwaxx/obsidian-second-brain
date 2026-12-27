@@ -317,5 +317,89 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(len(self.run_inbox(['list'], c)['items'][0]['history']), 1)
 
 
+    def test_exclusion_lost_during_discovery_never_creates_stage(self):
+        c = self.candidate()
+        lost = False
+        stage_opens = []
+        original_open = os.open
+        def discover():
+            nonlocal lost
+            lost = True
+            return [c]
+        def guard(vault, layout, names):
+            if lost:
+                raise ValueError('exclusion removed')
+        def watched_open(path, flags, *args, **kwargs):
+            if isinstance(path, str) and path.startswith('.inbox-') and flags & os.O_CREAT:
+                stage_opens.append(path)
+            return original_open(path, flags, *args, **kwargs)
+        with mock.patch.object(inbox, '_ignored', side_effect=guard), \
+             mock.patch.object(inbox.os, 'open', side_effect=watched_open):
+            with self.assertRaisesRegex(ValueError, 'exclusion removed'):
+                inbox.run(self.vault, ['scan'], discover)
+        self.assertEqual(stage_opens, [])
+        self.assertFalse((self.vault / '.vault-meta/lifecycle/review/inbox.json').exists())
+
+    def test_graph_support_and_inventory_drift_refuse_before_publish(self):
+        import wiki_review
+        wiki = self.vault / 'wiki'
+        def write(name, body, metadata=''):
+            (wiki / name).write_text('---\ntype: concept\n' + metadata + '---\n' + body)
+        write('a.md', '[[uniquealpha]] [[uniquecharlie]]\n')
+        write('b.md', '[[uniquealpha]] [[uniquecharlie]]\n')
+        write('alpha.md', '', 'aliases: [uniquealpha]\n')
+        write('charlie.md', '', 'aliases: [uniquecharlie]\n')
+        def scan():
+            return wiki_review.scan(self.vault)
+        for change in ('remove-alias', 'ambiguous-inventory'):
+            with self.subTest(change=change):
+                write('alpha.md', '', 'aliases: [uniquealpha]\n')
+                extra = wiki / 'other.md'
+                extra.unlink(missing_ok=True)
+                inbox.run(self.vault, ['scan'], scan)
+                initial = scan()
+                c = next(c for c in initial if c['kind'] == 'relationship' and
+                         [r['page'] for r in c['evidence']] == ['wiki/a.md', 'wiki/b.md'])
+                path = self.vault / '.vault-meta/lifecycle/review/inbox.json'
+                before = path.read_bytes()
+                calls = 0
+                def drifting_scan():
+                    nonlocal calls
+                    calls += 1
+                    result = scan()
+                    if calls == 1:
+                        if change == 'remove-alias':
+                            write('alpha.md', '')
+                        else:
+                            write('other.md', '', 'aliases: [uniquealpha]\n')
+                    return result
+                args = ['accept', '--id', c['id'], '--evidence-hash', c['evidenceHash']]
+                with self.assertRaisesRegex(ValueError, 'candidates changed'):
+                    inbox.run(self.vault, args, drifting_scan)
+                self.assertEqual(calls, 2)
+                self.assertEqual(path.read_bytes(), before)
+                self.assertNotEqual(initial, scan())
+
+    def test_exclusion_rechecked_after_second_discovery(self):
+        c = self.candidate()
+        self.run_inbox(['scan'], c)
+        path = self.vault / '.vault-meta/lifecycle/review/inbox.json'
+        before = path.read_bytes()
+        calls = 0
+        def discover():
+            nonlocal calls
+            calls += 1
+            return [c]
+        def guard(vault, layout, names):
+            if calls == 2:
+                raise ValueError('exclusion removed during revalidation')
+        with mock.patch.object(inbox, '_ignored', side_effect=guard):
+            with self.assertRaisesRegex(ValueError, 'exclusion removed'):
+                inbox.run(self.vault, ['scan'], discover)
+        self.assertEqual(calls, 2)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(list(path.parent.glob('.inbox-*.tmp')), [])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -64,7 +64,11 @@ owner changes do not migrate this inbox automatically: preserve and review it
 explicitly when moving layouts; it is not a wiki page or a sync artifact.
 
 Writes use a pinned directory lock, bounded source rechecks, a private staged
-file, re-read verification and atomic replacement. Conflicting state changes,
+file, re-read verification and atomic replacement. Directory identity, layout
+agreement and Git exclusions are rechecked immediately before staging. The CLI
+repeats bounded candidate discovery under the lock before publication and
+refuses if the full candidate set differs, including graph support and reason;
+source, stage, directory, layout and exclusion checks then run again. Conflicting state changes,
 unsafe paths and staging substitution detected before publication are refused.
 The lock coordinates cooperating writers, not unrelated programs; checks and
 rename cannot provide an atomic compare-and-swap against a hostile concurrent
@@ -78,6 +82,6 @@ attempted.
 
 The CLI must pass the selected-layout agreement callback and a fresh candidate
 provider to `run`; write actions invoke the provider under the pinned writer
-lock. Precomputed candidate lists are supported only for controlled callers
-that already guarantee freshness. The agreed layout is rechecked before
+lock twice. Precomputed candidate lists cannot be rediscovered and are supported
+only for controlled callers that already guarantee freshness. The agreed layout is rechecked before
 directory creation and publication.
