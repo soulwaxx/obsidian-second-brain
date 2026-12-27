@@ -213,7 +213,22 @@ class ReviewPairsTests(unittest.TestCase):
         with patch.object(review_pairs, 'MAX_POSTING', 3):
             self.assertEqual(review_pairs.pairs(self.vault), [])
         with patch.object(review_pairs, 'MAX_PAIRS', 2):
-            self.assertEqual(len(review_pairs.pairs(self.vault)), 2)
+            stats = {}
+            self.assertEqual(len(review_pairs.pairs(self.vault, stats=stats)), 2)
+            self.assertEqual((len(stats['usefulness']), stats['pairLimitReached']), (2, True))
+
+    def test_usefulness_stats_do_not_change_pairs_and_use_declared_roles(self):
+        body = '# Cobalt turbine\nShared cobalt turbine maintenance notes.\n'
+        for name, metadata in (('a', ''), ('b', ''), ('old', 'status: deprecated\n'),
+                               ('other', 'project: two\n'), ('mine', 'project: one\n')):
+            self.page(name + '.md', '---\ntype: concept\n' + metadata + '---\n' + body)
+        stats = {}
+        self.assertEqual(review_pairs.pairs(self.vault, stats=stats), review_pairs.pairs(self.vault))
+        score = lambda left, right: stats['usefulness'][(f'wiki/{left}.md', f'wiki/{right}.md')]
+        self.assertFalse(stats['pairLimitReached'])
+        self.assertAlmostEqual(score('a', 'old'), score('a', 'b') / 2)
+        self.assertAlmostEqual(score('mine', 'other'), score('a', 'b') / 2)
+        self.assertAlmostEqual(score('a', 'mine'), score('a', 'b'))
 
 
 if __name__ == '__main__':

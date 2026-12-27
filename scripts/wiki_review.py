@@ -18,7 +18,7 @@ class Parser(argparse.ArgumentParser):
         raise ValueError(message)
 
 
-def scan(vault, classifications=None):
+def scan(vault, classifications=None, *, stats=None):
     import review_pairs
     import review_inbox
     import review_classify
@@ -27,7 +27,7 @@ def scan(vault, classifications=None):
     import review_outdated
     import review_relationship
 
-    pairs = review_pairs.pairs(vault)
+    pairs = review_pairs.pairs(vault) if stats is None else review_pairs.pairs(vault, stats=stats)
     if not isinstance(pairs, list) or len(pairs) > MAX_PAIRS:
         raise ValueError('review pair limit exceeded or invalid pairs')
     candidates = []
@@ -55,6 +55,42 @@ def scan(vault, classifications=None):
     return candidates
 
 
+def select(candidates, stats, *, limit=None, kind=None, page=None, prefix=None):
+    """Filter and rank scanned candidates; report what the bound leaves out.
+
+    Specific-signal kinds come first in ``KINDS`` order, so numerous
+    relationship suggestions cannot push them out of a bounded list.
+    """
+    def paths(candidate):
+        return tuple(ref['page'] for ref in candidate['evidence'])
+
+    matched = [c for c in candidates
+               if (kind is None or c['kind'] == kind)
+               and (page is None or page in paths(c))
+               and (prefix is None or any(path.startswith(prefix + '/') for path in paths(c)))]
+    matched.sort(key=lambda c: (KINDS.index(c['kind']), -stats['usefulness'][paths(c)], c['id']))
+    chosen = matched[:limit]
+    return chosen, {'total': len(matched), 'truncated': len(chosen) < len(matched),
+                    'pairLimitReached': stats['pairLimitReached']}
+
+
+def _check_bounds(bounds):
+    import retrieval_filters
+    import retrieval_reads
+    import wiki_catalog
+
+    if not 1 <= bounds.get('limit', 1) <= MAX_CANDIDATES:
+        raise ValueError(f'limit must be between 1 and {MAX_CANDIDATES}')
+    for name in ('page', 'prefix'):
+        value = bounds.get(name)
+        if value is None:
+            continue
+        if name == 'page':
+            retrieval_reads._canonical_page(value)
+        if len(value) > wiki_catalog.MAX_PATH_CHARS or not retrieval_filters.canonical_wiki_prefix(value):
+            raise ValueError('invalid ' + name)
+
+
 def _classifications(path):
     import review_classify
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
@@ -77,12 +113,20 @@ def main(argv, *, config_path, resolve_vault, load_config, state_agreement):
     parser.add_argument('--config')
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--classifications')
+    parser.add_argument('--limit', type=int, help='return at most this many ranked candidates')
+    parser.add_argument('--kind', choices=KINDS)
+    parser.add_argument('--page', help='only candidates with this vault-relative page')
+    parser.add_argument('--prefix', help='only candidates with a page under this wiki directory')
     try:
         args, remaining = parser.parse_known_args(argv)
         if args.command != 'scan' and args.classifications:
             raise ValueError('--classifications is only valid for scan')
         if args.command == 'scan' and remaining:
             raise ValueError('unrecognized arguments: ' + ' '.join(remaining))
+        bounds = {name: value for name in ('limit', 'kind', 'page', 'prefix')
+                  if (value := getattr(args, name)) is not None}
+        if bounds and not (args.command == 'scan' or args.command == 'inbox' and remaining == ['scan']):
+            raise ValueError('--limit, --kind, --page and --prefix are only valid for scan and inbox scan')
         config, error = load_config(config_path(args.config))
         if error:
             raise ValueError('invalid selected integration config: ' + error)
@@ -90,9 +134,15 @@ def main(argv, *, config_path, resolve_vault, load_config, state_agreement):
         if vault is None:
             raise ValueError('no vault selected; pass --vault')
         vault = Path(vault).resolve()
+        stats = {} if bounds else None
+        if bounds:
+            _check_bounds(bounds)
         if args.command == 'scan':
             labels = _classifications(args.classifications) if args.classifications else None
-            output = {'operation': 'review scan', 'advisory': True, 'candidates': scan(vault, labels)}
+            candidates, summary = scan(vault, labels, stats=stats), {}
+            if bounds:
+                candidates, summary = select(candidates, stats, **bounds)
+            output = {'operation': 'review scan', 'advisory': True, 'candidates': candidates, **summary}
         elif args.command == 'inbox':
             import review_inbox
             import wiki_lifecycle
@@ -117,7 +167,9 @@ def main(argv, *, config_path, resolve_vault, load_config, state_agreement):
                 return agreed_layout
 
             check_layout()
-            output = review_inbox.run(vault, remaining, lambda: scan(vault), check_layout=check_layout)
+            options = {'select': lambda candidates: select(candidates, stats, **bounds)} if bounds else {}
+            output = review_inbox.run(vault, remaining, lambda: scan(vault, stats=stats),
+                                      check_layout=check_layout, **options)
         else:
             import review_verify
             output = review_verify.run(vault, remaining)

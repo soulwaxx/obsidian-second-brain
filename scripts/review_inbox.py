@@ -218,7 +218,7 @@ def _verify_stage(fd, name, staged_info, payload):
         os.close(stage)
 
 
-def _run(vault: Path, args: list[str], candidates, check_layout=None) -> dict:
+def _run(vault: Path, args: list[str], candidates, check_layout=None, select=None) -> dict:
     parser = _Parser(prog='review inbox', add_help=False)
     sub = parser.add_subparsers(dest='action', required=True, parser_class=_Parser)
     sub.add_parser('scan', add_help=False)
@@ -274,6 +274,11 @@ def _run(vault: Path, args: list[str], candidates, check_layout=None) -> dict:
         recheck_layout()
         current = _fresh(vault, candidates() if callable(candidates) else candidates)
         current_snapshot = _encoded(current)
+        summary = {}
+        added = current.keys()
+        if options.action == 'scan' and select is not None:
+            chosen, summary = select(list(current.values()))
+            added = {candidate['id'] for candidate in chosen}
         recheck_layout()
         before_identity = _identity(fd, NAME)
         raw, data = _read(fd, vault)
@@ -284,6 +289,9 @@ def _run(vault: Path, args: list[str], candidates, check_layout=None) -> dict:
             for item in data['items'].values():
                 item['active'] = False
             for identity, candidate in current.items():
+                # A bound limits new proposals only; stored items are refreshed from every candidate.
+                if identity not in added and identity not in data['items']:
+                    continue
                 item = data['items'].setdefault(identity, {'candidate': candidate, 'active': True, 'history': []})
                 item['candidate'], item['active'] = candidate, True
         else:
@@ -332,7 +340,7 @@ def _run(vault: Path, args: list[str], candidates, check_layout=None) -> dict:
                 os.fsync(fd)
             except OSError:
                 return {'operation': 'review inbox ' + options.action, 'advisory': True,
-                        'items': len(data['items']), 'status': 'published-durability-unconfirmed'}
+                        'items': len(data['items']), 'status': 'published-durability-unconfirmed', **summary}
         finally:
             try:
                 if not published and staged_info is not None:
@@ -344,14 +352,19 @@ def _run(vault: Path, args: list[str], candidates, check_layout=None) -> dict:
                         pass
             finally:
                 os.close(stage)
-        return {'operation': 'review inbox ' + options.action, 'advisory': True, 'items': len(data['items']), 'status': 'published'}
+        return {'operation': 'review inbox ' + options.action, 'advisory': True, 'items': len(data['items']), 'status': 'published',
+                **summary}
     finally:
         os.close(fd)
 
 
-def run(vault: Path, args: list[str], candidates, *, check_layout=None) -> dict:
-    """Run an explicit inbox action; unsafe I/O is reported as a refusal."""
+def run(vault: Path, args: list[str], candidates, *, check_layout=None, select=None) -> dict:
+    """Run an explicit inbox action; unsafe I/O is reported as a refusal.
+
+    ``select`` maps every current candidate to the bounded ones a scan may add,
+    plus summary keys for the result.
+    """
     try:
-        return _run(vault, args, candidates, check_layout)
+        return _run(vault, args, candidates, check_layout, select)
     except (OSError, wiki_lifecycle.LifecycleError) as exc:
         raise ValueError(f'inbox unavailable or unsafe: {exc}') from exc

@@ -12,6 +12,8 @@ The catalog excludes hidden and reserved pages and rejects unsafe aliases. The s
 
 The scan charges a deterministic whole-page work proxy before parsing: for each page of `n` projected characters and `b` opening brackets, `n * (3*b + 1) + b*b`. It covers cross-line restarts, repeated prefix scans and link interactions, including unresolved images. It is not a timer or exact operation count. The cap can refuse a link-dense but otherwise valid vault. The compatibility parser indexes newline positions and image embeds; upstream lint can still rescan prefixes, so the bound remains necessary.
 
+A caller that passes a `stats` dictionary also receives a `usefulness` score per returned pair and `pairLimitReached`, used only by [bounded review scans](review.md#bounded-ranked-and-scoped-scans). Which pairs are returned, and their order, do not change.
+
 ## Shared-link context
 
 In addition to direct links and token overlap, two pages can be nominated by a shared uniquely resolved outgoing link to the same third page. This second-order graph signal works even when their passages have distinct vocabulary and neither links to the other. It is a contextual hint, not proof of semantic equivalence. Links outside the passage can contribute; the evidence remains the bounded passage, so a reviewer may need to inspect the full pages. Context targets can have empty passages, but a page with an empty or whitespace-only projected passage is never returned as evidence.
