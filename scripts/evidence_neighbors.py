@@ -264,18 +264,24 @@ def neighbors(vault: Path, records: dict, pages: dict, hashes: dict, *, page: st
         level = defaultdict(set)
         for node in frontier:
             near, oversized = adjacent(node)
-            unresolved.update(graph.unresolved.get(node, {}))
             skipped.update(oversized)
             if node != seed and len(near) > MAX_GROUP:
                 skipped["page", node] = len(near)
                 continue
+            unresolved.update(graph.unresolved.get(node, {}))
             for other, edges in near.items():
                 if other not in seen:
                     level[other] |= edges
         frontier = sorted(level)
         seen.update(frontier)
         reached.extend((distance, other, sorted(level[other])) for other in frontier)
-    depth_truncated = any(other not in seen for node in frontier for other in adjacent(node)[0])
+
+    def reaches_further(node):
+        near, oversized = adjacent(node)
+        return (any(other not in seen for other in near)
+                or any(other not in seen for _, record in oversized for other in graph.members[record]))
+
+    depth_truncated = any(reaches_further(node) for node in frontier)
 
     def describe(path):
         status = pages[path]["meta"].get("status")

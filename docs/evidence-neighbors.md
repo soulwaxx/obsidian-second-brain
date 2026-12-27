@@ -24,6 +24,8 @@ network and contains no page text.
   `navigation_description` frontmatter values. Links resolve against all
   scanned pages with the link resolver that review scans use. Code, HTML
   comments and self links are ignored; struck-through links still count.
+  Reference-style Markdown links (`[text][label]`) and HTML anchors are not
+  resolved, and are not counted in `unresolved`.
   Wikilinks written in frontmatter and the OKF path fields (`resource`,
   `sources[].resource`, `computation` and so on) are not link edges. A link is
   never evidence.
@@ -76,7 +78,8 @@ null. `seed`, `total` (neighbors found before `--limit`), `depth`,
 ## Limits and what is cut
 
 - `limitTruncated`: more neighbors were found than `--limit`.
-- `depthTruncated`: a page at the maximum depth has a further neighbor.
+- `depthTruncated`: a page at the maximum depth has a further neighbor, including
+  one connected only through a record too large to expand.
 - `skippedGroups`: a ledger record shared by more than 64 pages (the whole
   record is not expanded), or a page other than the seed with more than 64
   neighbors (it is listed, but traversal does not continue through it). The

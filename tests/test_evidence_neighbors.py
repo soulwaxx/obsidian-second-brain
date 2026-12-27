@@ -271,6 +271,53 @@ class NeighborsTest(unittest.TestCase):
         (self.vault / "wiki/member000.md").unlink()
         self.assertEqual(self.run_neighbors(kinds=["evidence"])["total"], cap - 1)
 
+    def test_oversized_record_at_the_final_depth_is_reported(self):
+        cap = evidence_neighbors.MAX_GROUP
+        self.record(ledger.make_claim("claim-common", "Everybody says this"))
+        self.page("seed", "[[edge]]")
+        self.page("edge", claims=["claim-common"])
+        for number in range(cap - 1):
+            self.page(f"member{number:03}", claims=["claim-common"])
+        for extra in (False, True):
+            if extra:
+                self.page("one-more", claims=["claim-common"])
+            with self.subTest(oversized=extra):
+                result = self.run_neighbors()
+                self.assertEqual(self.names(result), ["edge"])
+                self.assertEqual((result["truncated"], result["depthTruncated"]), (True, True))
+        result = self.run_neighbors(depth=2)
+        self.assertEqual((result["depthTruncated"], result["skippedGroups"]),
+                         (False, [{"record": "claim-common", "pages": cap + 1}]))
+
+    def test_unresolved_leaves_out_pages_that_were_not_expanded(self):
+        self.page("seed", "[[hub]] [[small]] [[dead-seed]]")
+        self.page("small", "[[dead-small]]")
+        self.page("hub", "[[dead-one]] [[dead-two]] " + " ".join(
+            f"[[leaf{number:03}]]" for number in range(evidence_neighbors.MAX_GROUP + 1)))
+        for number in range(evidence_neighbors.MAX_GROUP + 1):
+            self.page(f"leaf{number:03}")
+        self.assertEqual(self.run_neighbors()["unresolved"]["link"]["missing"], 1)
+        result = self.run_neighbors(depth=2)
+        self.assertEqual([group["page"] for group in result["skippedGroups"]], ["wiki/hub.md"])
+        self.assertEqual(result["unresolved"]["link"]["missing"], 2)
+
+    def test_supporting_source_and_latest_reconciliation(self):
+        old, new, support = (self.record(ledger.make_source(f"local:root-one/{name}.txt", name.encode()))
+                             for name in ("old", "new", "support"))
+        self.record(ledger.make_claim("claim-one", "Statement", support=[support["id"]]))
+        asset = self.record(ledger.make_asset("asset-one", "root-one", "file.txt"))
+        self.record(ledger.make_baseline("wiki/tracked.md", asset["id"], [{
+            "observationId": "observation-" + str(number) * 24, "sourceId": source["id"],
+            "contentHash": source["contentHash"], "pageHash": "sha256:" + "0" * 64, "pageBatchId": f"batch-{number}",
+            "reconciledAt": f"2026-01-0{number}T00:00:00Z", "outcome": "updated"}
+            for number, source in ((1, old), (2, new))]))
+        self.page("seed", claims=["claim-one"])
+        self.page("tracked")
+        for name, source in (("cites-support", support), ("cites-old", old), ("cites-new", new)):
+            self.page(name, sources=[{"id": source["id"]}])
+        self.assertEqual(self.names(self.run_neighbors()), ["cites-support"])
+        self.assertEqual(self.names(self.run_neighbors("tracked")), ["cites-new"])
+
     def test_resource_caps(self):
         self.page("seed", "[[next]]", **depends({"page": "wiki/next.md"}))
         self.page("next")

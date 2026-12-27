@@ -39,13 +39,14 @@ limit is refused; there are no partial checkpoints.
 ## Changes since a checkpoint
 
 The result has `counts` for `added`, `modified`, `deleted` and `moved`,
-`total`, the page counts of both sides and a list of `changes` sorted by path:
+`total`, the page counts of both sides, `warnings` (normally empty) and a list of
+`changes` sorted by path:
 
 | `kind` | Fields |
 | --- | --- |
 | `added` | `page`, `hash` |
 | `modified` | `page`, `previousHash`, `hash` |
-| `deleted` | `page`, `previousHash` |
+| `deleted` | `page`, `previousHash`, and `stillPresent: true` when a file or link of that name is still there |
 | `moved` | `from`, `page`, `previousHash`, `hash`, `evidence`, `contentChanged` |
 
 Pages are matched in this order:
@@ -60,7 +61,8 @@ Pages are matched in this order:
 
 A page renamed and edited without an ID is `deleted` plus `added`. `deleted`
 means that no visible page is at that path any more: it also covers a page that
-became a symlink, a hard link or a name collision. Timestamps are never used as
+became a symlink, a hard link or a name collision. Those are marked
+`stillPresent: true`. Timestamps are never used as
 evidence.
 
 `--limit` is 1–100 (default 10). When more remain, `continuation` gives
@@ -86,6 +88,12 @@ A checkpoint belongs to the vault's canonical real path.
   not reported as every page deleted. If you did delete every page, delete the
   checkpoint. A partly synced folder cannot be detected: its missing pages are
   reported as deleted.
+- Another vault mounted or placed at the same path cannot be told apart by path.
+  When none of the recorded pages remains by path, ID or content, `warnings`
+  contains `no-recorded-page-remains`; if the two vaults share a page path, ID or
+  content there is no warning.
+- On a case-insensitive disk, a vault path typed with different letter case can
+  be refused as `checkpoint-other-vault`; use the original spelling.
 - `obsidian-git`: the state moves with the folder. After a move, rename or copy,
   `since` refuses it (`checkpoint-other-vault`) and `list` shows
   `recordedVault` with `vaultMatches: false`. It stays until you delete it.
@@ -116,7 +124,10 @@ even when it cannot be read.
 `create` scans, writes a private staged file, scans again and publishes it by
 atomic rename while holding a lock on the folder. An interrupted run leaves no
 partial checkpoint; a killed process can leave an unused `.checkpoint-*.tmp`
-file. The lock coordinates this command only; it cannot lock pages against other
+file. Of several
+simultaneous `create` commands with one name, one publishes and the others fail,
+possibly with a message about a changed scan or an existing folder. The lock
+coordinates this command only; it cannot lock pages against other
 editors after the last check. `status: published-durability-unconfirmed` (or
 `deleted-…`) means the change is visible but the directory sync failed.
 

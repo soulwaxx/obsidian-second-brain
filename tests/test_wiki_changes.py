@@ -239,6 +239,59 @@ class CompareTests(Base):
         self.write('n0.md', page('changed'))
         self.fail_with('stale continuation', 'since', '--name', 'base', '--offset', '2', '--expected-snapshot', snapshot)
 
+    def test_recreated_checkpoint_makes_a_continuation_stale(self):
+        self.write('a.md', page('a'))
+        with mock.patch.object(wiki_changes, 'datetime') as clock:
+            for second in (1, 2):
+                clock.now.return_value.strftime.return_value = f'2026-01-01T00:00:0{second}Z'
+                self.create()
+                if second == 1:
+                    self.write('b.md', page('b'))
+                    self.write('c.md', page('c'))
+                    old = self.since()['snapshot']
+                    (self.vault / 'wiki/b.md').unlink()
+                    (self.vault / 'wiki/c.md').unlink()
+                    self.call('delete', '--name', 'base')
+        self.write('b.md', page('b'))
+        self.write('c.md', page('c'))
+        self.fail_with('stale continuation', 'since', '--name', 'base', '--offset', '1', '--expected-snapshot', old)
+
+    def test_deleted_page_that_is_still_on_disk_is_marked(self):
+        for name in ('linked.md', 'symlink.md', 'gone.md', 'folder/gone.md', 'keep.md'):
+            self.write(name, page(name))
+        self.create()
+        wiki = self.vault / 'wiki'
+        os.link(wiki / 'linked.md', self.root / 'second-name.md')
+        (wiki / 'symlink.md').unlink()
+        (wiki / 'symlink.md').symlink_to('missing-target.md')
+        (wiki / 'gone.md').unlink()
+        shutil.rmtree(wiki / 'folder')
+        result = self.since()
+        self.assertEqual({change['page']: change.get('stillPresent') for change in result['changes']},
+                         {'wiki/linked.md': True, 'wiki/symlink.md': True, 'wiki/gone.md': None, 'wiki/folder/gone.md': None})
+        self.assertEqual((result['counts']['deleted'], result['warnings']), (4, []))
+
+    def test_case_only_rename_does_not_mark_the_old_name_present(self):
+        self.write('keep.md', page('keep'))
+        old = self.write('note.md', page('old'))
+        self.create()
+        old.rename(old.with_name('Note.md'))
+        self.write('Note.md', page('new'))
+        changes = self.since()['changes']
+        self.assertEqual([(change['kind'], change['page'], 'stillPresent' in change) for change in changes],
+                         [('added', 'wiki/Note.md', False), ('deleted', 'wiki/note.md', False)])
+
+    def test_another_vault_at_the_same_path_is_warned_about(self):
+        self.write('a.md', page('a'))
+        self.write('b.md', page('b'))
+        self.create()
+        (self.vault / 'wiki/a.md').unlink()
+        self.assertEqual(self.since()['warnings'], [])
+        (self.vault / 'wiki/b.md').unlink()
+        self.write('unrelated.md', page('other vault'))
+        [warning] = self.since()['warnings']
+        self.assertIn('no-recorded-page-remains', warning)
+
     def test_reads_leave_the_whole_tree_identical(self):
         self.write('a.md', page('a'))
         self.assertEqual(self.call('list')['checkpoints'], [])
@@ -396,6 +449,49 @@ class StateTests(Base):
 
         with mock.patch.object(wiki_changes, '_verify_unchanged', side_effect=racing):
             self.fail_with('changed during the scan', 'create', '--name', 'base')
+        self.assertEqual(os.listdir(self.directory()), [])
+
+    def late(self, action):
+        """Run ``action`` once the stage file exists, just before the last checks of ``create``."""
+        real = wiki_changes._verify_unchanged
+        calls = []
+
+        def racing(*args):
+            real(*args)
+            calls.append(1)
+            if len(calls) == 2:
+                action()
+
+        return mock.patch.object(wiki_changes, '_verify_unchanged', side_effect=racing)
+
+    def test_name_taken_after_staging_is_not_overwritten(self):
+        self.write('a.md', page('a'))
+        with self.late(lambda: self.checkpoint().write_bytes(b'theirs')):
+            self.fail_with('checkpoint-exists', 'create', '--name', 'base')
+        self.assertEqual(os.listdir(self.directory()), ['base.json'])
+        self.assertEqual(self.checkpoint().read_bytes(), b'theirs')
+
+    def test_layout_folder_and_stage_changes_before_publication_are_refused(self):
+        self.write('a.md', page('a'))
+        with self.late(lambda: self.select(self.vault, 'external')):
+            self.fail_with('state-layout', 'create', '--name', 'base')
+        self.select(self.vault, None)
+        self.assertEqual(os.listdir(self.directory()), [])
+
+        def replace_folder():
+            self.directory().rename(self.root / 'moved-folder')
+            self.directory().mkdir()
+
+        with self.late(replace_folder):
+            self.fail_with('directory changed', 'create', '--name', 'base')
+        self.assertEqual(os.listdir(self.directory()) + os.listdir(self.root / 'moved-folder'), [])
+
+        def tamper():
+            [stage] = self.directory().iterdir()
+            stage.write_bytes(b'tampered')
+
+        with self.late(tamper):
+            self.fail_with('staging file changed', 'create', '--name', 'base')
         self.assertEqual(os.listdir(self.directory()), [])
 
     def test_interrupted_publication_leaves_no_partial_checkpoint(self):

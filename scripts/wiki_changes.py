@@ -162,6 +162,23 @@ def compare(old, new):
     return sorted(changes, key=lambda change: (change['page'], change['kind']))
 
 
+def _mark_present(vault, changes):
+    """Flag each deleted page whose exact name is still on disk but is no longer a visible page."""
+    names = {}
+    for change in changes:
+        if change['kind'] != 'deleted':
+            continue
+        path = vault / change['page']
+        if path.parent not in names:
+            try:
+                names[path.parent] = set(os.listdir(path.parent))
+            except (FileNotFoundError, NotADirectoryError):
+                names[path.parent] = set()
+        # The listing keeps a rename that only changes letter case from matching the old name.
+        if path.name in names[path.parent]:
+            change['stillPresent'] = True
+
+
 # -- state files ---------------------------------------------------------------
 
 def _unique(pairs):
@@ -380,6 +397,7 @@ def since(vault, name, check_layout, *, limit=10, offset=0, expected_snapshot=No
                          'report every page as deleted. Check that the vault is mounted and fully synced')
     check_layout()
     changes = compare(data['pages'], current)
+    _mark_present(vault, changes)
     snapshot = hashlib.sha256(json.dumps([VERSION, str(vault), hashlib.sha256(raw).hexdigest(), changes],
                                          ensure_ascii=True, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     if expected_snapshot is not None and snapshot != expected_snapshot:
@@ -388,7 +406,11 @@ def since(vault, name, check_layout, *, limit=10, offset=0, expected_snapshot=No
         raise ValueError('invalid offset')
     end = min(offset + limit, len(changes))
     counts = Counter(change['kind'] for change in changes)
-    return {'operation': 'changes since', 'advisory': True, 'name': name, 'created': data['created'],
+    warnings = []
+    if data['pages'] and counts['deleted'] == len(data['pages']):
+        warnings.append('no-recorded-page-remains: none of the recorded pages is there by path, ID or content; '
+                        'check that this is the same vault before treating them as deleted')
+    return {'operation': 'changes since', 'warnings': warnings, 'advisory': True, 'name': name, 'created': data['created'],
             'pages': {'checkpoint': len(data['pages']), 'current': len(current)},
             'counts': {kind: counts[kind] for kind in KINDS}, 'total': len(changes), 'changes': changes[offset:end],
             'snapshot': snapshot,
