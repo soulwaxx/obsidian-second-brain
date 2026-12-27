@@ -585,8 +585,8 @@ class DoctorReadinessTests(unittest.TestCase):
         clean = self.doctor()["retrievalPolicy"]
         self.assertEqual(clean, {"complete": True, "pages": {"no-recall": 0, "no-search": 0, "withdrawn": 0}, "notUnderstood": 0, "excludedInSemanticCache": 0})
         self.assertNotIn("Retrieval policy:", self.run_cli("doctor").stdout)
-        for name, value in (("one", "no-recall"), ("two", "no-search"), ("secretname", "withdrawn"), ("typo", "withdrwan")):
-            (self.vault / f"wiki/{name}.md").write_text(f"---\ntype: note\nx-osb-retrieval: {value}\n---\nBody\n", encoding="utf-8")
+        for name, value in (("one", "no-recall"), ("two", "no-search"), ("secretname", "withdrawn"), ("typo", "withdrwan"), ("undone", None)):
+            (self.vault / f"wiki/{name}.md").write_text(f"---\ntype: note\nx-osb-retrieval: {value}\n---\nBody\n" if value else "---\n# x-osb-retrieval: withdrawn\n---\nBody\n", encoding="utf-8")
         state = self.vault / ".vault-meta/lifecycle/state.json"
         state.parent.mkdir(parents=True, exist_ok=True)
         pending = {f"wiki/{name}.md": {} for name in ("coffee", "secretname", "gone")}

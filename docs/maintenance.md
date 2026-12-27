@@ -17,7 +17,7 @@ The scan refuses rather than returning partial results above 1,000 pages, 256 Ki
 
 The report applies each page's [`x-osb-retrieval`](retrieval-policy.md) declaration. `no-recall` changes nothing.
 
-- A `withdrawn` page has no findings, also with `--page`.
+- A `withdrawn` page has no findings, also with `--page`; the result is empty, not an error.
 - A `no-search` page has findings only when `--page` names it exactly. `--scope` and the unfiltered report leave it out.
 - A link or relationship to either is not a missing reference. The target is not freshness evidence for the linking hub, and its missing inverse relationship is not reported.
 - A page whose declaration or frontmatter cannot be understood counts as withdrawn and does not refuse the scan.

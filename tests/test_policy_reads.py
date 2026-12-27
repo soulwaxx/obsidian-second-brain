@@ -16,6 +16,7 @@ MIDDLEWARE = ROOT / "skills/wiki/scripts/okf_mw"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(1, str(MIDDLEWARE))
 import lint
+from module_loading import load_source
 import retrieval_reads as reads
 import sync
 import wiki_catalog as catalog
@@ -339,6 +340,61 @@ class IndexTests(PolicyCase):
             self.write(name, page_text(Path(name).stem, "x-osb-retrieval: withdrawn\n").replace("\n", ending))
         self.sync()
         self.assert_preview_agrees()
+
+
+class DiagnosticTests(PolicyCase):
+    BODY = "\n# Secretheading\n\n## Emptysecret\n\n## Next\n\n[x](./deadsecret.md) and [[Ghostsecret]]\n"
+
+    def outputs(self):
+        lint_run = self.run_script(MIDDLEWARE / "lint.py", str(self.vault), "--format", "json")
+        compat = self.run_script(SCRIPTS / "obsidian_compat.py", "--vault", str(self.vault), "--json")
+        self.assertEqual(compat.returncode, 0, compat.stderr)
+        return json.loads(lint_run.stdout), json.loads(compat.stdout)
+
+    def test_lint_and_compat_leave_excluded_pages_out(self):
+        self.write("visible.md", "---\ntype: note\n---\n\n# Visible\n\n[gone](./deadvisible.md) [hidden](/zsecret.md#none)\n")
+        self.write("other/twin.md", page_text("twin"))
+        for policy, hidden in ((None, False), ("no-recall", False), ("no-search", True), ("withdrawn", True), ("typo", True)):
+            line = f"x-osb-retrieval: {policy}\n" if policy else ""
+            self.write("zsecret.md", f"---\ntype: note\nstatus: oddsecret\n{line}---\n{self.BODY}")
+            self.write("zsecretbytes.md", f"---\ntype: note\n{line}---\n".encode() + b"\xff\xfe\n")
+            self.write("zsecretdir/twin.md", f"---\ntype: note\n{line}---\n\n# Twin\n")
+            for name, report in zip(("lint", "compat"), self.outputs()):
+                with self.subTest(policy=policy, report=name):
+                    rendered = json.dumps(report)
+                    self.assertIn("deadvisible", rendered)
+                    # The visible page's own link text may still be quoted; nothing else may.
+                    self.assertEqual("deadsecret" in rendered, not hidden)
+                    self.assertEqual("wiki/zsecret" in rendered, not hidden)
+                    if name == "lint":
+                        self.assertEqual("Emptysecret" in rendered, not hidden)
+                        self.assertEqual("oddsecret" in rendered, not hidden)
+                        self.assertEqual(bool(report["duplicate_basenames"]), not hidden)
+                        self.assertEqual(sum(report["summary"]["category_counts"].values()),
+                                         sum(len(report[key]) for key in report["summary"]["category_counts"]))
+
+    def test_drive_advisories_count_but_do_not_name_excluded_pages(self):
+        cli = load_source("policy_reads_cli", str(SCRIPTS / "obsidian-second-brain.py"))
+        for name, policy in (("plain", ""), ("plain (1)", ""), ("merger", ""), ("merger (1)", "x-osb-retrieval: withdrawn\n")):
+            self.page(name + ".md", policy)
+        offline = {"entries": ["wiki/merger (1).md", "wiki/plain.md"], "count": 2, "truncated": False}
+        with patch.dict(os.environ, self.env, clear=True):
+            report = cli.sync_report({"vaultPath": str(self.vault), "sync": {"owner": "external"}}, None, self.vault, offline)
+        found = {item["code"]: item for item in report["advisories"]}
+        self.assertEqual(found["conflict-copies"]["entries"], ["wiki/plain (1).md"])
+        self.assertIn("2 page(s)", found["conflict-copies"]["detail"])
+        self.assertEqual((found["online-only-pages"]["entries"], found["online-only-pages"]["count"]), (["wiki/plain.md"], 2))
+        self.assertNotIn("merger", json.dumps(report))
+
+    def test_carriage_return_pages_are_judged_like_any_other(self):
+        for ending in ("\r", "\r\n", "\n"):
+            for policy, listed in (("no-recall", True), ("withdrawn", False)):
+                with self.subTest(ending=repr(ending), policy=policy):
+                    self.write("mac.md", f"---\ntype: concept\nx-osb-retrieval: {policy}\n---\n\nquokka zyzzyva\n".replace("\n", ending))
+                    self.assertEqual("wiki/mac.md" in catalog.catalog(self.vault, visible_only=True)["paths"], listed)
+                    self.assertEqual(self.run_script(SCRIPTS / "obsidian-second-brain.py", "build", "--vault", str(self.vault)).returncode, 0)
+                    self.assertEqual(bool(self.cli("search", "quokka")[1]["results"]), listed)
+                    self.assertEqual(self.bridge("outline", {"page": "wiki/mac.md"})["ok"], listed)
 
 
 if __name__ == "__main__":

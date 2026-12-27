@@ -33,7 +33,7 @@ def misdeclared(source: str) -> bool:
     if policy(source) != "withdrawn":
         return False
     try:
-        data, error = _VALIDATOR._parse_frontmatter_yaml(source)
+        data, error = _VALIDATOR._parse_frontmatter_yaml(source.replace("\r\n", "\n").replace("\r", "\n"))
     except (AttributeError, IndexError, KeyError, TypeError, RecursionError):
         return True
-    return bool(error) or _VALIDATOR._policy_keys(data) != [KEY] or data[KEY] != "withdrawn"
+    return bool(error) or not isinstance(data, dict) or _VALIDATOR._policy_keys(data) != [KEY] or data[KEY] != "withdrawn"

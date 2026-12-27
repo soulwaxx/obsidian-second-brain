@@ -849,17 +849,17 @@ def sync_report(config: dict[str, Any] | None, config_error: str | None, vault: 
         conflicts = drive_hygiene.conflict_copies(vault)
         if conflicts["entries"]:
             advisories.append({
-                "code": "conflict-copies", "entries": conflicts["entries"], "truncated": conflicts["truncated"],
+                "code": "conflict-copies", "entries": [page for page in conflicts["entries"] if _may_name(vault, page)], "truncated": conflicts["truncated"],
                 "detail": f"{conflicts['count']} page(s) look like cloud-drive conflict copies (\"page (1).md\" beside an existing \"page.md\")"
-                          + (f"; first {len(conflicts['entries'])} shown" if conflicts["truncated"] else "")
-                          + "; the owner should reconcile each copy with its base page and delete the copy (doctor never does)"})
+                          + (f"; only the first {len(conflicts['entries'])} were considered for the list" if conflicts["truncated"] else "")
+                          + "; pages excluded from retrieval or unreadable are counted but not named; the owner should reconcile each copy with its base page and delete the copy (doctor never does)"})
         offline = online_only if online_only is not None else drive_hygiene.online_only_pages(vault)
         if offline and offline["entries"]:
             advisories.append({
-                "code": "online-only-pages", "count": offline["count"], "entries": offline["entries"], "truncated": offline["truncated"],
+                "code": "online-only-pages", "count": offline["count"], "entries": [page for page in offline["entries"] if _may_name(vault, page)], "truncated": offline["truncated"],
                 "detail": f"{offline['count']} page(s) are online-only placeholders that search and reads cannot use until downloaded"
-                          + (f"; first {len(offline['entries'])} shown" if offline["truncated"] else "")
-                          + "; mark the vault folder \"Available offline\" in Google Drive for desktop (doctor lists them from file metadata, but its "
+                          + (f"; only the first {len(offline['entries'])} were considered for the list" if offline["truncated"] else "")
+                          + "; pages excluded from retrieval or unreadable are counted but not named; mark the vault folder \"Available offline\" in Google Drive for desktop (doctor lists them from file metadata, but its "
                             "freshness check reads page contents, so it can trigger the download of an online-only file)"})
     return {"owner": owner, "valid": settings["valid"], "error": settings["error"],
             "stateLayout": {"kind": layout_kind, "directory": directory, "marker": marker, "agreement": agreement},

@@ -23,8 +23,8 @@ _FIRST_READ_BYTES = 4096
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 # The same delimiters as validate.py, over bytes, so a partial read can stop at the closing one.
 _BOM = b"\xef\xbb\xbf"
-_OPENING = re.compile(rb"---[ \t]*\r?\n")
-_CLOSING = re.compile(rb"(?m)^---[ \t]*\r?\n")
+_OPENING = re.compile(rb"---[ \t]*(?:\r\n?|\n)")
+_CLOSING = re.compile(rb"(?:\r\n?|\n)---[ \t]*(?:\r\n?|\n)")
 
 
 class CatalogError(ValueError):
@@ -71,10 +71,10 @@ def _discoverable(stream) -> bool:
             start += len(_BOM)
         opening = _OPENING.match(data, start)
         if opening:
-            closing = _CLOSING.search(data, opening.end())
+            closing = _CLOSING.search(data, opening.end() - 1)  # the opening line's break may precede it
             if closing and closing.end() <= MAX_FRONTMATTER_BYTES:
                 return retrieval_policy.discoverable(data[:closing.end()].decode("utf-8", errors="replace"))
-        elif len(data) - start >= 3 and (b"\n" in data[start:] or not data.startswith(b"---", start)):
+        elif len(data) - start >= 3 and (b"\n" in data[start:] or b"\r" in data[start:] or not data.startswith(b"---", start)):
             return True  # no frontmatter block, so no declaration
     # Without a closing line in reach, only a page that was read completely can be judged.
     return (len(data) <= MAX_FRONTMATTER_BYTES

@@ -260,7 +260,11 @@ def retrieval_policy(content: str) -> str | None:
     unclosed frontmatter) counts as ``withdrawn``: a typo must not expose the page.
     The key must be written literally; it is never inferred from other metadata.
     """
-    if RETRIEVAL_POLICY_KEY not in content.casefold() or not _has_frontmatter_delimiters(content):
+    if RETRIEVAL_POLICY_KEY not in content.casefold():
+        return None
+    # Every reader must agree, whether or not it opened the page with universal newlines.
+    content = re.sub(r"\r\n?", "\n", content)
+    if not _has_frontmatter_delimiters(content):
         return None
     span, _ = _frontmatter_span(content)
     block = content if span is None else content[span[0]:span[1]]
@@ -273,6 +277,8 @@ def retrieval_policy(content: str) -> str | None:
     except (AttributeError, IndexError, KeyError, TypeError, RecursionError):
         # PyYAML constructors leak these for invalid explicitly tagged scalars and deep nesting.
         data, error = None, "invalid frontmatter"
+    if data is None and not error:
+        return None  # an empty block, for example one that only holds comments
     if error or not isinstance(data, dict):
         return "withdrawn"
     keys = _policy_keys(data)

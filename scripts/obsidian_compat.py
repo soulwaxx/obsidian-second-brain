@@ -211,8 +211,10 @@ def compatibility_report(vault: str | Path, *, native_evidence: Any = None) -> d
         if path.suffix.casefold() != ".md": continue
         rel = path.relative_to(root).as_posix()
         try: page = lint._page_metadata(path, rel, "wiki")
-        except (OSError, UnicodeError):
-            limitations.append(f"unreadable Markdown: {rel}"); continue
+        except (OSError, UnicodeError) as exc:
+            if not (isinstance(exc, UnicodeError) and lint._hidden_text(path.read_bytes().decode("utf-8", "replace"))):
+                limitations.append(f"unreadable Markdown: {rel}")
+            continue
         target_pages[rel] = page
         if not page.is_wiki_page: continue
         pages.append(page)
@@ -253,6 +255,9 @@ def compatibility_report(vault: str | Path, *, native_evidence: Any = None) -> d
             evidence_map[key] = resolved_path
         evidence_status = "reviewed native evidence supplied; unmatched links remain filesystem fallback"
     results = []
+    # Excluded pages stay resolver targets, but no finding names or quotes them.
+    hidden = {page.path for page in pages if lint._hidden_text(page.text)}
+    pages = [page for page in pages if page.path not in hidden]
     for page in pages:
         kind = "generated-navigation" if Path(page.path).name.casefold() == "index.md" else "lifecycle-history" if Path(page.path).name.casefold() == "log.md" else "authored"
         links, warns = _authored_links(page)
@@ -265,6 +270,8 @@ def compatibility_report(vault: str | Path, *, native_evidence: Any = None) -> d
             candidates = resolver.resolve(source_link)
             native = evidence_map.get((page.path, dest))
             flags = []
+            if native in hidden or any(candidate.path in hidden for candidate in candidates):
+                continue
             if dest.startswith("/"): flags.append("leading-slash")
             if dest.split("#", 1)[0].endswith("/"): flags.append("folder-only")
             if dest and not dest.startswith(("./", "../", "/")) and "/" in dest and not re.match(r"^[A-Za-z][\w+.-]*:", dest):

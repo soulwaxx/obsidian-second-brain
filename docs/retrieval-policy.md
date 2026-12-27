@@ -19,8 +19,11 @@ changes or removes the key for you.
 | `no-search` | no | no | yes |
 | `withdrawn` | no | no | refused |
 
-The `maintenance` and `evidence` reports refuse a `withdrawn` page and leave it
-out of every list. They show a `no-search` page only when you select it. When a
+The `maintenance`, `evidence` and `evidence-report` reports leave a `withdrawn`
+page out of every list. If you select it, `evidence` refuses it and
+`maintenance` returns no findings. They show a `no-search` page only when you
+select it. The wiki lint and the Obsidian compatibility report leave out both.
+`doctor` counts such pages but does not name them. When a
 visible page declares a dependency on an excluded page, the report repeats the
 declared path and names the policy. It does not say that a conclusion is wrong.
 `review verify` refuses withdrawn sources and drafts.
@@ -31,8 +34,9 @@ and an incorrect hash does not reveal the correct one.
 
 Some commands are for checking the whole vault and still name every page:
 `changes` lists all paths, `source-check` prints the paths of pages that cite a
-source, and `okf-upgrade --plan` prints the frontmatter lines that it would
-edit. They are command-line only and do not print page bodies. `trace` still
+source, and `okf-upgrade` (its report and `--plan`) prints paths and the
+frontmatter values that need a change. They are command-line only and do not
+print page bodies. `capture-inspect` refuses a withdrawn page as a linked page. `trace` still
 shows a claim's own evidence records, which are separate from the page.
 
 A value that cannot be understood counts as `withdrawn`: a misspelled value,

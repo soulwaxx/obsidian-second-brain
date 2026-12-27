@@ -717,13 +717,11 @@ def discard_migration(vault):
 
 
 def _excluded_among(vault, names, known=None):
-    """The cache keys whose live page is not discoverable or no longer exists (it may have been moved and excluded).
+    """The cache keys whose live page is not discoverable.
 
     ``known`` maps already judged pages to whether they are discoverable, which saves reading them again.
-    A key that is not an eligible wiki page is never opened. Nothing counts as gone while ``wiki/`` is unavailable."""
+    A key that is not an eligible wiki page is never opened."""
     found = set()
-    if not (vault / "wiki").is_dir():
-        return found
     for relative in names:
         if known is not None and relative in known:
             if not known[relative]:
@@ -734,16 +732,45 @@ def _excluded_among(vault, names, known=None):
             continue
         path = vault / rel
         try:
-            if not os.path.lexists(path) or (_INDEX.eligible(path, vault)
-                                             and not retrieval_policy.discoverable(projection.read_source(path))):
+            if _INDEX.eligible(path, vault) and not retrieval_policy.discoverable(projection.read_source(path)):
                 found.add(relative)
         except OSError:
             continue
     return found
 
 
+def _vanished(vault, names):
+    """The cached wiki pages that no longer exist: removed, moved, or not synced yet."""
+    return {name for name in names if name.startswith("wiki/") and ".." not in name.split("/")
+            and not os.path.lexists(vault / name)}
+
+
+def _excluded_sources(vault):
+    try:
+        texts = (projection.read_source(path) for path in _page_list(vault))
+        return [text for text in texts if not retrieval_policy.discoverable(text)]
+    except OSError:
+        return []
+
+
+def _moved(entry, sources, units):
+    """Whether at least half of a vanished page's cached inputs are in one live excluded page: it was moved there.
+
+    A missing file alone is no evidence: during a partial sync it would empty the cache."""
+    settings = entry.get("settings") if isinstance(entry, dict) else None
+    size = settings.get("maxChars") if isinstance(settings, dict) else None
+    if type(size) is not int or size < 64 or not isinstance(entry.get("inputHashes"), list):
+        return False
+    if size not in units:
+        units[size] = [{sha256(unit["text"]) for unit in text_units(projection.current(source), size)} for source in sources]
+    held = {key for key in entry["inputHashes"] if isinstance(key, str)}
+    return bool(held) and any(2 * len(held & found) >= len(held) for found in units[size])
+
+
 def purge_excluded(vault, excluded=None, output=DEFAULT_CACHE):
-    """Remove non-discoverable and vanished pages from the existing caches, offline; return the number removed.
+    """Remove non-discoverable pages from the existing caches, offline; return the number removed.
+
+    A page that was moved and then excluded is recognized by its content and also removed from its old path.
 
     Covers ``output``, the served cache and the migration work file. A cache whose bounded coverage header names
     no such page is not parsed. ``excluded`` saves the page reads of a caller that already knows the paths."""
@@ -752,6 +779,7 @@ def purge_excluded(vault, excluded=None, output=DEFAULT_CACHE):
     def among(names):
         return _excluded_among(vault, names) if excluded is None else excluded & names.keys()
 
+    sources, units = None, {}
     removed = set()
     for path in dict.fromkeys(_INDEX.safe_output(vault, name) for name in (output, DEFAULT_CACHE, NEXT_CACHE)):
         identity = _INDEX.output_identity(path)
@@ -759,13 +787,20 @@ def purge_excluded(vault, excluded=None, output=DEFAULT_CACHE):
             continue
         named = read_coverage(path)
         if named is not None and not among(named):
-            continue
+            if not _vanished(vault, named):
+                continue
+            sources = _excluded_sources(vault) if sources is None else sources
+            if not sources:
+                continue
         try:
             cache = _load_cache(path)
         except (OSError, ValueError):
             continue  # unusable: a build replaces or refuses it as it would without a policy
         pages = cache["pages"]
         gone = among(pages)
+        if absent := _vanished(vault, pages):
+            sources = _excluded_sources(vault) if sources is None else sources
+            gone |= {name for name in absent if sources and _moved(pages[name], sources, units)}
         if not gone:
             continue
         for relative in gone:
@@ -799,7 +834,7 @@ def excluded_in_cache(vault, known=None):
         named = read_coverage(path)
         if named is None:
             return None
-        found |= _excluded_among(vault, named, known)
+        found |= _excluded_among(vault, named, known) | _vanished(vault, named)
     return len(found)
 
 

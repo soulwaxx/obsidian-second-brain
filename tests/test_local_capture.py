@@ -29,6 +29,18 @@ class LocalCaptureTests(unittest.TestCase):
         self.config = self.root / "properties.json"
         self.config.write_text(json.dumps({"vaultPath": str(self.vault)}), encoding="utf-8")
 
+    def test_withdrawn_linked_page_is_refused_without_its_hash(self):
+        for policy, refused in (("withdrawn", True), ("no-search", False)):
+            self.page.write_text(f"---\ntype: note\nx-osb-retrieval: {policy}\n---\n\n# Topic\n", encoding="utf-8")
+            digest = MODULE.sha(self.page.read_bytes())
+            with self.subTest(policy=policy):
+                if refused:
+                    with self.assertRaisesRegex(MODULE.CaptureError, "withdrawn") as caught:
+                        MODULE.inspect(self.vault, [self.source], self.config, ["wiki/topic.md"])
+                    self.assertNotIn(digest, str(caught.exception))
+                else:
+                    self.assertEqual(MODULE.inspect(self.vault, [self.source], self.config, ["wiki/topic.md"])["linkedPageHashes"], [digest])
+
     def test_review_is_private_bounded_and_apply_creates_immutable_linked_records(self):
         reviewed = MODULE.inspect(self.vault, [self.source], self.config, ["wiki/topic.md"])
         self.assertFalse((self.vault / ".vault-meta").exists())

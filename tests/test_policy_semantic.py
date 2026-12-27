@@ -309,9 +309,26 @@ class PolicySemanticTests(unittest.TestCase):
         self.assertEqual(C.purge_excluded(self.vault), 1)
         self.assertNotIn("hiddenword", self.path().read_text(encoding="utf-8"))
         self.assertIn("allowedword", self.path().read_text(encoding="utf-8"))
-        (self.vault / "wiki").rename(self.vault / "unavailable")
-        self.assertEqual(C.purge_excluded(self.vault), 0)
-        self.assertIn("allowedword", self.path().read_text(encoding="utf-8"))
+
+    def test_missing_files_alone_never_empty_the_cache(self):
+        for number in range(4):
+            self.page(f"page{number}", f"allowedword{number}\n\n## Sources\n\nunique{number}")
+        self.build()
+        before = self.path().read_bytes()
+        for step in ("partial", "partial with an unrelated excluded page", "empty wiki", "no wiki"):
+            if step == "partial":
+                for number in range(1, 4):
+                    (self.vault / f"wiki/page{number}.md").unlink()
+            elif step.startswith("partial with"):
+                self.page("other", "secret\n\n## Sources\n\nelsewhere", "withdrawn")
+            elif step == "empty wiki":
+                for path in (self.vault / "wiki").iterdir():
+                    path.unlink()
+            else:
+                (self.vault / "wiki").rmdir()
+            with self.subTest(step=step):
+                self.assertEqual(C.purge_excluded(self.vault), 0)
+                self.assertEqual(self.path().read_bytes(), before)
 
     def test_excluded_in_cache_is_unknown_without_a_coverage_header_and_does_not_parse(self):
         self.assertEqual(C.excluded_in_cache(self.vault), 0)

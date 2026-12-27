@@ -27,15 +27,17 @@ class RetrievalPolicyTests(unittest.TestCase):
         for source in ("", "Plain text.\n", page("status: draft"), "---\ntype: [broken\n---\nBody\n",
                        page("status: draft", body="Set `x-osb-retrieval: withdrawn` to exclude a page.\n"),
                        "Intro\n\n---\nx-osb-retrieval: withdrawn\n---\n",
-                       page("# x-osb-retrieval: withdrawn"), page("description: about x-osb-retrieval"),
+                       page("# x-osb-retrieval: withdrawn"), "---\n# x-osb-retrieval: no-search\n---\n\nBody\n", page("description: about x-osb-retrieval"),
                        page("nested:\n  x-osb-retrieval: withdrawn")):
             with self.subTest(source=source):
                 self.assertIsNone(policy.policy(source))
+                self.assertFalse(policy.misdeclared(source))
                 self.assertTrue(policy.recallable(source) and policy.discoverable(source) and policy.readable(source))
 
     def test_equivalent_spellings(self):
         for source in (page('"x-osb-retrieval": "no-search"'), page("x-osb-retrieval: no-search  # reason"),
-                       page("x-osb-retrieval: no-search").replace("\n", "\r\n"), "\ufeff" + page("x-osb-retrieval: no-search")):
+                       page("x-osb-retrieval: no-search").replace("\n", "\r\n"),
+                       page("x-osb-retrieval: no-search").replace("\n", "\r"), "\ufeff" + page("x-osb-retrieval: no-search")):
             with self.subTest(source=source):
                 self.assertEqual(policy.policy(source), "no-search")
 
