@@ -519,6 +519,15 @@ def publish_index(root, output, data, source_hashes, initial_identity, *, histor
         recheck()
         os.replace(primary_temp, output_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
         owned.pop(primary_temp)
+        if historical_data["lengths"].keys() != source_hashes.keys():
+            # Some page is not indexed, possibly because it is excluded now: the superseded
+            # generation may still hold its text, so it does not outlive the switch.
+            other = bm25_history.sidecar_name(output_name, 1 - slot)
+            try:
+                if stat.S_ISREG(os.stat(other, dir_fd=parent_fd, follow_symlinks=False).st_mode):
+                    os.unlink(other, dir_fd=parent_fd)
+            except FileNotFoundError:
+                pass
         os.fsync(parent_fd)
     finally:
         for temp, identity in owned.items():
@@ -557,8 +566,11 @@ def load_index(path, historical=False):
     parent_fd, name = _open_index_parent(path)
     try:
         if historical:
-            pointer = bm25_history.read_pointer(parent_fd, name)
-            data = bm25_history.load_sidecar(parent_fd, name, pointer)
+            try:
+                data = bm25_history.load_sidecar(parent_fd, name, bm25_history.read_pointer(parent_fd, name))
+            except FileNotFoundError:
+                # A rebuild may have switched and removed the superseded sidecar in between.
+                data = bm25_history.load_sidecar(parent_fd, name, bm25_history.read_pointer(parent_fd, name))
         else:
             fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), dir_fd=parent_fd)
             with os.fdopen(fd, "rb") as stream:

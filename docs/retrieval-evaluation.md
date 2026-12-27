@@ -301,6 +301,42 @@ It does not change the existing positive gold schema, CLI, runtime recall, or
 search. Ambiguous or incompletely reviewed negatives should not be labelled as
 expected silence; this helper does not establish semantic relevance itself.
 
+## Retrieval policy replay (#145 A34)
+
+`tests/test_policy_replay.py` is required CI. It takes one synthetic vault through
+revisions of the A04 kind (correction, replacement, contradictory evidence) and
+then through each `x-osb-retrieval` value, a withdrawn replacement target, a moved
+page, a mistyped value, removal of the policy, and an index from an older version,
+a deleted cache and a corrupt cache. After each revision it checks the retrieval
+surfaces with the previous caches, after a lexical `update` and after a rebuild.
+It checks both that excluded text and paths are absent and that visible pages are
+still returned. Reproduce the evaluator metrics with:
+
+```sh
+A34_REPORT=1 python3 tests/test_policy_replay.py PolicyReplayTests.test_metrics
+```
+
+| Sum over 14 revisions (rebuilt BM25 index) | Policy enforced | Policy key ignored |
+|---|---:|---:|
+| False positives / judged negatives | 0/34 | 18/34 |
+| Negative silence / judged negatives | 34/34 | 16/34 |
+| Relevant hits / judged positives | 47/47 | 47/47 |
+| Wrong-page injections | 0 | 18 |
+
+"Ignored" simulates a runtime without the policy by making the parser return no
+value; it is not a run of an older release. Public search still returns the
+deprecated page: after its successor is withdrawn it is the only result, so
+`staleBeforeCurrent` is true.
+
+Limits: the pages, queries and labels are synthetic and were written with the
+code; this is not a measure of relevance or language quality. The embedding
+server is a stand-in that ranks by construction. The policy key is judged on live
+files, so disabling only one of two redundant checks (search emission, semantic
+candidates) does not fail the replay. A separate test in the same file checks
+every file under `.vault-meta`, including the history slot that a rebuilt index
+no longer points to. A review inbox item keeps naming the path a page was moved
+from, and the replay does not check that.
+
 ## Run against a prepared disposable snapshot
 
 Use an explicit vault root and gold path. The evaluator never installs models,

@@ -69,7 +69,7 @@ exposed, replace it; hiding the page is not enough.
 | Risk | Protection | What remains |
 |---|---|---|
 | An old search index still contains the page | Every result is checked against the live page before it is returned, so an old index cannot expose it | The old index file keeps the words until it is rebuilt |
-| Words of the page stay in the lexical index | Rebuilds leave the text out of the current and historical index | Its path and content hash stay, so that changes can be detected |
+| Words of the page stay in the lexical index | Rebuilds leave the text out of the current and historical index and delete the previous historical file | Its path and content hash stay, so that changes can be detected |
 | Text or embeddings stay in the semantic cache | The next semantic build or background refresh removes them, even when Ollama is not running, and never sends the page to the embedding service | They stay until that build runs; `doctor` reports how many pages are affected |
 | A fallback names the page | Generated indexes and the catalog leave it out; replacement links do not resolve to it | Its folder name can still be visible, and an `index.md` lists it until the next update |
 | A query reveals that a hidden page matches | Results, reasons and errors do not mention withheld matches | Someone who can read the cache files can see page paths and hashes |

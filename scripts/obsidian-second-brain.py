@@ -221,16 +221,18 @@ def retrieval_policy_report(vault: Path | None) -> dict[str, Any]:
     report: dict[str, Any] = {"complete": False, "pages": {name: 0 for name in retrieval_policy.POLICIES}, "notUnderstood": 0, "excludedInSemanticCache": None}
     if vault is None:
         return report
+    known = {}
     try:
         for page in INDEX_MODULE.bm25_sources.scan(vault, INDEX_MODULE.RESERVED):
             source = INDEX_MODULE.bm25_sources.read_source(vault, page, INDEX_MODULE.RESERVED)[0].decode("utf-8", errors="replace")
             declared = retrieval_policy.policy(source)
+            known[page] = declared in (None, "no-recall")
             if declared:
                 report["pages"][declared] += 1
                 report["notUnderstood"] += retrieval_policy.misdeclared(source)
         report["complete"] = True
         chunks = load_source("wiki_cli_semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
-        report["excludedInSemanticCache"] = chunks.excluded_in_cache(vault)
+        report["excludedInSemanticCache"] = chunks.excluded_in_cache(vault, known)
     except (OSError, ValueError):
         pass
     return report

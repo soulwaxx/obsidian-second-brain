@@ -104,14 +104,13 @@ class PolicySearchTests(unittest.TestCase):
     def test_index_bytes_hold_nothing_of_excluded_pages(self):
         secret = f"{MARKER} vexilCrumhorn東京 quokka"
         self.page("visible.md", VISIBLE)
-        self.page("one.md", text(secret, "no-search", title="Ocelotine"))
-        self.page("two.md", text(secret, "withdrawn", title="Ocelotine"))
-        self.page("broken.md", text(secret, "no-serach", title="Ocelotine"))
         self.page("quiet.md", text("numbat", "no-recall"))
-        for run in (B.build, B.build):  # fill both sidecar slots
-            run(self.vault)
+        for policy in (None, None, "excluded"):  # both sidecar slots hold the text before the pages are excluded
+            for name, value in (("one.md", "no-search"), ("two.md", "withdrawn"), ("broken.md", "no-serach")):
+                self.page(name, text(secret, value if policy else None, title="Ocelotine"))
+            B.build(self.vault)
         files = sorted(self.index.parent.glob("bm25.json*"))
-        self.assertEqual(len(files), 3)
+        self.assertEqual(len(files), 2)  # one rebuild also removes the superseded sidecar
         excluded = {"wiki/one.md", "wiki/two.md", "wiki/broken.md"}
         for path in files:
             with self.subTest(path=path.name):
@@ -380,6 +379,33 @@ class PolicySearchTests(unittest.TestCase):
             with self.semantic("wiki/secret.md", sources={"wiki/secret.md": text(SECRET, "withdrawn")}):
                 response = CLI.search(self.vault, "unmatchedword", 10, hybrid=True)
             self.assertNotIn(MARKER, json.dumps(response))
+
+
+class SupersededHistoryTests(unittest.TestCase):
+    def test_dated_reader_survives_removal_of_the_superseded_sidecar(self):
+        with tempfile.TemporaryDirectory() as directory:
+            vault = Path(directory).resolve()
+            (vault / "wiki").mkdir()
+            (vault / "wiki/a.md").write_text("---\ntype: note\n---\n# Alpha\n", encoding="utf-8")
+            (vault / "wiki/b.md").write_text("---\ntype: note\n---\n# Secretword\n", encoding="utf-8")
+            index = vault / B.DEFAULT_INDEX
+            B.build(vault)
+            read_pointer = B.bm25_history.read_pointer
+            calls = []
+
+            def raced(fd, name):
+                pointer = read_pointer(fd, name)
+                calls.append(pointer)
+                if len(calls) == 1:
+                    (vault / "wiki/b.md").write_text("---\ntype: note\nx-osb-retrieval: withdrawn\n---\n# Secretword\n", encoding="utf-8")
+                    with mock.patch.object(B.bm25_history, "read_pointer", read_pointer):
+                        B.build(vault)
+                return pointer
+
+            with mock.patch.object(B.bm25_history, "read_pointer", raced):
+                data = B.load_index(index, historical=True)
+            self.assertEqual((len(calls), set(data["lengths"])), (2, {"wiki/a.md"}))
+            self.assertEqual(len(list(index.parent.glob("bm25.json.history-*"))), 1)
 
 
 if __name__ == "__main__":

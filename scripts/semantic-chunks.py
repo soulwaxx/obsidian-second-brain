@@ -716,14 +716,19 @@ def discard_migration(vault):
     return _remove_leftover(_INDEX.safe_output(Path(vault).resolve(), NEXT_CACHE))
 
 
-def _excluded_among(vault, names):
+def _excluded_among(vault, names, known=None):
     """The cache keys whose live page is not discoverable or no longer exists (it may have been moved and excluded).
 
+    ``known`` maps already judged pages to whether they are discoverable, which saves reading them again.
     A key that is not an eligible wiki page is never opened. Nothing counts as gone while ``wiki/`` is unavailable."""
     found = set()
     if not (vault / "wiki").is_dir():
         return found
     for relative in names:
+        if known is not None and relative in known:
+            if not known[relative]:
+                found.add(relative)
+            continue
         rel = Path(relative)
         if rel.is_absolute() or ".." in rel.parts or rel.parts[:1] != ("wiki",):
             continue
@@ -778,10 +783,10 @@ def purge_excluded(vault, excluded=None, output=DEFAULT_CACHE):
     return len(removed)
 
 
-def excluded_in_cache(vault):
+def excluded_in_cache(vault, known=None):
     """Excluded or vanished pages still held by the served and work caches, from their coverage headers only; None if unknown.
 
-    Read-only, offline and never a full parse of a cache."""
+    Read-only, offline and never a full parse of a cache. ``known`` is as in ``_excluded_among``."""
     vault = Path(vault).resolve()
     found = set()
     for name in (DEFAULT_CACHE, NEXT_CACHE):
@@ -794,7 +799,7 @@ def excluded_in_cache(vault):
         named = read_coverage(path)
         if named is None:
             return None
-        found |= _excluded_among(vault, named)
+        found |= _excluded_among(vault, named, known)
     return len(found)
 
 
