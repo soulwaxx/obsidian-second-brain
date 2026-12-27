@@ -352,7 +352,8 @@ class DiagnosticTests(PolicyCase):
         return json.loads(lint_run.stdout), json.loads(compat.stdout)
 
     def test_lint_and_compat_leave_excluded_pages_out(self):
-        self.write("visible.md", "---\ntype: note\n---\n\n# Visible\n\n[gone](./deadvisible.md) [hidden](/zsecret.md#none)\n")
+        self.write("visible.md", "---\ntype: note\n---\n\n# Visible\n\n[gone](./deadvisible.md) [hidden](/zsecret.md#none) [[zsecretbytes]]\n")
+        self.write("linker.md", "---\ntype: note\n---\n\n# Linker\n\n[hidden](./zsecret.md)\n")
         self.write("other/twin.md", page_text("twin"))
         for policy, hidden in ((None, False), ("no-recall", False), ("no-search", True), ("withdrawn", True), ("typo", True)):
             line = f"x-osb-retrieval: {policy}\n" if policy else ""
@@ -366,6 +367,8 @@ class DiagnosticTests(PolicyCase):
                     # The visible page's own link text may still be quoted; nothing else may.
                     self.assertEqual("deadsecret" in rendered, not hidden)
                     self.assertEqual("wiki/zsecret" in rendered, not hidden)
+                    if name == "compat":
+                        self.assertNotIn("wiki/linker.md", report["sparse_or_archive_pages"])
                     if name == "lint":
                         self.assertEqual("Emptysecret" in rendered, not hidden)
                         self.assertEqual("oddsecret" in rendered, not hidden)

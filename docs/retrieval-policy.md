@@ -98,6 +98,14 @@ If you use semantic search, also run `build --semantic-chunks`. You can instead
 delete `chunks.json` and `chunks.next.json` from the retrieval state directory;
 they are derived files, and search uses the lexical index until the next build.
 
+The background refresh also recognizes a page that was moved before it was
+excluded, if at least half of its cached passages are unchanged. If you moved
+and largely rewrote it, run `build --semantic-chunks`: until then its old text
+stays in the cache, and `doctor` counts it. While deleted pages are still cached
+and some page is excluded, each refresh reads the whole cache to check for such
+moves, which takes about a second and several hundred MB of memory for a
+150 MB cache. A semantic build ends that.
+
 **Check.** `doctor --json` reports `retrievalPolicy`: the number of pages per
 value, how many values were not understood, and how many excluded or removed
 pages are still in the semantic cache. It gives counts, not page names. To list the pages:
