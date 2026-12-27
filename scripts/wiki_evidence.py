@@ -94,7 +94,7 @@ def _module(name):
 def main(argv, *, config_path, resolve_vault, load_config):
     parser = argparse.ArgumentParser(prog="obsidian-second-brain evidence", description=__doc__)
     sub = parser.add_subparsers(dest="operation", required=True)
-    for name in ("identity", "impact", "trace", "explain"):
+    for name in ("identity", "impact", "trace", "explain", "neighbors", "premises"):
         p = sub.add_parser(name)
         p.add_argument("--vault")
         p.add_argument("--config")
@@ -105,6 +105,10 @@ def main(argv, *, config_path, resolve_vault, load_config):
         if name == "impact":
             p.add_argument("--source")
             p.add_argument("--depth", type=int, default=5)
+        if name == "neighbors":
+            p.add_argument("--depth", type=int, default=1)
+            p.add_argument("--direction", choices=("in", "out", "both"), default="both")
+            p.add_argument("--kind", action="append", choices=("link", "dependency", "supersession", "evidence"))
         if name == "trace":
             p.add_argument("--claim", required=True)
         if name != "identity":
@@ -122,7 +126,10 @@ def main(argv, *, config_path, resolve_vault, load_config):
             raise ValueError("limit must be between 1 and 100")
         if args.operation == "impact" and not 1 <= args.depth <= 10:
             raise ValueError("depth must be between 1 and 10")
-        records, snapshot = _ledger(vault) if args.operation in {"trace", "explain"} else ({}, None)
+        if args.operation == "neighbors" and not 1 <= args.depth <= 3:
+            raise ValueError("depth must be between 1 and 3")
+        uses_ledger = args.operation not in {"identity", "impact"}
+        records, snapshot = _ledger(vault) if uses_ledger else ({}, None)
         pages, pairs = maintenance.scan(vault, include_links=False, strict_metadata=True)
         hashes = dict(pairs)
         if args.operation == "identity":
@@ -132,12 +139,19 @@ def main(argv, *, config_path, resolve_vault, load_config):
                                                        source=args.source, limit=args.limit, depth=args.depth)
         elif args.operation == "trace":
             output = _module("evidence_trace").trace(vault, records, claim=args.claim, limit=args.limit, pages=pages, hashes=hashes)
+        elif args.operation == "neighbors":
+            output = _module("evidence_neighbors").neighbors(
+                vault, records, pages, hashes, page=args.page, page_id=args.page_id, depth=args.depth,
+                direction=args.direction, kinds=args.kind, limit=args.limit)
+        elif args.operation == "premises":
+            output = _module("evidence_premises").premises(records, pages, hashes, page=args.page,
+                                                           page_id=args.page_id, limit=args.limit)
         else:
             page = page_identity.IdentityIndex(pages).resolve(page=args.page, page_id=args.page_id)
             if page is None:
                 raise ValueError("page not found")
             output = _module("evidence_explain").explain(vault, records, pages, hashes, page=page, limit=args.limit)
-        if args.operation in {"trace", "explain"} and _ledger(vault)[1] != snapshot:
+        if uses_ledger and _ledger(vault)[1] != snapshot:
             raise ValueError("evidence ledger changed during report")
         rendered = json.dumps(output, ensure_ascii=False, sort_keys=True)
         if len(rendered.encode("utf-8")) > MAX_OUTPUT_BYTES:

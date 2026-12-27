@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -106,8 +108,6 @@ class EvidenceCliTests(unittest.TestCase):
         result = self.cli('identity', '--page-id', 'note-0')
         self.assertEqual((result.returncode, json.loads(result.stdout)), (1, {'error': 'wiki/bad.md: page is not valid UTF-8'}))
         bad.unlink()
-        import contextlib
-        import io
         output = io.StringIO()
         with patch.object(wiki_evidence, 'MAX_OUTPUT_BYTES', 1), contextlib.redirect_stdout(output):
             code = wiki_evidence.main(['identity', '--page-id', 'note-0', '--json'], config_path=lambda value: value,
@@ -115,8 +115,6 @@ class EvidenceCliTests(unittest.TestCase):
         self.assertEqual((code, json.loads(output.getvalue())), (1, {'error': 'evidence output limit exceeded'}))
 
     def test_ledger_change_during_report_is_refused(self):
-        import contextlib
-        import io
         self.record(evidence_ledger.make_claim('claim-one', 'A claim'))
         real = wiki_evidence.maintenance.scan
 
@@ -151,6 +149,43 @@ class EvidenceCliTests(unittest.TestCase):
         self.assertEqual(items('--page', 'wiki/moved.md'), [('wiki/b.md', 1, 'moved')])
         self.assertEqual(items('--source', source), [('wiki/c.md', 1, None), ('wiki/d.md', 2, 'resolved')])
         self.assertEqual({p: p.read_bytes() for p in self.vault.rglob('*') if p.is_file()}, before)
+
+    def test_neighbors_and_premises_are_wired_read_only(self):
+        (self.vault / 'wiki/b.md').write_text(
+            '---\ntype: Note\nx-evidence-dependencies:\n  - {page: wiki/a.md, pageId: note-0, hash: ' + 'a' * 64
+            + '}\n---\nSee [c](./c.md).\n')
+        (self.vault / 'wiki/c.md').write_text('---\ntype: Note\n---\nLeaf.\n')
+        before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in self.vault.rglob('*.md')}
+
+        def pages(*args):
+            result = self.cli(*args)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return [item['page'] for item in json.loads(result.stdout)['items']]
+
+        self.assertEqual(pages('neighbors', '--page-id', 'note-0'), ['wiki/b.md'])
+        self.assertEqual(pages('neighbors', '--page-id', 'note-0', '--depth', '2'), ['wiki/b.md', 'wiki/c.md'])
+        self.assertEqual(pages('neighbors', '--page', 'wiki/b.md', '--limit', '1'), ['wiki/a.md'])
+        self.assertEqual(pages('neighbors', '--page', 'wiki/b.md', '--direction', 'in'), [])
+        self.assertEqual(pages('neighbors', '--page', 'wiki/b.md', '--kind', 'link', '--kind', 'evidence'), ['wiki/c.md'])
+        self.assertEqual(pages('premises'), ['wiki/b.md'])
+        self.assertEqual(pages('premises', '--page', 'wiki/c.md'), ['wiki/c.md'])
+        for arguments in (('neighbors', '--page', 'wiki/b.md', '--depth', '4'), ('neighbors',),
+                          ('premises', '--limit', '0'), ('premises', '--page', 'wiki/none.md')):
+            result = self.cli(*arguments)
+            self.assertEqual(result.returncode, 1, arguments)
+            self.assertIn('error', json.loads(result.stdout))
+        self.assertEqual(before, {path: (path.read_bytes(), path.stat().st_mtime_ns)
+                                  for path in self.vault.rglob('*.md')})
+
+    def test_neighbors_and_premises_refuse_a_ledger_change(self):
+        for operation in (['neighbors', '--page', 'wiki/a.md'], ['premises']):
+            with patch.object(wiki_evidence, '_ledger', side_effect=[({}, None), ({}, [('claim.json', 'x')])]):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    code = wiki_evidence.main([*operation, '--json'], config_path=lambda value: value,
+                                              resolve_vault=lambda *_: self.vault, load_config=lambda _: ({}, None))
+            self.assertEqual(code, 1)
+            self.assertIn('ledger changed', output.getvalue())
 
     def test_duplicate_json_keys_and_hardlinks_are_refused(self):
         path = self.record(evidence_ledger.make_claim('claim-one', 'A claim'))
