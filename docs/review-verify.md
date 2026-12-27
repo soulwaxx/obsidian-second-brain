@@ -28,6 +28,12 @@ again after any change. Check with:
 obsidian-second-brain review verify check --manifest /absolute/path/manifest.json --verdict /absolute/path/verdict.json
 ```
 
+A source or draft that is `withdrawn` ([retrieval policy](retrieval-policy.md)),
+including an unusable declaration, is refused by `prepare` and `check` without
+quoting it. `no-search` and `no-recall` sources that you name are accepted. Only
+the sources' and the draft's own frontmatter is checked: links to a withdrawn
+page, or text copied from one, are not detected.
+
 Prepare and check each read the sources and draft twice, refusing if a binding
 changes between those reads. They do not lock the files or obtain an atomic
 multi-file snapshot: a source can change after its final read, including while

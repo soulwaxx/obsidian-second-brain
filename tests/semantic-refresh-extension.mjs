@@ -51,6 +51,7 @@ try {
   fs.mkdirSync(path.join(tmp, "hooks"), { recursive: true });
   fs.cpSync(path.join(repo, "scripts"), path.join(tmp, "scripts"), { recursive: true });
   fs.cpSync(path.join(repo, "package.json"), path.join(tmp, "package.json"));
+  fs.cpSync(path.resolve(middleware), path.join(tmp, "skills/wiki/scripts/okf_mw"), { recursive: true });
   fs.copyFileSync(hook, path.join(tmp, "hooks", "wiki-session.sh"));
   execFileSync("python3", [path.join(tmp, "scripts/bm25-index.py"), "build", "--vault", vault]);
   const configFile = path.join(tmp, "properties.json");

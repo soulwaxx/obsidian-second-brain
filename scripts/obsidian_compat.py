@@ -206,13 +206,18 @@ def compatibility_report(vault: str | Path, *, native_evidence: Any = None) -> d
     all_paths = lint._walk_files(root)
     pages = []
     target_pages = {}
+    hidden = set()  # excluded pages stay resolver targets, but no finding names or quotes them
     limitations: list[str] = ["reference-style Markdown links and HTML anchor links are not resolved; inspect these manually"]
     for path in all_paths:
         if path.suffix.casefold() != ".md": continue
         rel = path.relative_to(root).as_posix()
         try: page = lint._page_metadata(path, rel, "wiki")
-        except (OSError, UnicodeError):
-            limitations.append(f"unreadable Markdown: {rel}"); continue
+        except (OSError, UnicodeError) as exc:
+            if isinstance(exc, UnicodeError) and lint._hidden_text(path.read_bytes().decode("utf-8", "replace")):
+                hidden.add(rel)
+            else:
+                limitations.append(f"unreadable Markdown: {rel}")
+            continue
         target_pages[rel] = page
         if not page.is_wiki_page: continue
         pages.append(page)
@@ -253,6 +258,9 @@ def compatibility_report(vault: str | Path, *, native_evidence: Any = None) -> d
             evidence_map[key] = resolved_path
         evidence_status = "reviewed native evidence supplied; unmatched links remain filesystem fallback"
     results = []
+    resolved_sources = set()
+    hidden.update(page.path for page in pages if lint._hidden_text(page.text))
+    pages = [page for page in pages if page.path not in hidden]
     for page in pages:
         kind = "generated-navigation" if Path(page.path).name.casefold() == "index.md" else "lifecycle-history" if Path(page.path).name.casefold() == "log.md" else "authored"
         links, warns = _authored_links(page)
@@ -265,6 +273,10 @@ def compatibility_report(vault: str | Path, *, native_evidence: Any = None) -> d
             candidates = resolver.resolve(source_link)
             native = evidence_map.get((page.path, dest))
             flags = []
+            if native in hidden or any(candidate.path in hidden for candidate in candidates):
+                if native is not None or len(candidates) == 1:
+                    resolved_sources.add(page.path)
+                continue
             if dest.startswith("/"): flags.append("leading-slash")
             if dest.split("#", 1)[0].endswith("/"): flags.append("folder-only")
             if dest and not dest.startswith(("./", "../", "/")) and "/" in dest and not re.match(r"^[A-Za-z][\w+.-]*:", dest):
@@ -281,7 +293,7 @@ def compatibility_report(vault: str | Path, *, native_evidence: Any = None) -> d
                 replacement = urllib.parse.quote(rel, safe="/.-_") + ("#" + dest.split("#",1)[1] if "#" in dest else "")
                 proposal = {"replacement": replacement, "span": [source_offsets[link["offset"]], source_offsets[link["offset"] + len(dest)] ]}
             results.append({"source": page.path, "kind": kind, "destination": dest, "line": link["line"], "area": link.get("area", "body"), "classification": flags, "okf_candidates": [c.path for c in candidates], "intended_path": intended, "native_resolved_path": native, "evidence": ("native-unresolved" if (page.path, dest) in evidence_map and evidence_map[(page.path, dest)] is None else status), "proposal": proposal, "repair_state": "historical-not-active-repair" if kind == "lifecycle-history" else "active"})
-    resolved_sources = {entry["source"] for entry in results if entry["intended_path"] is not None or entry["native_resolved_path"] is not None}
+    resolved_sources |= {entry["source"] for entry in results if entry["intended_path"] is not None or entry["native_resolved_path"] is not None}
     sparse = [p.path for p in pages if Path(p.path).name.casefold() not in {"index.md", "log.md"} and p.path not in resolved_sources]
     return {"version": 1, "vault": str(root), "report_api": "obsidian_compat.compatibility_report(vault, native_evidence=None)", "discovery": {"markdown_pages": len(pages), "links": len(results), "symlinks_followed": False, "scope": "parser-discovered wiki Markdown links; this is not a completeness-certified native graph; hidden/pruned paths, unsupported syntax, and non-Markdown are excluded"},
         "native_graph_complete": False, "evidence_quality": evidence_status, "links": results, "sparse_or_archive_pages": sparse, "limitations": sorted(set(limitations))}

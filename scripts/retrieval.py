@@ -12,6 +12,7 @@ import urllib.error
 from module_loading import load_source
 from loopback_url import open_loopback, validate_loopback_url
 import semantic_profiles as _profiles
+import retrieval_policy
 import retrieval_reads
 
 _index_module = load_source("bm25_index", str(Path(__file__).with_name("bm25-index.py")))
@@ -29,13 +30,26 @@ def dated_matches(data, results, query, date, vault):
     query_terms = _index_module.whole_tokens(projection.ISO_DATE.sub(" ", unicodedata.normalize("NFKC", query)))
     terms = set(query_terms)
     titles = data.get("titles", {})
+    texts: dict[str, str | None] = {}
+
+    def live_text(page):
+        """The page's text when it may be used, else None; read once."""
+        if page not in texts:
+            try:
+                text = (vault / page).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = None
+            texts[page] = text if text is not None and retrieval_policy.discoverable(text) else None
+        return texts[page]
+
     matching_stems = {}
     for page, _ in results:
         stem = unicodedata.normalize("NFKC", Path(page).stem)
         if stem.endswith("-" + date.group()):
             stem_terms = _index_module.whole_tokens(stem[:-len(date.group()) - 1])
             if (stem_terms and query_terms[:len(stem_terms)] == stem_terms
-                    and _index_module.eligible(vault / page, vault)):
+                    and _index_module.eligible(vault / page, vault)
+                    and live_text(page) is not None):
                 matching_stems[page] = stem_terms
     most_specific_stem = max((len(stem) for stem in matching_stems.values()), default=0)
     exact = {page for page, stem in matching_stems.items() if len(stem) == most_specific_stem}
@@ -47,7 +61,9 @@ def dated_matches(data, results, query, date, vault):
         if not title or query_terms[:len(title)] != title or not _index_module.eligible(vault / page, vault):
             continue
         qualifiers = terms - set(title)
-        text = (vault / page).read_text(encoding="utf-8", errors="replace")
+        text = live_text(page)
+        if text is None:
+            continue
         headings = list(HEADING.finditer(text))
         for index, heading in enumerate(headings):
             if not projection.date_match(heading.group(2)) or date.group() not in projection.normalize(heading.group(2)):
@@ -106,8 +122,18 @@ def _chunk_module():
 
 
 def _coverage(vault, chunk_module, usable, cached):
-    """Count eligible pages: indexed (usable now), stale (cached but not usable), missing (not cached)."""
-    return _coverage_counts([path.relative_to(vault).as_posix() for path in chunk_module._page_list(vault)], usable, cached)
+    """Count discoverable pages: indexed (usable now), stale (cached but not usable), missing (not cached)."""
+    eligible = []
+    for path in chunk_module._page_list(vault):
+        relative = path.relative_to(vault).as_posix()
+        if relative not in usable:  # a usable page was already read and found discoverable
+            try:
+                if not retrieval_policy.discoverable(_index_module.projection.read_source(path)):
+                    continue
+            except OSError:
+                pass  # unreadable: still reported as not covered
+        eligible.append(relative)
+    return _coverage_counts(eligible, usable, cached)
 
 
 def _coverage_counts(eligible, usable, cached):
@@ -133,12 +159,14 @@ def semantic_cache_coverage(vault):
     usable = set()
     for path in chunk_module._page_list(vault):
         relative = path.relative_to(vault).as_posix()
-        eligible.append(relative)
-        if relative not in cached or identity is None:
-            continue
         try:
             source = _index_module.projection.read_source(path)
         except OSError:
+            source = None
+        if source is not None and not retrieval_policy.discoverable(source):
+            continue
+        eligible.append(relative)
+        if source is None or relative not in cached or identity is None:
             continue
         if hashlib.sha256(source.encode("utf-8")).hexdigest() == cached[relative]:
             usable.add(relative)
@@ -221,6 +249,8 @@ def _valid_semantic_pages(vault, model, endpoint, timeout, coverage=None, prompt
         digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
         if entry.get("contentHash") != digest or not isinstance(entry.get("chunks"), list):
             continue
+        if not retrieval_policy.discoverable(source):
+            continue
         good_chunks = []
         for chunk in entry["chunks"]:
             if not isinstance(chunk, dict):
@@ -291,6 +321,8 @@ def score_semantic_pages(pages, query_vector, vault, *, page_filter=None):
         except OSError:
             continue
         if hashlib.sha256(current_source.encode("utf-8")).hexdigest() != chunks[0]["pageHash"]:
+            continue
+        if not retrieval_policy.discoverable(current_source):
             continue
         for chunk_index, chunk in enumerate(chunks):
             similarity = _cosine(query_vector, chunk["vector"])
@@ -420,12 +452,16 @@ def hybrid_results(query, data, vault, lexical, endpoint, model, timeout, limit,
     ranked, page_chunks = fuse_ranks(lexical, semantic)
     lexical_rank = {page: rank for rank, (page, _) in enumerate(lexical, 1)}
     output = []
-    for page in ranked[:max(0, limit)]:
+    for page in ranked:
+        if len(output) >= limit:
+            break
         fused, semantic_info = page_chunks[page]
         if semantic_info:
             _, similarity, _, chunk = semantic_info
             start, end = chunk["start"], chunk["end"]
             source = chunk["source"]
+            if not retrieval_policy.discoverable(source):
+                continue
             line_start = retrieval_reads._line(source, start)
             line_end = retrieval_reads._line(source, end - 1) if end > start else line_start
             display = semantic_display(query, chunk, answer_window)
@@ -436,6 +472,8 @@ def hybrid_results(query, data, vault, lexical, endpoint, model, timeout, limit,
         else:
             path = vault / page
             text = _index_module.projection.read_source(path)
+            if not retrieval_policy.discoverable(text):
+                continue
             date = projection.date_match(query)
             excerpt, line_start, line_end = _index_module.projection.excerpt(
                 text, _index_module.tokens(query), historical=bool(date), iso_date=date.group() if date else None)

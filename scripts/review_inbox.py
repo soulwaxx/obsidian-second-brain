@@ -12,6 +12,7 @@ import subprocess
 import uuid
 
 import maintenance
+import retrieval_policy
 import retrieval_reads
 import wiki_lifecycle
 
@@ -200,6 +201,25 @@ def _check_sources(vault, candidates):
                 raise ValueError('stale candidate evidence')
 
 
+def _withheld(vault, items):
+    """IDs of stored items naming a page that is no longer discoverable; they stay stored, unshown."""
+    budget, hidden = maintenance.Budget(), {}
+
+    def excluded(page):
+        if page not in hidden:
+            try:
+                raw = retrieval_reads.read_snapshot(vault, page, budget=budget)[0]
+            except retrieval_reads.ReadError:
+                hidden[page] = False  # No readable page declares anything: the ordinary stale rules apply.
+            else:
+                hidden[page] = not retrieval_policy.discoverable(raw.decode('utf-8', 'replace'))
+        return hidden[page]
+
+    return {identity for identity, item in items.items()
+            if any(excluded(page) for page in [*(ref['page'] for ref in item['candidate']['evidence']),
+                                               *item['candidate'].get('support', [])])}
+
+
 def _verify_stage(fd, name, staged_info, payload):
     stage = os.open(name, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0), dir_fd=fd)
     try:
@@ -253,12 +273,16 @@ def _run(vault: Path, args: list[str], candidates, check_layout=None, select=Non
         finally:
             os.close(fd)
         items = []
+        withheld = _withheld(vault, data['items'])
         for identity, item in sorted(data['items'].items()):
+            if identity in withheld:
+                continue
             stale = identity not in current or current[identity]['evidenceHash'] != item['candidate']['evidenceHash']
             decisions = [entry for entry in item['history'] if entry['action'] != 'comment'
                          and entry['evidenceHash'] == item['candidate']['evidenceHash']]
             items.append({**item, 'stale': stale, 'decision': decisions[-1]['action'] if decisions and not stale and item['active'] else None})
-        return {'operation': 'review inbox list', 'advisory': True, 'items': items}
+        return {'operation': 'review inbox list', 'advisory': True, 'items': items,
+                **({'withheld': len(withheld)} if withheld else {})}
     if options.action != 'scan' and (len(options.comment) > 4000 or (options.action == 'comment' and not options.comment.strip())):
         raise ValueError('invalid comment')
     temp = '.inbox-' + uuid.uuid4().hex + '.tmp'
@@ -287,8 +311,11 @@ def _run(vault: Path, args: list[str], candidates, check_layout=None, select=Non
             raise ValueError('inbox changed concurrently')
         if options.action == 'scan':
             _check_sources(vault, current.values())
-            for item in data['items'].values():
-                item['active'] = False
+            withheld = _withheld(vault, data['items'])
+            for identity, item in data['items'].items():
+                # A withheld item is left as it is, so that it returns when the policy is removed.
+                if identity not in withheld:
+                    item['active'] = False
             for identity, candidate in current.items():
                 # A bound limits new proposals only; stored items are refreshed from every candidate.
                 if identity not in added and identity not in data['items']:

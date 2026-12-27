@@ -17,6 +17,7 @@ from config_contract import SEMANTIC_DEFAULTS, load_state_layout
 import bm25_history
 import bm25_postings
 import bm25_sources
+import retrieval_policy
 import retrieval_projection as projection
 from retrieval_tokenizer import tokens, whole_tokens, split_tokens
 
@@ -209,6 +210,8 @@ def lexical_identity():
 def extract_page(raw):
     """Extract current and historical words, aliases and optional title identically."""
     text = raw.decode("utf-8", errors="replace")
+    if not retrieval_policy.discoverable(text):
+        return [([], [], None), ([], [], None)]  # excluded pages keep only their path, hash and stat
     views = []
     for body in (projection.current(text), text):
         words, aliases = split_tokens(body)
@@ -254,7 +257,7 @@ def build(root=Path("."), output=None, *, _initial_identity=_IDENTITY_UNSET):
     historical_lengths, historical_postings = document_postings(history)
     common = {"version": INDEX_VERSION, "titles": titles, "sourceHashes": source_hashes,
               "sourceStats": source_stats, "projectionScheme": projection.SCHEME,
-              "lexicalIdentity": lexical_identity()}
+              "policyScheme": retrieval_policy.SCHEME, "lexicalIdentity": lexical_identity()}
     data = {**common, "documents": len(lengths), "lengths": lengths,
             "terms": bm25_postings.pack(postings, pages),
             "aliasTerms": bm25_postings.pack(document_postings(aliases)[1], pages)}
@@ -292,9 +295,11 @@ def _reusable_index(root, output, initial_identity):
             raise ValueError("missing or invalid reusable content digest")
         if data.get("lexicalIdentity") != lexical_identity():
             raise ValueError("unsupported lexical identity")
+        if data.get("policyScheme") != retrieval_policy.SCHEME:
+            raise ValueError("index may hold excluded pages")  # unchanged pages would be retained as they are
         pointer = bm25_history.validate_pointer(data.get("history"))
         historical = bm25_history.load_sidecar(fd, output.name, pointer)
-        for key in ("version", "projectionScheme", "lexicalIdentity", "sourceHashes", "sourceStats", "titles"):
+        for key in ("version", "projectionScheme", "policyScheme", "lexicalIdentity", "sourceHashes", "sourceStats", "titles"):
             if data.get(key) != historical.get(key):
                 raise ValueError("inconsistent historical cache")
         return _validate_index(data), _validate_index(historical, historical=True)
@@ -361,7 +366,7 @@ def update(root=Path("."), output=None):
     pages = sorted(source_hashes)
     common = {"version": INDEX_VERSION, "titles": titles, "sourceHashes": source_hashes,
               "sourceStats": source_stats, "projectionScheme": projection.SCHEME,
-              "lexicalIdentity": lexical_identity()}
+              "policyScheme": retrieval_policy.SCHEME, "lexicalIdentity": lexical_identity()}
     result = []
     for i in range(2):
         result.append({**common, "documents": len(lengths[i]), "lengths": lengths[i],
@@ -514,6 +519,15 @@ def publish_index(root, output, data, source_hashes, initial_identity, *, histor
         recheck()
         os.replace(primary_temp, output_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
         owned.pop(primary_temp)
+        if historical_data["lengths"].keys() != source_hashes.keys():
+            # Some page is not indexed, possibly because it is excluded now: the superseded
+            # generation may still hold its text, so it does not outlive the switch.
+            other = bm25_history.sidecar_name(output_name, 1 - slot)
+            try:
+                if stat.S_ISREG(os.stat(other, dir_fd=parent_fd, follow_symlinks=False).st_mode):
+                    os.unlink(other, dir_fd=parent_fd)
+            except FileNotFoundError:
+                pass
         os.fsync(parent_fd)
     finally:
         for temp, identity in owned.items():
@@ -552,8 +566,11 @@ def load_index(path, historical=False):
     parent_fd, name = _open_index_parent(path)
     try:
         if historical:
-            pointer = bm25_history.read_pointer(parent_fd, name)
-            data = bm25_history.load_sidecar(parent_fd, name, pointer)
+            try:
+                data = bm25_history.load_sidecar(parent_fd, name, bm25_history.read_pointer(parent_fd, name))
+            except FileNotFoundError:
+                # A rebuild may have switched and removed the superseded sidecar in between.
+                data = bm25_history.load_sidecar(parent_fd, name, bm25_history.read_pointer(parent_fd, name))
         else:
             fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), dir_fd=parent_fd)
             with os.fdopen(fd, "rb") as stream:

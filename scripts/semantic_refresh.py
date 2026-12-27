@@ -12,7 +12,9 @@ block a turn or a hook. ``run`` is the low-priority worker:
    exclusion diagnostic (``wiki_lifecycle.scope_not_ignored``) reports that scope as Git-ignored.
 3. One worker per vault: a non-blocking ``flock`` on ``semantic-refresh.lock``; a second worker exits
    ``already-running``.
-4. The loopback endpoint and the installed model identity must verify, otherwise nothing is built.
+4. Pages the retrieval policy now excludes are removed from the caches, offline (``purge_excluded``;
+   ``purged`` in the result). Then the loopback endpoint and the installed model identity must verify,
+   otherwise nothing is built.
 5. A cheap check (cache identity header, coverage map) skips the build when the cache is current for the
    configured model and prompt profile; otherwise ``semantic-chunks.py build`` runs. A changed model or
    profile builds ``chunks.next.json`` and switches atomically only when complete, while searches keep
@@ -111,17 +113,21 @@ def run(vault: Path, config_path: Path) -> dict[str, Any]:
         options = semantic_profiles.resolve(settings)
         chunks = load_source("refresh_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
         retrieve = load_source("refresh_retrieve", str(Path(__file__).with_name("retrieval.py")))
+        # Offline, so an unreachable service cannot keep excluded text in the caches.
+        removed = chunks.purge_excluded(vault)
+        purged = {"purged": removed} if removed else {}
         try:
             url = chunks.local_endpoint(options["url"])
         except ValueError as exc:
-            return {"status": "unavailable", "reason": str(exc)}
+            return {"status": "unavailable", "reason": str(exc), **purged}
         why: dict[str, str] = {}
         if chunks.model_digest(url, options["model"], timeout=options["timeout"], why=why) is None:
-            return {"status": "unavailable", "reason": why.get("reason", "model-unverified"), "model": options["model"]}
+            return {"status": "unavailable", "reason": why.get("reason", "model-unverified"), "model": options["model"], **purged}
         reason = build_needed(vault, options, chunks, retrieve)
         if reason is None:
             # Current for the configured model and profile: a migration cache left by an earlier change is moot.
-            return {"status": "current", "discarded": NEXT_NAME} if chunks.discard_migration(vault) else {"status": "current"}
+            discarded = {"discarded": NEXT_NAME} if chunks.discard_migration(vault) else {}
+            return {"status": "current", **discarded, **purged}
 
         def should_stop() -> bool:
             now, error = load_config(config_path)
@@ -136,10 +142,10 @@ def run(vault: Path, config_path: Path) -> dict[str, Any]:
         if built["stopped"]:
             return {"status": "stopped", "because": reason, "reason": "features.semantic changed or refresh was turned off",
                     "migration": built["migration"], "indexed": built["indexed"], "reused": built["reused"],
-                    "deferred": len(built["deferred"]), "embedRequests": built["embedRequests"]}
+                    "deferred": len(built["deferred"]), "embedRequests": built["embedRequests"], **purged}
         return {"status": "built", "because": reason, "migration": built["migration"], "indexed": built["indexed"],
                 "reused": built["reused"], "deferred": len(built["deferred"]), "embedRequests": built["embedRequests"],
-                "seconds": round(built["buildSeconds"], 3)}
+                "seconds": round(built["buildSeconds"], 3), **purged}
     finally:
         os.close(lock)  # releases the flock
 
@@ -167,7 +173,7 @@ def worker(vault: Path, config_path: Path) -> int:
         result = {"status": "failed", "reason": f"{type(exc).__name__}: {exc}"[:300]}
     # Only a run that did, or tried to do, work is logged: the log lives in the derived scope, and "current",
     # "already-running" and the refusals before the directory checks would only add a line per trigger.
-    if result["status"] in {"built", "stopped", "failed", "unavailable"} or "discarded" in result:
+    if result["status"] in {"built", "stopped", "failed", "unavailable"} or result.keys() & {"discarded", "purged"}:
         append_log(log_path(vault), result)
     print(json.dumps(result, sort_keys=True))
     return 0

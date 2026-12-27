@@ -114,6 +114,8 @@ def _page_evidence(vault: Path, raw: str) -> tuple[str, str]:
                 os.close(fd)
     except OSError as exc:
         raise CaptureError(f"linked page is unavailable: {raw}") from exc
+    if BATCH._withdrawn(data):
+        raise CaptureError(f"linked page is withdrawn from retrieval: {raw}")
     return raw, sha(data)
 
 

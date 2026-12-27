@@ -38,6 +38,16 @@ independently of item truncation. Clipped statements or uncertainty may omit
 important qualifications. Input errors raise `ValueError`. The scan and ledger loading happen
 outside this function and retain their own limits and safety requirements.
 
+A `withdrawn` page is refused and a `no-search` page is explained when you select
+it ([retrieval policy](retrieval-policy.md)). Ledger claims, sources and
+locators are shown as recorded. A `resource` that names a withdrawn page keeps
+its ordinary reference state; nothing is read from that page.
+
+`evidence-report` leaves out `no-search` and `withdrawn` pages, their baselines
+in `baselines`, and sets `policyOmitted: true`. `ledgerSummary` still counts all
+ledger records, and `sources`, `claims`, `assets` and `observations` are ledger
+records that are still listed.
+
 ## Reference states
 
 `evidence explain` and `evidence-report` give each `resource` and

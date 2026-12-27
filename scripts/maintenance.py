@@ -14,7 +14,9 @@ import sys
 import maintenance_consolidation
 import maintenance_hubs
 import maintenance_relationships
+import page_identity
 import retrieval_filters
+import retrieval_policy
 import retrieval_reads
 import wiki_catalog
 from module_loading import load_source
@@ -230,6 +232,7 @@ class _GeneratedIndexes:
 
 
 def scan(vault, *, include_links=True, strict_metadata=False):
+    """Read every page. A page declaring a retrieval policy carries it as ``policy``; callers apply it."""
     paths, offset, snapshot = [], 0, None
     while True:
         result = wiki_catalog.catalog(vault, limit=100, offset=offset, expected_snapshot=snapshot)
@@ -251,19 +254,27 @@ def scan(vault, *, include_links=True, strict_metadata=False):
         try:
             text = raw.decode("utf-8-sig")
         except UnicodeDecodeError as exc:
-            if not strict_metadata:
-                raise
-            raise ValueError(f"{path}: page is not valid UTF-8") from exc
+            text = raw.decode("utf-8-sig", "replace")
+            if retrieval_policy.discoverable(text):
+                if not strict_metadata:
+                    raise
+                raise ValueError(f"{path}: page is not valid UTF-8") from exc
+        policy = retrieval_policy.policy(text)
+        hidden = policy in page_identity.HIDDEN_POLICIES
         try:
             fm = LINT._parse_frontmatter(text)
-            meta = _metadata(text, validator, strict=strict_metadata)
-        except ValueError as exc:
-            raise ValueError(f"{path}: {exc}") from exc
-        except (AttributeError, IndexError, KeyError, TypeError) as exc:
-            # PyYAML constructors leak these for invalid explicitly tagged scalars.
-            if not strict_metadata:
+            meta = _metadata(text, validator, strict=strict_metadata and not hidden)
+        except (ValueError, AttributeError, IndexError, KeyError, TypeError, RecursionError) as exc:
+            if hidden:
+                # An excluded page must not be named by a refusal; it stays a link target by path.
+                fm, meta = LINT._Frontmatter(True, frozenset(), (), len(text)), {}
+            elif isinstance(exc, ValueError):
+                raise ValueError(f"{path}: {exc}") from exc
+            elif not strict_metadata or isinstance(exc, RecursionError):
                 raise
-            raise ValueError(f"{path}: invalid frontmatter") from exc
+            else:
+                # PyYAML constructors leak these for invalid explicitly tagged scalars.
+                raise ValueError(f"{path}: invalid frontmatter") from exc
         if not fm.aliases:
             aliases = []
             for key in ("alias", "aliases"):
@@ -274,13 +285,15 @@ def scan(vault, *, include_links=True, strict_metadata=False):
                     aliases.extend(item for item in value if isinstance(item, str))
             fm = LINT._Frontmatter(fm.present, fm.fields, tuple(sorted(set(aliases))), fm.end_offset)
         masked = ""
-        if include_links and meta.get("type") in ("hub", "index"):
+        if include_links and policy != "withdrawn" and meta.get("type") in ("hub", "index"):
             # Keep source offsets and line numbers aligned with the full page.
             body = maintenance_consolidation.mask_examples(text[fm.end_offset:])
             prefix = "".join(ch if ch in "\r\n" else " " for ch in text[:fm.end_offset])
             masked = prefix + body
         parsed[path] = LINT._Page(path, vault / path, text, masked, fm, frozenset(), frozenset(), True)
         pages[path] = {"text": text, "body": text[fm.end_offset:], "meta": meta, "links": [], "missing": 0}
+        if policy:
+            pages[path]["policy"] = policy
         hashes.append((path, digest))
     targets = [LINT._Target(path, vault / path, parsed[path]) for path in paths]
     indexes = None
@@ -290,7 +303,8 @@ def scan(vault, *, include_links=True, strict_metadata=False):
         targets += [LINT._Target(path, vault / path, None) for path in indexes.paths]
     resolver = LINT._Resolver(targets, "wiki")
     for path in paths:
-        if not include_links or pages[path]["meta"].get("type") not in ("hub", "index"):
+        if (not include_links or pages[path].get("policy") == "withdrawn"
+                or pages[path]["meta"].get("type") not in ("hub", "index")):
             continue
         work = 0
         for line in parsed[path].masked.split("\n"):
@@ -306,7 +320,9 @@ def scan(vault, *, include_links=True, strict_metadata=False):
             else:
                 candidates = resolver.resolve(link)
             if len(candidates) == 1 and candidates[0].page:
-                links.add(candidates[0].path)
+                # A link to an excluded page is neither missing nor freshness evidence.
+                if not page_identity.hidden(pages[candidates[0].path]):
+                    links.add(candidates[0].path)
                 continue
             # Wikilinks are vault-wide names, so the resolver's single match stands.
             index = (_named_index(link, indexes.by_identity) if link.markdown_relative
@@ -355,6 +371,10 @@ def report(vault, *, page=None, scope=None, kind=None, severity=None, limit=10, 
                     or not isinstance(item["code"], str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,127}", item["code"])
                     or not isinstance(item["message"], str) or len(item["message"]) > MAX_MESSAGE):
                 raise ValueError("invalid maintenance finding")
+            # An excluded page's own findings appear only when --page names a page that is not withdrawn.
+            if page_identity.hidden(pages[item["page"]]) and not (
+                    item["page"] == page and pages[page]["policy"] == "no-search"):
+                continue
             findings.append(item)
             if len(findings) > MAX_FINDINGS:
                 raise ValueError("maintenance findings limit exceeded")

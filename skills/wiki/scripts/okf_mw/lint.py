@@ -1321,6 +1321,25 @@ def _sanitize_report_value(value: Any) -> Any:
     return value
 
 
+def _hidden_text(text: str) -> bool:
+    """Whether the page's retrieval policy keeps it out of lists (`no-search`, `withdrawn` or unusable)."""
+    return _validator().retrieval_policy(text) not in (None, "no-recall")
+
+
+def _without_hidden(entries: list[dict[str, Any]], hidden: set[str]) -> list[dict[str, Any]]:
+    """Drop findings about a hidden page or resolved to one, and hidden names inside the others."""
+    kept = []
+    for entry in entries:
+        if any(isinstance(value, str) and value in hidden for value in entry.values()):
+            continue
+        entry = {key: [item for item in value if not (isinstance(item, str) and item in hidden)]
+                 if isinstance(value, list) else value for key, value in entry.items()}
+        if "basename" in entry and len(entry["paths"]) < 2:
+            continue
+        kept.append(entry)
+    return kept
+
+
 def lint_vault(
     root: str | os.PathLike[str], *, as_of: date | str | None = None
 ) -> dict[str, Any]:
@@ -1355,6 +1374,7 @@ def lint_vault(
     all_paths = _walk_files(root_path)
     pages_by_path: dict[str, _Page] = {}
     targets: list[_Target] = []
+    hidden: set[str] = set()  # pages kept out of lists by their retrieval policy
     read_errors: list[dict[str, str]] = []
     for path in all_paths:
         relative = path.relative_to(root_path).as_posix()
@@ -1364,6 +1384,8 @@ def lint_vault(
                 page = _page_metadata(path, relative, wiki_prefix)
                 pages_by_path[relative] = page
             except (OSError, UnicodeError) as exc:
+                if isinstance(exc, UnicodeError) and _hidden_text(path.read_bytes().decode("utf-8", "replace")):
+                    hidden.add(relative)
                 read_errors.append(
                     {
                         "path": relative,
@@ -1608,6 +1630,10 @@ def lint_vault(
         "fallback_only_paths": fallback_only_paths,
         "status_out_of_vocabulary": status_out_of_vocabulary,
     }
+    hidden.update(page.path for page in wiki_pages if _hidden_text(page.text))
+    if hidden:
+        categories = {name: _without_hidden(entries, hidden) for name, entries in categories.items()}
+        allowlisted = _without_hidden(allowlisted, hidden)
     category_counts = {name: len(entries) for name, entries in categories.items()}
     issues_found = sum(
         count for name, count in category_counts.items() if name not in _WARNING_CATEGORIES

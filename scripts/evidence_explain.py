@@ -9,6 +9,7 @@ from typing import Any
 
 from module_loading import load_source
 import maintenance
+import page_identity
 import retrieval_reads
 
 _LEDGER = load_source("evidence_explain_ledger", str(Path(__file__).with_name("evidence_ledger.py")))
@@ -85,6 +86,7 @@ def explain(vault: Path, records: dict, pages: dict, hashes: dict, *, page: str,
     scanned = pages[page]
     if not isinstance(scanned, dict) or not isinstance(scanned.get("meta"), dict):
         raise ValueError("invalid scanned page")
+    page_identity.require_readable(pages, page)
     meta = scanned["meta"]
     result = {"explanation": "okf-evidence-explain-v1", "page": page, "pageHash": "sha256:" + digest,
               "scope": "Recorded metadata and relationships only; support, review and reconciliation do not establish truth.",

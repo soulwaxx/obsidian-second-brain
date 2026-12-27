@@ -13,8 +13,9 @@ _HASH = re.compile(r"[0-9a-f]{64}\Z", re.ASCII)
 STATES = ("matches", "changed", "not-recorded", "moved", "missing", "deprecated", "superseded",
           "ledger-source-current", "ledger-source-stale", "ledger-source-currentness-unknown",
           "missing-source-record", "invalid-source-identity")
+# "withdrawn" and "no-search" are counted in totals only when a premise has them.
 REVIEW_STATES = frozenset({"changed", "missing", "deprecated", "superseded", "ledger-source-stale",
-                           "missing-source-record", "invalid-source-identity"})
+                           "missing-source-record", "invalid-source-identity", "withdrawn"})
 _FRESHNESS = {"current": "ledger-source-current", "stale": "ledger-source-stale",
               "unknown": "ledger-source-currentness-unknown"}
 SCOPE = ("Declared premises only; a listed page is a candidate for review, not a finding about its content. "
@@ -25,6 +26,15 @@ SCOPE = ("Declared premises only; a listed page is a candidate for review, not a
 def _page_premise(index, pages, hashes, dep):
     declared, identity = dep["page"], dep.get("pageId")
     resolved = index.resolve(page=declared, page_id=identity)
+    if (resolved is None and identity is not None and declared in pages and page_identity.hidden(pages[declared])
+            and not page_identity.valid_id(pages[declared]["meta"].get("x-page-id"))):
+        resolved = declared  # An excluded page's unreadable ID must not turn it into a "missing" one.
+    if resolved is not None and page_identity.hidden(pages[resolved]):
+        # Only the declared strings and the policy: nothing is read from the excluded page.
+        policy = pages[resolved]["policy"]
+        return {"page": declared, "pageId": identity, "resolvedPage": None, "resolution": policy,
+                "recordedHash": dep.get("hash"), "currentHash": None, "hashStatus": "unavailable",
+                "states": [policy]}
     # Same hash and resolution rules as the edges of evidence_impact.impact.
     recorded = dep.get("hash")
     current = hashes.get(resolved) if resolved is not None else None
@@ -79,16 +89,25 @@ def premises(records, pages, hashes, *, page=None, page_id=None, limit=50):
         selected = index.resolve(page=page, page_id=page_id)
         if selected is None:
             raise ValueError("page not found")
+        page_identity.require_readable(pages, selected)
 
     declared_by_page = {}
     totals = dict.fromkeys(STATES, 0)
     listed = set()
     count = 0
+    policy_omitted = False
     for path in sorted(pages):
+        excluded = path != selected and page_identity.hidden(pages[path])
         try:
             dependencies = evidence_dependencies.dependencies(pages[path]["meta"])
         except ValueError as exc:
+            if excluded:
+                policy_omitted = True
+                continue
             raise ValueError(f"{path}: {exc}") from exc
+        if excluded:
+            policy_omitted = policy_omitted or bool(dependencies)
+            continue
         count += len(dependencies)
         if count > evidence_impact.MAX_EDGES:
             raise ValueError("premises dependency limit exceeded")
@@ -104,7 +123,7 @@ def premises(records, pages, hashes, *, page=None, page_id=None, limit=50):
                     target = dep["page"] if identity is None else f"{dep['page']} (pageId {identity})"
                     raise ValueError(f"{path}: dependency {target}: {exc}") from exc
             for state in row["states"]:
-                totals[state] += 1
+                totals[state] = totals.get(state, 0) + 1
             if not REVIEW_STATES.isdisjoint(row["states"]):
                 listed.add(path)
             rows.append(row)
@@ -132,4 +151,5 @@ def premises(records, pages, hashes, *, page=None, page_id=None, limit=50):
     return {"premises": "okf-evidence-premises-v1", "scope": SCOPE, "selected": selected,
             "totals": {"pages": len(declared_by_page), "reviewPages": len(listed), "premises": count,
                        "states": totals},
-            "limit": limit, "items": items, "truncated": len(shown) > limit}
+            "limit": limit, "items": items, "truncated": len(shown) > limit,
+            **({"policyOmitted": True} if policy_omitted else {})}

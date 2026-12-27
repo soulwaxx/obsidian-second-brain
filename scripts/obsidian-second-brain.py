@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
+import itertools
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,7 @@ import drive_hygiene
 import semantic_profiles
 import search_lifecycle
 import retrieval_filters
+import retrieval_policy
 
 INDEX_MODULE = load_source("wiki_cli_bm25", str(Path(__file__).with_name("bm25-index.py")))
 RETRIEVAL_MODULE = load_source("wiki_cli_retrieve", str(Path(__file__).with_name("retrieval.py")))
@@ -123,6 +125,7 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
                          "pyyaml": importlib.util.find_spec("yaml") is not None,
                          "git": bool(shutil.which("git"))},
         "vault": str(vault) if vault else None,
+        "retrievalPolicy": retrieval_policy_report(None),
     }
     if vault is None:
         checks.update({"cacheExclusions": {"applicable": False, "effective": None, "detail": "no vault selected"},
@@ -154,7 +157,7 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
                 raise ValueError("lifecycle state has an incompatible vault boundary")
             pending = state["pending"]
             lifecycle.update({"pending": bool(pending), "count": len(pending), "state": "pending" if pending else "clean",
-                              "paths": sorted(pending)[:20]})
+                              "paths": [path for path in sorted(pending) if _may_name(vault, path)][:20]})
     except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
         lifecycle.update({"state": "unavailable", "error": str(exc)})
     checks["lifecycle"] = lifecycle
@@ -188,6 +191,8 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
             retrieval.update({"ready": False, "reason": "historical index missing or invalid; rebuild with build"})
         elif retrieval["freshness"] in {"stale", "stale-projection", "pending-content", "pending-refresh", "unknown"}:
             retrieval.update({"ready": False, "reason": "index is stale; use the reviewed index-build workflow"})
+    if checks["vaultExists"] and checks["wikiExists"]:
+        checks["retrievalPolicy"] = retrieval_policy_report(vault)
     retry = LIFECYCLE_MODULE.retrieval_status(vault)
     retrieval["retry"] = retry
     features = config.get("features") if isinstance(config, dict) else None
@@ -197,6 +202,52 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
     checks["retrieval"] = retrieval
     return public_doctor(add_okf_upgrade(add_readiness(checks, config_file, config, config_error, vault, online_only), vault, okf_upgrade),
                          client, config, config_error, vault)
+
+
+def _may_name(vault: Path, page: str) -> bool:
+    """Whether a diagnostic may name this pending page; a page that no longer exists declares nothing."""
+    try:
+        return retrieval_policy.discoverable(INDEX_MODULE.bm25_sources.read_source(vault, page, INDEX_MODULE.RESERVED)[0].decode("utf-8", errors="replace"))
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def retrieval_policy_report(vault: Path | None) -> dict[str, Any]:
+    """Doctor's `retrievalPolicy` section: counts of `x-osb-retrieval` declarations, never page names.
+
+    ``excludedInSemanticCache`` is how many excluded or removed pages the semantic cache still lists (null when unknown)."""
+    report: dict[str, Any] = {"complete": False, "pages": {name: 0 for name in retrieval_policy.POLICIES}, "notUnderstood": 0, "excludedInSemanticCache": None}
+    if vault is None:
+        return report
+    known = {}
+    try:
+        for page in INDEX_MODULE.bm25_sources.scan(vault, INDEX_MODULE.RESERVED):
+            source = INDEX_MODULE.bm25_sources.read_source(vault, page, INDEX_MODULE.RESERVED)[0].decode("utf-8", errors="replace")
+            declared = retrieval_policy.policy(source)
+            known[page] = declared in (None, "no-recall")
+            if declared:
+                report["pages"][declared] += 1
+                report["notUnderstood"] += retrieval_policy.misdeclared(source)
+        report["complete"] = True
+        chunks = load_source("wiki_cli_semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
+        report["excludedInSemanticCache"] = chunks.excluded_in_cache(vault, known)
+    except (OSError, ValueError):
+        pass
+    return report
+
+
+def retrieval_policy_line(report: dict[str, Any]) -> str | None:
+    """One human summary line, quiet when no page declares a policy."""
+    if not any(report["pages"].values()):
+        return None
+    parts = [f"{count} {name}" for name, count in report["pages"].items() if count]
+    if report["notUnderstood"]:
+        parts.append(f"{report['notUnderstood']} of them with a value that was not understood")
+    if report["excludedInSemanticCache"]:
+        parts.append(f"{report['excludedInSemanticCache']} excluded or removed pages still in the semantic cache; run build --semantic-chunks")
+    return "Retrieval policy: " + ", ".join(parts)
 
 
 def public_doctor(checks: dict[str, Any], client: str, config: dict[str, Any] | None,
@@ -798,17 +849,17 @@ def sync_report(config: dict[str, Any] | None, config_error: str | None, vault: 
         conflicts = drive_hygiene.conflict_copies(vault)
         if conflicts["entries"]:
             advisories.append({
-                "code": "conflict-copies", "entries": conflicts["entries"], "truncated": conflicts["truncated"],
+                "code": "conflict-copies", "entries": [page for page in conflicts["entries"] if _may_name(vault, page)], "truncated": conflicts["truncated"],
                 "detail": f"{conflicts['count']} page(s) look like cloud-drive conflict copies (\"page (1).md\" beside an existing \"page.md\")"
-                          + (f"; first {len(conflicts['entries'])} shown" if conflicts["truncated"] else "")
-                          + "; the owner should reconcile each copy with its base page and delete the copy (doctor never does)"})
+                          + (f"; only the first {len(conflicts['entries'])} were considered for the list" if conflicts["truncated"] else "")
+                          + "; pages excluded from retrieval or unreadable are counted but not named; the owner should reconcile each copy with its base page and delete the copy (doctor never does)"})
         offline = online_only if online_only is not None else drive_hygiene.online_only_pages(vault)
         if offline and offline["entries"]:
             advisories.append({
-                "code": "online-only-pages", "count": offline["count"], "entries": offline["entries"], "truncated": offline["truncated"],
+                "code": "online-only-pages", "count": offline["count"], "entries": [page for page in offline["entries"] if _may_name(vault, page)], "truncated": offline["truncated"],
                 "detail": f"{offline['count']} page(s) are online-only placeholders that search and reads cannot use until downloaded"
-                          + (f"; first {len(offline['entries'])} shown" if offline["truncated"] else "")
-                          + "; mark the vault folder \"Available offline\" in Google Drive for desktop (doctor lists them from file metadata, but its "
+                          + (f"; only the first {len(offline['entries'])} were considered for the list" if offline["truncated"] else "")
+                          + "; pages excluded from retrieval or unreadable are counted but not named; mark the vault folder \"Available offline\" in Google Drive for desktop (doctor lists them from file metadata, but its "
                             "freshness check reads page contents, so it can trigger the download of an online-only file)"})
     return {"owner": owner, "valid": settings["valid"], "error": settings["error"],
             "stateLayout": {"kind": layout_kind, "directory": directory, "marker": marker, "agreement": agreement},
@@ -968,18 +1019,24 @@ def freshness(data: dict[str, Any], vault: Path, *, deep: bool = False) -> str:
         state = lifecycle_freshness(vault)
         if state:
             return state
-        if data.get("projectionScheme") != INDEX_MODULE.projection.SCHEME:
+        if (data.get("projectionScheme") != INDEX_MODULE.projection.SCHEME
+                or data.get("policyScheme") != retrieval_policy.SCHEME):
             return "stale-projection"
         return INDEX_MODULE.source_freshness(vault, data, deep=deep)
     except (OSError, ValueError, KeyError, TypeError, LIFECYCLE_MODULE.LifecycleError):
         return "unknown"
 
 
-def read_reference(vault: Path, page: str, view: str, start: int, end: int, expected_source: str, metadata_budget=None, recall_assessments=None, recall_budget=None) -> dict[str, Any]:
-    """Attach a ref only when its safely-opened snapshot is the excerpt's source."""
+def read_reference(vault: Path, page: str, view: str, start: int, end: int, expected_source: str, metadata_budget=None, recall_assessments=None, recall_budget=None) -> dict[str, Any] | None:
+    """Attach a ref only when its safely-opened snapshot is the excerpt's source.
+
+    None means the live page no longer allows this use: the caller must drop the result."""
     try:
         raw, digest = READS_MODULE.read_snapshot(vault, page)
         source = raw.decode("utf-8", errors="replace")
+        permitted = retrieval_policy.discoverable if recall_assessments is None else retrieval_policy.recallable
+        if not permitted(source):
+            return None
         if source != expected_source or not 0 <= start <= end <= len(source):
             return {}
         reference = {"sourceHash": digest, "readRef": {"page": page, "expectedHash": digest,
@@ -1125,41 +1182,55 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
         else:
             fallback_reason = "disabled"
             semantic_error = semantic_config["error"]
-        groups = [[], []]
-        lexical_limit = max(0, min(limit, 100)) if not date_match and (not wants_hybrid or (predicate is not None and not semantic)) else None
-        remaining = lexical_limit
-        for group, ranked in zip(groups, INDEX_MODULE.query_groups(data, query)):
+        # The page's own declaration, always judged on live text; automatic recall is stricter than search.
+        permitted = retrieval_policy.discoverable if _recall_assessments is None else retrieval_policy.recallable
+
+        def eligible_candidates(ranked):
             for page, score in ranked:
-                if remaining == 0:
-                    break
                 relative = Path(page)
                 if relative.is_absolute() or ".." in relative.parts or not relative.parts or relative.parts[0] != "wiki":
                     continue
                 # Dates sort before truncation. Check only pages eligible for a
                 # date promotion or selected for a result, not every year hit.
                 if (date_match or INDEX_MODULE.eligible(vault / relative, vault)) and (predicate is None or predicate(page)):
-                    group.append((page, score))
-                    if remaining is not None:
-                        remaining -= 1
+                    yield page, score
+
+        # Lazy, so an excluded page's slot is backfilled and no page after the last result is checked.
+        groups = [eligible_candidates(ranked) for ranked in INDEX_MODULE.query_groups(data, query)]
         exact: set[str] = set()
         canonical: set[str] = set()
         if date_match:
-            exact, canonical = RETRIEVAL_MODULE.dated_matches(data, groups[0], query, date_match, vault)
+            groups = [list(group) for group in groups]
+            while True:
+                exact, canonical = RETRIEVAL_MODULE.dated_matches(data, groups[0], query, date_match, vault)
+                # An excluded note must not take the exact-date rank away from a visible one.
+                hidden = {page for page in exact if not permitted(INDEX_MODULE.projection.read_source(vault / page))}
+                if not hidden:
+                    break
+                groups[0] = [item for item in groups[0] if item[0] not in hidden]
             groups[0].sort(key=lambda item: (0 if item[0] in exact else 1 if item[0] in canonical else 2, -item[1], item[0]))
-        candidates = groups[0] + groups[1]
+        candidates = itertools.chain(*groups)
         response["projection"] = data["projectionScheme"]
         response["view"] = "historical" if date_match else "current"
         safe = []
         metadata_budget = search_lifecycle.Budget()
         recall_budget = search_lifecycle.Budget() if _recall_assessments is not None else None
 
-        def reference(page, view, start, end, source):
-            args = (vault, page, view, start, end, source, metadata_budget)
+        def emit(item, view, start, end, source_text):
+            # Checked on the quoted text here and on the live file in read_reference.
+            if not permitted(source_text):
+                return
+            args = (vault, item["path"], view, start, end, source_text, metadata_budget)
             if _recall_assessments is not None:
                 args += (_recall_assessments, recall_budget)
-            return read_reference(*args)
+            reference = read_reference(*args)
+            if reference is not None:
+                item.update(reference)
+                safe.append(item)
+        result_limit = max(0, min(limit, 100))
         use_hybrid = bool(semantic and wants_hybrid and not date_match)
         if use_hybrid:
+            candidates = list(candidates)
             lexical_rank = {page: rank for rank, (page, _) in enumerate(candidates, 1)}
             semantic_page_data = {}
             for page, score, _chunk_index, chunk in semantic:
@@ -1167,8 +1238,9 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
                     semantic_page_data[page] = (score, chunk)
             ranked_pages, fused_data = RETRIEVAL_MODULE.fuse_ranks(candidates, semantic)
             fused = {page: value[0] for page, value in fused_data.items()}
-            ranked_pages = ranked_pages[:max(0, min(limit, 100))]
             for page in ranked_pages:
+                if len(safe) >= result_limit:
+                    break
                 rel = Path(page)
                 source = vault / rel
                 if not INDEX_MODULE.eligible(source, vault):
@@ -1186,8 +1258,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
                             "lineStart": line_start, "lineEnd": max(line_start, line_end),
                             "charStart": start, "charEnd": end, "semanticScore": similarity,
                             **display}
-                    item.update(reference(rel.as_posix(), "current", start, end, source_text))
-                    safe.append(item)
+                    emit(item, "current", start, end, source_text)
                 else:
                     source_text = INDEX_MODULE.projection.read_source(source)
                     excerpt, line_start, line_end = INDEX_MODULE.projection.excerpt(source_text, [x.casefold() for x in INDEX_MODULE.tokens(query)], max_chars=MAX_EXCERPT)
@@ -1196,12 +1267,8 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
                     lines = READS_MODULE._lines(source_text)
                     start = lines[line_start - 1][0]
                     end = lines[line_end - 1][1]
-                    item.update(reference(rel.as_posix(), "current", start, end, source_text))
-                    safe.append(item)
-        result_limit = max(0, min(limit, 100))
-        for page, score in ([] if use_hybrid else candidates):
-            if len(safe) >= result_limit:
-                break
+                    emit(item, "current", start, end, source_text)
+        for page, score in ([] if use_hybrid or not result_limit else candidates):
             rel = Path(page)
             if rel.is_absolute() or ".." in rel.parts or not rel.parts or rel.parts[0] != "wiki":
                 continue
@@ -1216,8 +1283,10 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
             lines = READS_MODULE._lines(source_text)
             start = lines[line_start - 1][0]
             end = lines[line_end - 1][1]
-            item.update(reference(rel.as_posix(), "raw" if date_match else "current", start, end, source_text))
-            safe.append(item)
+            emit(item, "raw" if date_match else "current", start, end, source_text)
+            # Test after emitting: pulling one more candidate would check a page nobody asked for.
+            if len(safe) >= result_limit:
+                break
         if predicate is not None:
             if any(item.get("sourceHash") != predicate.cache[item["path"]][1] for item in safe):
                 raise retrieval_filters.FilterError("filtered source changed during search")
@@ -1497,7 +1566,7 @@ def main() -> int:
                 raise ValueError("catalog requires --vault and accepts only catalog options")
             module = load_source("wiki_cli_catalog", str(Path(__file__).with_name("wiki_catalog.py")))
             result = module.catalog(Path(args.vault).expanduser(), prefix=args.prefix if args.prefix is not None else "wiki", limit=args.limit,
-                                    offset=args.offset, expected_snapshot=args.expected_snapshot)
+                                    offset=args.offset, expected_snapshot=args.expected_snapshot, visible_only=True)
             print(json.dumps(result, ensure_ascii=False, sort_keys=True))
             return 0
         except (OSError, UnicodeError, ValueError) as exc:
@@ -1542,7 +1611,7 @@ def main() -> int:
             print(json.dumps({"error": message, "code": "dependency-missing"}) if args.json else f"obsidian-second-brain: {message}", file=sys.stderr if not args.json else sys.stdout)
             return 1
         except (OSError, UnicodeError, ValueError) as exc:
-            payload = {"error": str(exc), "code": "source-changed" if type(exc).__name__ == "SourceChanged" else "invalid-read"}
+            payload = {"error": str(exc), "code": {"SourceChanged": "source-changed", "PageWithdrawn": "page-withdrawn"}.get(type(exc).__name__, "invalid-read")}
             print(json.dumps(payload, ensure_ascii=False, sort_keys=True) if args.json else f"obsidian-second-brain: {exc}", file=sys.stderr if not args.json else sys.stdout)
             return 1
     if args.command == "source-record":
@@ -1881,6 +1950,8 @@ def main() -> int:
                     failed = [name for name, check in {**fs_report["checks"], "cleanup": fs_report["cleanup"]}.items() if check["ok"] is False]
                     print(f"Filesystem probe: {fs_report['directory']}: " + ("all checks passed" if fs_report["allOk"] else "failed: " + ", ".join(failed)))
             print_next_actions(readiness["nextActions"])
+            if line := retrieval_policy_line(output["retrievalPolicy"]):
+                print(line)
             if line := okf_upgrade_line(output["okfUpgrade"]):
                 print(line)
                 print_next_actions(output["okfUpgrade"]["nextActions"])

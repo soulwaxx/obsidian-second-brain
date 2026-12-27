@@ -122,6 +122,14 @@ leniently.
   Unmarked does not mean canonical or factually current. ISO-date historical
   recall and public search are unchanged. This is not a privacy or exclusion
   control and does not change `status` or source provenance.
+- `x-osb-retrieval: no-recall | no-search | withdrawn` — optional, directly
+  authored package extension that keeps a page out of retrieval. `no-recall`:
+  not used in automatic recall. `no-search`: also absent from search, the
+  catalog, generated indexes and review suggestions; an exact path can still be
+  read. `withdrawn`: also refused by package reads and left out of reports. Any
+  other value fails validation and counts as `withdrawn`. Set, change or remove
+  it only when the user asks. It is not access control or erasure: the file,
+  Git history, backups and quoting pages still hold the content.
 
 **Timestamps.** `generated.at`, `verified[].at`, `stale_after`,
 `sources[].last_modified`, and `usage_window.from`/`to` take a date-only value

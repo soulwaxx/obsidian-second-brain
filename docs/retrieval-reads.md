@@ -74,6 +74,16 @@ normalization aliases, hardlinks, non-regular files, or reserved `index.md`,
 `log.md`, and `_plan.md` names are refused. Read-only operation does not require
 an index and does not validate or rewrite frontmatter.
 
+## Withdrawn pages
+
+A page whose [retrieval policy](retrieval-policy.md) is `withdrawn`, or cannot
+be understood, is refused by `read` and `outline` with
+`{"code": "page-withdrawn", "error": "..."}` (in Pi and MCP, `ok: false` with
+`code: "page-withdrawn"`). The policy is applied to the same bytes that would
+have been returned, before the expected hash is compared, so the answer is the
+same for a right and a wrong hash and carries no hash, title or text. `no-search`
+and `no-recall` pages stay readable by their exact path.
+
 ## Bounded-read evaluation (public aggregate)
 
 A parent-agent evaluation used 40 frozen, context-reviewed cases against a

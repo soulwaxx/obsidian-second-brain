@@ -32,6 +32,13 @@ hidden files, symlinks, hard-linked files and names that differ only in case or
 Unicode form are not included. A page with malformed or non-UTF-8 frontmatter is
 hashed and has no ID. IDs hidden this way cannot be checked for uniqueness.
 
+`changes` is an owner audit of bytes, so it ignores
+[`x-osb-retrieval`](retrieval-policy.md): every page above is recorded and
+reported by path and hash, including `no-search` and `withdrawn` pages. No page
+text is output. Adding or removing a declaration is `modified`, never `deleted`,
+and a deletion of an excluded page is still reported. Do not give this output to
+a reader who must not learn those paths.
+
 Limits are those of the maintenance scan: 1,000 pages, 256 KiB per page, 16 MiB
 of pages in total, and the catalog's 10,000 directory entries. A vault over a
 limit is refused; there are no partial checkpoints.

@@ -16,6 +16,7 @@ from markdown_it import MarkdownIt
 
 from module_loading import load_source
 from declared_freshness import _frontmatter, _instant_key, _stale_after
+import retrieval_policy
 
 _ROOT = Path(__file__).resolve().parents[1]
 _INDEX = load_source("evidence_report_index", str(_ROOT / "scripts/bm25-index.py"))
@@ -412,13 +413,22 @@ def build_report(vault: Path, as_of: str | date | None = None) -> dict[str, Any]
     for record in records.values():
         if record["kind"] == "baseline":
             baselines_by_page.setdefault(record["page"], []).append(record)
+    excluded = set()
     for path in candidates:
         relative = path.relative_to(vault).as_posix()
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
+            # The declaration of an undecodable page still applies; its decode error would quote it.
+            if isinstance(exc, UnicodeError) and not retrieval_policy.discoverable(
+                    path.read_bytes().decode("utf-8", "replace")):
+                excluded.add(relative)
+                continue
             pages.append({"path": relative, "structuralValidity": {"status": "unavailable", "issues": [str(exc)]},
                           "freshness": {"status": "unknown", "issues": []}, "references": [], "claims": [], "issues": ["page-unavailable"]})
+            continue
+        if not retrieval_policy.discoverable(text):
+            excluded.add(relative)
             continue
         metadata = _frontmatter(text, strict)
         validation = _structural(path, wiki)
@@ -475,7 +485,7 @@ def build_report(vault: Path, as_of: str | date | None = None) -> dict[str, Any]
     observation_reports = [{**record, "reportState": "recorded-observation-not-reconciliation-or-review"}
                            for record in observation_records]
     baseline_reports = [{**record, "reportState": "declared-reconciliation-not-factual-verification"}
-                        for record in baseline_records]
+                        for record in baseline_records if record["page"] not in excluded]
     source_reports = [{"id": record["id"], "locator": record["locator"], "contentHash": record["contentHash"],
                        "freshness": record["freshness"], "reviewStatus": record["review"]["status"]}
                       for record in source_records]
@@ -491,4 +501,4 @@ def build_report(vault: Path, as_of: str | date | None = None) -> dict[str, Any]
                               "contradictoryClaims": sum(bool(record["contradictions"]) for record in claim_records)},
             "sources": source_reports, "claims": claim_reports,
             "assets": asset_records, "observations": observation_reports, "baselines": baseline_reports,
-            "pages": pages}
+            "pages": pages, **({"policyOmitted": True} if excluded else {})}

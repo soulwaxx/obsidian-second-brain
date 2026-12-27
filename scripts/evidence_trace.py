@@ -8,6 +8,7 @@ from pathlib import Path
 
 import evidence_ledger as ledger
 import maintenance
+import page_identity
 import retrieval_projection
 
 MAX_RECORDS = 10000
@@ -37,10 +38,14 @@ def trace(vault: Path, records: dict, *, claim: str, pages: dict, hashes: dict, 
     if len(pages) > MAX_PAGES or len(hashes) != len(pages):
         raise ValueError('invalid maintenance snapshot')
     passages = []
+    policy_omitted = False
     for path in sorted(pages):
         page = pages[path]
         metadata = page['meta']
         if isinstance(metadata.get('claims'), list) and claim in metadata['claims']:
+            if page_identity.hidden(page):
+                policy_omitted = True
+                continue
             digest = hashes.get(path)
             if not isinstance(digest, str):
                 raise ValueError('invalid maintenance snapshot hash')
@@ -111,6 +116,10 @@ def trace(vault: Path, records: dict, *, claim: str, pages: dict, hashes: dict, 
     for record in sorted(records.values(), key=lambda x: x['id']):
         if record['kind'] != 'baseline':
             continue
+        if record['page'] in pages and page_identity.hidden(pages[record['page']]):
+            # The ledger record names an excluded page, so none of its reconciliations are shown.
+            policy_omitted = policy_omitted or any(entry['sourceId'] in linked for entry in record['history'])
+            continue
         for entry in record['history']:
             if entry['sourceId'] not in linked:
                 continue
@@ -133,6 +142,8 @@ def trace(vault: Path, records: dict, *, claim: str, pages: dict, hashes: dict, 
               'evidence': evidence, 'observations': observation_rows[:limit],
               'reconciliations': baselines[:limit], 'passages': passages[:limit],
               'truncated': {k: len(v) > limit for k, v in [('observations', observation_rows), ('reconciliations', baselines), ('passages', passages)]}}
+    if policy_omitted:
+        result['policyOmitted'] = True
     result['truncated']['evidence'] = any(count > limit for count in result['relationCounts'].values())
     result['claim']['recordHash'] = 'sha256:' + hashlib.sha256(json.dumps(selected, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
     if 'uncertainty' in selected:

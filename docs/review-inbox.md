@@ -51,6 +51,21 @@ more. A smaller bound never removes items added by an earlier scan, and `list`
 shows all of them, sorted by identity rather than rank. The state format is
 unchanged.
 
+## Retrieval policy
+
+A stored item whose evidence or `support` names a page that is now `no-search` or
+`withdrawn` ([retrieval policy](retrieval-policy.md)) is **withheld**: `list`
+leaves it out and adds `withheld`, the number of such items, and decisions on it
+are refused as unknown or stale. Neither its evidence, reason, ID nor comments
+are printed. The item and its history stay in the state file, and a scan does not
+mark it inactive. If the excluded page was only `support` and the pair is still
+suggested without it, the scan refreshes the item as for any changed signal.
+
+Remove the declaration and the item is listed again. When the page bytes are
+then the same as before, the earlier decision applies without a new scan.
+`items` in scan and decision results counts all stored items. The state format
+is unchanged. Older package versions ignore the declaration and list the item.
+
 ## State and compatibility
 
 The single JSON file is `.vault-meta/lifecycle/review/inbox.json` for

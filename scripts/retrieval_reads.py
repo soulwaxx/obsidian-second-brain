@@ -24,6 +24,10 @@ class ReadLimit(ReadError):
     """An optional caller-supplied read budget was exhausted."""
 
 
+class PageWithdrawn(ReadError):
+    """The page's retrieval policy refuses reads; the message carries nothing from the page."""
+
+
 def _open_dir(parent: int, name: str) -> int:
     try:
         return os.open(name, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0), dir_fd=parent)
@@ -254,6 +258,13 @@ def read_snapshot(vault: Path, page: str, *, budget=None, allow_root_index: bool
             os.close(fd)
 
 
+def _require_readable(source: str) -> None:
+    """Refuse a withdrawn page. Call before any hash comparison, which would let a caller confirm its bytes."""
+    import retrieval_policy  # lazy: read_snapshot's policy-free callers need no validator
+    if not retrieval_policy.readable(source):
+        raise PageWithdrawn("page is withdrawn from retrieval by its x-osb-retrieval declaration")
+
+
 def _line(text: str, offset: int) -> int:
     return sum(match.end() <= offset for match in re.finditer(r"\r\n|\r|\n", text)) + 1
 
@@ -299,9 +310,10 @@ def read_page(vault: Path, page: str, expected_hash: str, *, section: str | None
     if type(max_chars) is not int or not 1 <= max_chars <= MAX_CHARS_LIMIT:
         raise ReadError(f"--max-chars must be between 1 and {MAX_CHARS_LIMIT}")
     raw, digest = read_snapshot(vault, page)
+    source = raw.decode("utf-8", errors="replace")
+    _require_readable(source)
     if digest != expected_hash:
         raise SourceChanged("source hash changed; request a fresh outline/search reference")
-    source = raw.decode("utf-8", errors="replace")
     if section is not None:
         entries = outline_entries(source)
         selected = next((item for item in entries if item["id"] == section), None)
@@ -395,12 +407,13 @@ def outline_page(vault: Path, page: str, *, expected_hash: str | None = None, li
     if offset > 0 and expected_hash is None:
         raise ReadError("outline continuation requires --expected-hash")
     raw, digest = read_snapshot(vault, page)
+    source = raw.decode("utf-8", errors="replace")
+    _require_readable(source)
     if expected_hash is not None:
         if not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
             raise ReadError("--expected-hash must be 64 lowercase hexadecimal characters")
         if digest != expected_hash:
             raise SourceChanged("source hash changed; restart outline pagination")
-    source = raw.decode("utf-8", errors="replace")
     entries = outline_entries(source)
     selected = entries[offset:offset + limit]
     next_offset = offset + len(selected)

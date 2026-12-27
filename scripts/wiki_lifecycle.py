@@ -555,7 +555,9 @@ def index_baseline(vault: Path, indexer) -> dict[str, str] | None:
     except (OSError, ValueError, KeyError, TypeError):
         return None
     hashes = data.get("sourceHashes")
-    return hashes if data.get("projectionScheme") == indexer.projection.SCHEME and isinstance(hashes, dict) else None
+    current = (data.get("projectionScheme") == indexer.projection.SCHEME
+               and data.get("policyScheme") == indexer.retrieval_policy.SCHEME)
+    return hashes if current and isinstance(hashes, dict) else None
 
 
 def load_indexer():

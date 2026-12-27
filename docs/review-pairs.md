@@ -104,3 +104,9 @@ Before, the 1k/2k/4k cases took 0.0499/0.1016/0.2261 s and
 0.93/1.50/2.87 MiB. The baseline was the uncommitted pre-change shared
 checkout, not a retained revision. The deterministic work-budget test, not
 these machine-dependent timings, checks bounded refusal.
+
+## Retrieval policy
+
+Pages that are [not discoverable](retrieval-policy.md) are read only to resolve
+links by path and alias. They have no text, links or metadata in the result and
+are not counted in term weights.

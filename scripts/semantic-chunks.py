@@ -34,6 +34,10 @@ Model migration: when the served cache (``chunks.json``) was built for another m
 works in ``chunks.next.json`` (resumable across runs) and replaces ``chunks.json`` in one atomic publish
 only when every eligible page is indexed. Until then searches keep using the old cache with its own model
 and prompt profile. At most one previous cache exists; the switch consumes it.
+
+Retrieval policy (``retrieval_policy.py``): a page that is not discoverable is never sent for embedding or
+cached, and is not counted as a page to index. ``purge_excluded`` removes it offline from the served and work
+caches (the served cache of a pending migration included); ``excluded_in_cache`` counts what is still held.
 """
 import hashlib
 import json
@@ -45,6 +49,7 @@ import urllib.error
 from pathlib import Path
 
 from module_loading import load_source
+import retrieval_policy
 import retrieval_projection as projection
 import semantic_profiles as profiles
 from loopback_url import open_loopback, validate_loopback_url
@@ -196,6 +201,10 @@ class Deferral(Exception):
 
 class Stopped(Deferral):
     """The caller's ``should_stop`` ended the build; pages not yet indexed are deferred with this reason."""
+
+
+class _Withheld(Exception):
+    """The page being embedded was excluded (or became unreadable) during the build; send nothing more of it."""
 
 
 def _batches(values, size, max_chars):
@@ -707,6 +716,128 @@ def discard_migration(vault):
     return _remove_leftover(_INDEX.safe_output(Path(vault).resolve(), NEXT_CACHE))
 
 
+def _excluded_among(vault, names, known=None):
+    """The cache keys whose live page is not discoverable.
+
+    ``known`` maps already judged pages to whether they are discoverable, which saves reading them again.
+    A key that is not an eligible wiki page is never opened."""
+    found = set()
+    for relative in names:
+        if known is not None and relative in known:
+            if not known[relative]:
+                found.add(relative)
+            continue
+        rel = Path(relative)
+        if rel.is_absolute() or ".." in rel.parts or rel.parts[:1] != ("wiki",):
+            continue
+        path = vault / rel
+        try:
+            if _INDEX.eligible(path, vault) and not retrieval_policy.discoverable(projection.read_source(path)):
+                found.add(relative)
+        except OSError:
+            continue
+    return found
+
+
+def _vanished(vault, names):
+    """The cached wiki pages that no longer exist: removed, moved, or not synced yet."""
+    return {name for name in names if name.startswith("wiki/") and ".." not in name.split("/")
+            and not os.path.lexists(vault / name)}
+
+
+def _excluded_sources(vault):
+    try:
+        texts = (projection.read_source(path) for path in _page_list(vault))
+        return [text for text in texts if not retrieval_policy.discoverable(text)]
+    except OSError:
+        return []
+
+
+def _moved(entry, sources, units):
+    """Whether at least half of a vanished page's cached inputs are in one live excluded page: it was moved there.
+
+    A missing file alone is no evidence: during a partial sync it would empty the cache."""
+    settings = entry.get("settings") if isinstance(entry, dict) else None
+    size = settings.get("maxChars") if isinstance(settings, dict) else None
+    if type(size) is not int or size < 64 or not isinstance(entry.get("inputHashes"), list):
+        return False
+    if size not in units:
+        units[size] = [{sha256(unit["text"]) for unit in text_units(projection.current(source), size)} for source in sources]
+    held = {key for key in entry["inputHashes"] if isinstance(key, str)}
+    return bool(held) and any(2 * len(held & found) >= len(held) for found in units[size])
+
+
+def purge_excluded(vault, excluded=None, output=DEFAULT_CACHE):
+    """Remove non-discoverable pages from the existing caches, offline; return the number removed.
+
+    A page that was moved and then excluded is recognized by its content and also removed from its old path.
+
+    Covers ``output``, the served cache and the migration work file. A cache whose bounded coverage header names
+    no such page is not parsed. ``excluded`` saves the page reads of a caller that already knows the paths."""
+    vault = Path(vault).resolve()
+
+    def among(names):
+        return _excluded_among(vault, names) if excluded is None else excluded & names.keys()
+
+    sources, units = None, {}
+    removed = set()
+    for path in dict.fromkeys(_INDEX.safe_output(vault, name) for name in (output, DEFAULT_CACHE, NEXT_CACHE)):
+        identity = _INDEX.output_identity(path)
+        if identity is None:
+            continue
+        named = read_coverage(path)
+        if named is not None and not among(named):
+            if not _vanished(vault, named):
+                continue
+            sources = _excluded_sources(vault) if sources is None else sources
+            if not sources:
+                continue
+        try:
+            cache = _load_cache(path)
+        except (OSError, ValueError):
+            continue  # unusable: a build replaces or refuses it as it would without a policy
+        pages = cache["pages"]
+        gone = among(pages)
+        if absent := _vanished(vault, pages):
+            sources = _excluded_sources(vault) if sources is None else sources
+            gone |= {name for name in absent if sources and _moved(pages[name], sources, units)}
+        if not gone:
+            continue
+        for relative in gone:
+            del pages[relative]
+            if isinstance(cache.get("coverage"), dict):
+                cache["coverage"].pop(relative, None)
+        pool = cache.get("inputVectors")
+        if isinstance(pool, dict) and isinstance(pool.get("vectors"), dict):
+            # Vectors shared with a remaining page stay.
+            kept = {key for entry in pages.values() if isinstance(entry, dict)
+                    for key in entry.get("inputHashes") or []}
+            pool["vectors"] = {key: vector for key, vector in pool["vectors"].items() if key in kept}
+        publish_cache(vault, cache, path, expected_identity=identity)
+        removed |= gone
+    return len(removed)
+
+
+def excluded_in_cache(vault, known=None):
+    """Excluded or vanished pages still held by the served and work caches, from their coverage headers only; None if unknown.
+
+    Read-only, offline and never a full parse of a cache. ``known`` is as in ``_excluded_among``."""
+    vault = Path(vault).resolve()
+    found = set()
+    for name in (DEFAULT_CACHE, NEXT_CACHE):
+        try:
+            path = _INDEX.safe_output(vault, name)
+            if _INDEX.output_identity(path) is None:
+                continue
+        except (OSError, ValueError):
+            return None
+        named = read_coverage(path)
+        if named is None:
+            return None
+        found |= _excluded_among(vault, named, known) | _vanished(vault, named)
+    return len(found)
+
+
 def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000,
           output=DEFAULT_CACHE, batch_size=DEFAULT_BATCH_SIZE, batch_timeout=DEFAULT_BATCH_TIMEOUT,
           batch_chars=DEFAULT_BATCH_CHARS, prompt=None, should_stop=None):
@@ -720,7 +851,9 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
     ``chunks.next.json``, old cache still serving) or ``complete`` (switched).
     ``should_stop`` is called before each embedding request; once it is true no further request is sent, the
     remaining pages are deferred as ``stopped`` and the progress is published as for any deferral
-    (``stopped`` in the result)."""
+    (``stopped`` in the result).
+    Non-discoverable pages are removed from the existing caches before anything needs the endpoint, and are
+    neither indexed nor deferred."""
     vault = Path(vault).resolve()
     endpoint = local_endpoint(endpoint)
     if not isinstance(model, str) or not model.strip():
@@ -734,6 +867,18 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
     prompt = profiles.prompt_of(prompt)
     scheme = input_scheme(prompt)
     options = _prompt_options(prompt)
+    source_text = {}
+    excluded = set()
+    for path in _page_list(vault):
+        rel = path.relative_to(vault).as_posix()
+        text = projection.read_source(path)
+        if retrieval_policy.discoverable(text):
+            source_text[rel] = text
+        else:
+            excluded.add(rel)
+    if excluded:
+        # Offline, and before the identities of the files are recorded.
+        purge_excluded(vault, excluded, output)
     served = output
     served_identity = _INDEX.output_identity(served)
     work, migrating, initial_identity = served, False, served_identity
@@ -777,11 +922,7 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
     changed = []
     indexed_pages = set()
     reused_pages = set()
-    source_text = {}
-    for path in _page_list(vault):
-        rel = path.relative_to(vault).as_posix()
-        text = projection.read_source(path)
-        source_text[rel] = text
+    for rel, text in source_text.items():
         content_hash = sha256(text)
         prior = existing.get(rel)
         identity_ok = (isinstance(prior, dict) and prior.get("model") == model
@@ -822,16 +963,28 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
                 raise Deferral("unverified-model: installed model identity could not be verified")
             missing = {sha256(value): value for value in inputs if sha256(value) not in pool}
             reused_inputs += len(hashes) - len(missing)
+
+            def before_request(path=vault / rel):
+                try:
+                    if not retrieval_policy.discoverable(projection.read_source(path)):
+                        raise _Withheld
+                except OSError:
+                    raise _Withheld from None
+                return bool(should_stop and should_stop())
+
             if missing:
                 new_vectors, dimension = embed_in_batches(
                     [prompt["document"] + value for value in missing.values()], endpoint, model, batch_size, batch_chars, batch_timeout,
-                    dimension, counted, should_stop)
+                    dimension, counted, before_request)
                 pool.update(zip(missing, new_vectors))
             vectors = [pool[key] for key in hashes]
             items = document_chunks(rel, source_text[rel], vectors, max_chars, target_chars)
         except Deferral as exc:
             stopped = stopped or isinstance(exc, Stopped)
             deferred[rel] = exc.reason
+            continue
+        except _Withheld:
+            deferred[rel] = "source-changed"  # dropped below when the page is now excluded
             continue
         except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
             deferred[rel] = f"page-error: {type(exc).__name__}"
@@ -844,19 +997,26 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
     # publish stale vectors. Removed, retargeted, unreadable, or concurrently changed
     # pages are omitted instead of retaining old evidence.
     current_paths = {path.relative_to(vault).as_posix(): path for path in _page_list(vault)}
-    for rel, entry in list(pages.items()):
+    for rel in set(current_paths) - set(source_text):
+        deferred[rel] = "source-changed"
+    excluded_late = set()
+    for rel in set(pages) | set(deferred):
         path = current_paths.get(rel)
         try:
             if path is None or not _INDEX.eligible(path, vault):
                 raise OSError("source page is no longer eligible")
-            current_hash = sha256(projection.read_source(path))
-            if current_hash != entry.get("contentHash"):
+            source = projection.read_source(path)
+            if not retrieval_policy.discoverable(source):
+                # Neither published nor a deferral, so it does not hold back a migration.
+                pages.pop(rel, None)
+                deferred.pop(rel, None)
+                if rel not in excluded:
+                    excluded_late.add(rel)
+            elif rel in pages and sha256(source) != pages[rel].get("contentHash"):
                 raise OSError("source page changed during semantic build")
         except OSError:
-            pages.pop(rel, None)
-            deferred[rel] = "source-changed"
-    for rel in set(current_paths) - set(source_text):
-        deferred[rel] = "source-changed"
+            if pages.pop(rel, None) is not None:
+                deferred[rel] = "source-changed"
     deferred = dict(sorted(deferred.items()))
     # Omitted pages are deleted; failed or racing changed pages are intentionally absent.
     if digest and model_digest(endpoint, model, timeout) != digest:
@@ -889,6 +1049,8 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
         output = work
         if migrating:
             migration = "in-progress"
+            if excluded_late:
+                purge_excluded(vault, excluded_late)  # the served cache was not rewritten
         elif work == _INDEX.safe_output(vault, DEFAULT_CACHE):
             # The served cache matches the requested identity again: a half-finished migration to another is moot.
             discard_migration(vault)

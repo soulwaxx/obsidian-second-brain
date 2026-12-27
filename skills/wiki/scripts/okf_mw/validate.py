@@ -242,6 +242,52 @@ def _parse_frontmatter_yaml(content: str) -> tuple[dict | None, str | None]:
     return data, None
 
 
+# Optional per-page retrieval exclusion, from the least to the most restrictive value.
+RETRIEVAL_POLICY_KEY = "x-osb-retrieval"
+RETRIEVAL_POLICIES = ("no-recall", "no-search", "withdrawn")
+_POLICY_LINE = re.compile(r"(?im)^[ \t]*[\"']?x-osb-retrieval[\"']?[ \t]*:")
+
+
+def _policy_keys(data: dict) -> list:
+    """Top-level keys that name the policy, misspelled case included."""
+    return [key for key in data if isinstance(key, str) and key.strip().casefold() == RETRIEVAL_POLICY_KEY]
+
+
+def retrieval_policy(content: str) -> str | None:
+    """The page's retrieval policy, or None when it declares none.
+
+    A declaration that cannot be understood (unknown value, wrong key case, invalid or
+    unclosed frontmatter) counts as ``withdrawn``: a typo must not expose the page.
+    The key must be written literally; it is never inferred from other metadata.
+    """
+    if RETRIEVAL_POLICY_KEY not in content.casefold():
+        return None
+    # Every reader must agree, whether or not it opened the page with universal newlines.
+    content = re.sub(r"\r\n?", "\n", content)
+    if not _has_frontmatter_delimiters(content):
+        return None
+    span, _ = _frontmatter_span(content)
+    block = content if span is None else content[span[0]:span[1]]
+    if RETRIEVAL_POLICY_KEY not in block.casefold():
+        return None
+    if span is None:
+        return "withdrawn" if _POLICY_LINE.search(block) else None
+    try:
+        data, error = _parse_frontmatter_yaml(content)
+    except (AttributeError, IndexError, KeyError, TypeError, RecursionError):
+        # PyYAML constructors leak these for invalid explicitly tagged scalars and deep nesting.
+        data, error = None, "invalid frontmatter"
+    if data is None and not error:
+        return None  # an empty block, for example one that only holds comments
+    if error or not isinstance(data, dict):
+        return "withdrawn"
+    keys = _policy_keys(data)
+    if not keys:
+        return None
+    value = data.get(RETRIEVAL_POLICY_KEY)
+    return value if keys == [RETRIEVAL_POLICY_KEY] and value in RETRIEVAL_POLICIES else "withdrawn"
+
+
 def _validate_frontmatter(
     data: object,
     filename: str,
@@ -355,6 +401,11 @@ def _validate_frontmatter(
     _validate_date_field(errors, data, "stale_after", strict=strict)
     _validate_tags(errors, data)
     _validate_timestamp(errors, data)
+    policy_keys = _policy_keys(data)
+    if policy_keys and (policy_keys != [RETRIEVAL_POLICY_KEY] or data[RETRIEVAL_POLICY_KEY] not in RETRIEVAL_POLICIES):
+        errors.append({"field": RETRIEVAL_POLICY_KEY,
+                       "message": f"'{RETRIEVAL_POLICY_KEY}' must be one of {', '.join(RETRIEVAL_POLICIES)}; "
+                       "until it is corrected the page is treated as withdrawn"})
     if strict:
         # v0.3 only: a v0.2 vault may hold any value under these extension-shaped keys.
         if not _blank(data.get("superseded_by")):
