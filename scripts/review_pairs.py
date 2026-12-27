@@ -1,0 +1,204 @@
+"""Bounded offline candidate pairs and hash-bound current evidence, not judgments."""
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+import math
+from pathlib import Path
+import posixpath
+
+import maintenance
+import maintenance_consolidation
+import obsidian_compat
+import review_outdated
+import retrieval_projection
+import retrieval_reads
+import retrieval_tokenizer
+import wiki_catalog
+
+MAX_PAGES = 1000
+MAX_PASSAGE = 3000
+MAX_TERMS = 128
+MAX_POSTING = 64
+MAX_CONTEXT_POSTING = 64
+MAX_PAIRS = 5000
+MAX_EDGES = 20000
+MAX_LINK_WORK = 100_000_000
+_STOP = frozenset('the a an and or to of in on for is are was were be been with this that it as by from at not no'.split())
+
+
+
+def _link_scan_work(text):
+    """Conservative whole-page budget for parser restarts and prefix scans.
+
+    Markdown links can cross lines; each opening bracket can restart a scan
+    over the entire source. Charge for the whole source on each restart, plus
+    the possible interactions between links. This is a work proxy, not a timer.
+    """
+    brackets = text.count('[')
+    return len(text) * (3 * brackets + 1) + brackets * brackets
+
+
+def _passage_link_keys(page, start, end):
+    """Find complete, single-line body links wholly inside source coordinates."""
+    markdown = set()
+    wiki = set()
+    line_number = 1
+    for line_start, line_end in retrieval_reads._lines(page.masked):
+        line = page.masked[line_start:line_end]
+        if line_start >= start and line_end <= end:
+            for destination, _, offset, _, syntax in obsidian_compat._markdown_links(
+                    line, line_number, line_start, 'body'):
+                markdown.add((syntax, destination, offset))
+            for match in maintenance.LINT._WIKILINK_RE.finditer(line):
+                target = maintenance.LINT._wikilink_target(match.group('body'))
+                syntax = 'embed' if match.group('embed') else 'wikilink'
+                wiki.add((line_number, target, syntax))
+        line_number += line.count('\n')
+    return markdown, wiki
+
+
+def pairs(vault: Path) -> list[tuple[dict, dict]]:
+    """Return deterministic candidate pairs, or raise ValueError on a resource limit.
+
+    Evidence is a bounded first body passage in the current projection. Links are
+    resolved against all eligible pages, not just that passage.
+    """
+    vault = Path(vault).resolve(strict=True)
+    paths, offset, snapshot = [], 0, None
+    while True:
+        result = wiki_catalog.catalog(vault, limit=100, offset=offset, expected_snapshot=snapshot)
+        snapshot = result['snapshot']
+        paths.extend(result['paths'])
+        if len(paths) > MAX_PAGES:
+            raise ValueError('review page limit exceeded')
+        continuation = result['continuation']
+        if not continuation:
+            break
+        offset = continuation['offset']
+
+    budget = maintenance.Budget()
+    lint = maintenance.LINT
+    validator = lint.validator_module()
+    data, parsed = {}, {}
+    link_work = 0
+    for path in paths:
+        raw, digest = retrieval_reads.read_snapshot(vault, path, budget=budget)
+        text = raw.decode('utf-8')
+        fm = lint._parse_frontmatter(text)
+        metadata = maintenance._metadata(text, validator)
+        aliases = []
+        for key in ('alias', 'aliases'):
+            value = metadata.get(key)
+            if isinstance(value, str):
+                aliases.append(value)
+            elif isinstance(value, list):
+                aliases.extend(x for x in value if isinstance(x, str))
+        if not fm.aliases and aliases:
+            fm = lint._Frontmatter(fm.present, fm.fields, tuple(sorted(set(aliases))), fm.end_offset)
+        current = retrieval_projection.current(text)
+        body = current[fm.end_offset:]
+        start = fm.end_offset
+        while start < len(current) and current[start].isspace():
+            start += 1
+        end = min(len(current), start + MAX_PASSAGE)
+        link_work += _link_scan_work(current)
+        if link_work > MAX_LINK_WORK:
+            raise ValueError('review link scan work limit exceeded')
+        masked = ''.join(c if c in '\r\n' else ' ' for c in current[:fm.end_offset]) + maintenance_consolidation.mask_examples(body)
+        parsed[path] = lint._Page(path, vault / path, current, masked, fm, frozenset(), frozenset(), True)
+        data[path] = {'page': path, 'text': current[start:end], 'prose': masked[start:end],
+                      'readRef': {'page': path, 'expectedHash': digest, 'start': start, 'end': end, 'view': 'current'},
+                      'metadata': metadata, 'links': set(), 'passageLinks': set()}
+
+    resolver = lint._Resolver([lint._Target(p, vault / p, parsed[p]) for p in paths], 'wiki')
+    edges = set()
+    for path in paths:
+        authored, _ = obsidian_compat._authored_links(parsed[path])
+        ref = data[path]['readRef']
+        markdown_keys, wiki_keys = _passage_link_keys(parsed[path], ref['start'], ref['end'])
+        for item in authored:
+            link = item['resolver_link']
+            if link.markdown_relative and link.file_part.startswith(('./', '../')):
+                relative = posixpath.normpath(posixpath.join(posixpath.dirname(path), link.file_part))
+                targets = resolver._exact(relative) if relative.startswith('wiki/') else []
+            else:
+                targets = resolver.resolve(link)
+            if len(targets) == 1 and targets[0].path in data and targets[0].path != path:
+                target = targets[0].path
+                data[path]['links'].add(target)
+                if item['area'] == 'body':
+                    if item['syntax'] in {'markdown-link', 'markdown-embed'}:
+                        in_passage = (item['syntax'], item['destination'], item['offset']) in markdown_keys
+                    else:
+                        in_passage = (item['line'], item['destination'], item['syntax']) in wiki_keys
+                    if in_passage:
+                        data[path]['passageLinks'].add(target)
+                edges.add(tuple(sorted((path, target))))
+                if len(edges) > MAX_EDGES:
+                    raise ValueError('review link edge limit exceeded')
+
+    # Successor metadata is not necessarily a Markdown link. Resolve it once per
+    # page using the same canonicalization as the outdated classifier.
+    for path in paths:
+        target = review_outdated.successor(data[path])
+        if target in data and target != path:
+            edges.add(tuple(sorted((path, target))))
+            if len(edges) > MAX_EDGES:
+                raise ValueError('review link edge limit exceeded')
+
+    # Empty passages cannot be selected by the hash-bound read API. Keep such
+    # pages in the graph as context, but never return them as evidence.
+    eligible = {path for path in paths if data[path]['text'].strip()}
+
+    # Sparse corpus-weighted term overlap; frequent terms do not generate pairs.
+    documents = {}
+    postings = defaultdict(list)
+    for path in paths:
+        if path not in eligible:
+            continue
+        counts = Counter(t for t in retrieval_tokenizer.tokens(data[path]['prose']) if len(t) > 2 and t not in _STOP)
+        terms = sorted(counts, key=lambda t: (-counts[t], t))[:MAX_TERMS]
+        documents[path] = set(terms)
+        for term in terms:
+            postings[term].append(path)
+    scores = defaultdict(float)
+    for term, members in postings.items():
+        if len(members) < 2 or len(members) > MAX_POSTING:
+            continue
+        weight = math.log((len(paths) + 1) / (len(members) + 1)) + 1
+        for i, left in enumerate(members):
+            for right in members[i + 1:]:
+                scores[(left, right)] += weight
+    for edge in edges:
+        if edge[0] in eligible and edge[1] in eligible:
+            scores[edge] += 1
+
+    # A shared, explicitly linked concept is second-order context: the two
+    # sources need neither lexical overlap nor a direct link to one another.
+    # Skip popular targets rather than expanding an unbounded hub clique.
+    context = defaultdict(list)
+    for path in paths:
+        if path in eligible:
+            for target in sorted(data[path]['links']):
+                context[target].append(path)
+    for members in context.values():
+        if len(members) < 2 or len(members) > MAX_CONTEXT_POSTING:
+            continue
+        weight = math.log((len(paths) + 1) / (len(members) + 1)) + 1
+        for i, left in enumerate(members):
+            for right in members[i + 1:]:
+                scores[(left, right)] += weight
+    ranked = sorted(scores, key=lambda pair: (-scores[pair] / math.sqrt(max(1, len(documents[pair[0]]) * len(documents[pair[1]]))), pair))[:MAX_PAIRS]
+
+    # Refuse a changed source or inventory rather than publish stale evidence.
+    wiki_catalog.catalog(vault, limit=1, expected_snapshot=snapshot)
+    for path in paths:
+        raw, digest = retrieval_reads.read_snapshot(vault, path, budget=budget)
+        ref = data[path]['readRef']
+        if digest != ref['expectedHash']:
+            raise ValueError('wiki changed during review scan')
+        projected = retrieval_projection.current(raw.decode('utf-8'))
+        if projected[ref['start']:ref['end']] != data[path]['text']:
+            raise ValueError('review evidence changed during scan')
+    wiki_catalog.catalog(vault, limit=1, expected_snapshot=snapshot)
+    return [(data[left], data[right]) for left, right in ranked]

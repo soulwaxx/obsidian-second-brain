@@ -291,6 +291,8 @@ pulls, or pushes.
 
 ## Query and diagnose
 
+An explicit offline `obsidian-second-brain review scan --vault "$VAULT" --json` suggests passage pairs for human review; suggestions are not factual findings and never authorize edits. See [review](docs/review.md).
+
 For a read-only advisory structural report, run `obsidian-second-brain maintenance --vault "$VAULT" --json` through the CLI; it is not an MCP or Pi tool. Review findings rather than treating them as automatic edits. Prefer consolidating current knowledge in canonical pages over appending unbounded dated updates. Explicit, reviewed opt-in frontmatter corrections are part of the existing `okf-upgrade` workflow, never automatic. See [maintenance](docs/maintenance.md) and [frontmatter corrections](docs/maintenance-autofix.md).
 
 When search misses or has no index, `wiki_catalog` lists visible page paths directly from disk, independently of generated indexes. Narrow by directory prefix and follow its snapshot-bound continuation; a scan-limit error is not proof of absence. The CLI equivalent is `catalog --vault <absolute-vault-root> --json`. See [the catalog contract](docs/pi-tools.md).

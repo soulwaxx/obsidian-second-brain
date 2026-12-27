@@ -11,6 +11,7 @@ Every observation must bind to the resolved vault, exact source/destination, and
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_left
 import hashlib
 import json
 import posixpath
@@ -81,6 +82,7 @@ def _metadata_markdown_links(value: str, offset: int, line: int) -> list[tuple[s
 def _markdown_links(text: str, line: int, offset: int, area: str) -> list[tuple[str, int, int, str, str]]:
     """Parse inline Markdown links with balanced labels/destinations and escapes."""
     found = []
+    newlines = [index for index, char in enumerate(text) if char == "\n"]
     i = 0
     while i < len(text):
         if text[i] != "[":
@@ -149,7 +151,7 @@ def _markdown_links(text: str, line: int, offset: int, area: str) -> list[tuple[
                 dest_end += 1
         destination = text[dest_start:dest_end]
         if destination and not re.match(r"^(?:[A-Za-z][A-Za-z0-9+.-]*:|//)", destination):
-            found.append((destination, line + text.count("\n", 0, dest_start), offset + dest_start, area, "markdown-embed" if embedded else "markdown-link"))
+            found.append((destination, line + bisect_left(newlines, dest_start), offset + dest_start, area, "markdown-embed" if embedded else "markdown-link"))
         i = k
     return found
 
@@ -180,11 +182,14 @@ def _authored_links(page: lint._Page) -> tuple[list[dict[str, Any]], list[str]]:
     fm_links, has_fm = _frontmatter_links(page.text)
     body_links = _markdown_links(page.masked, 1, 0, "body")
     parsed = lint._parse_links(page)
-    embeds = [link for link in parsed if link.syntax == "markdown-embed"]
+    embeds = {}
+    for link in parsed:
+        if link.syntax == "markdown-embed":
+            embeds.setdefault((link.line, link.target), link)
     for dest, line, start, area, syntax in fm_links + body_links:
         resolver_link = _markdown_resolver_link(page, dest, line, syntax)
         if area == "body" and syntax == "markdown-embed":
-            resolver_link = next((link for link in embeds if link.line == line and link.target == resolver_link.target), resolver_link)
+            resolver_link = embeds.get((line, resolver_link.target), resolver_link)
         links.append({"destination": dest, "line": line, "offset": start, "area": area, "syntax": syntax, "resolver_link": resolver_link})
     for item in parsed:
         if item.syntax.startswith("wiki") or item.syntax == "embed":
