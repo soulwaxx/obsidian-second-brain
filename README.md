@@ -297,6 +297,8 @@ CLI-only `evidence identity|impact|trace|explain|neighbors|premises` reports ins
 
 `evidence neighbors --page wiki/example.md` lists nearby pages over links, dependencies, supersession and shared evidence; proximity is not support. `evidence premises` lists pages whose declared dependencies changed, went missing or were retired, so that someone can review them; it edits nothing and does not judge their conclusions. See [neighbors](docs/evidence-neighbors.md) and [premises](docs/evidence-premises.md).
 
+`obsidian-second-brain changes create --name before-review --vault "$VAULT" --json` records content hashes of the wiki pages, and `changes since --name before-review` later lists added, modified, deleted and moved pages, however they were edited. It is CLI-only, needs no Git repository and stores no page text. See [checkpoints and changes](docs/changes.md).
+
 For a read-only advisory structural report, run `obsidian-second-brain maintenance --vault "$VAULT" --json` through the CLI; it is not an MCP or Pi tool. Review findings rather than treating them as automatic edits. Prefer consolidating current knowledge in canonical pages over appending unbounded dated updates. Explicit, reviewed opt-in frontmatter corrections are part of the existing `okf-upgrade` workflow, never automatic. See [maintenance](docs/maintenance.md) and [frontmatter corrections](docs/maintenance-autofix.md).
 
 When search misses or has no index, `wiki_catalog` lists visible page paths directly from disk, independently of generated indexes. Narrow by directory prefix and follow its snapshot-bound continuation; a scan-limit error is not proof of absence. The CLI equivalent is `catalog --vault <absolute-vault-root> --json`. See [the catalog contract](docs/pi-tools.md).
