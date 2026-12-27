@@ -486,6 +486,37 @@ class RetrievalReadTests(unittest.TestCase):
         self.assertEqual(human_error.stdout, "")
         self.assertIn("--start", human_error.stderr)
 
+    def test_listings_are_reused_only_when_opted_in(self):
+        self.page.write_text("page")
+
+        class Budget:
+            entries, bytes_left = 0, 1024
+
+            def entry(self):
+                self.entries += 1
+
+            def file_size(self, size):
+                pass
+
+            def consume(self, size):
+                pass
+
+        for budget, method in ((None, "listdir"), (Budget(), "scandir")):
+            with self.subTest(method=method), patch.object(reads.os, method, wraps=getattr(os, method)) as scan:
+                for _ in range(2):
+                    reads.read_snapshot(self.vault, "wiki/example.md", budget=budget)
+                # Vault root and wiki/, before and after each read.
+                self.assertEqual(scan.call_count, 8)
+        budget = Budget()
+        listings = reads.DirectoryListings(budget)
+        with patch.object(reads.os, "scandir", wraps=os.scandir) as scan:
+            first = reads.read_snapshot(self.vault, "wiki/example.md", budget=budget, listings=listings)
+            self.assertEqual(reads.read_snapshot(self.vault, "wiki/example.md", budget=budget, listings=listings), first)
+            self.assertEqual(scan.call_count, 2)
+            listings.verify(self.vault)
+            self.assertEqual(scan.call_count, 4)
+        self.assertEqual(budget.entries, 2 * (len(os.listdir(self.vault)) + len(os.listdir(self.vault / "wiki"))))
+
     def test_outline_pagination_requires_hash_and_detects_drift(self):
         self.page.write_text("# one\n# two\n# three\n")
         first = reads.outline_page(self.vault, "wiki/example.md", limit=1)

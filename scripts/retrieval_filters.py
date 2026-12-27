@@ -114,6 +114,7 @@ class VerifiedPredicate:
     def __init__(self, vault, filters, hashes=None):
         self.vault, self.filters, self.hashes = vault, filters, hashes
         self.budget = search_lifecycle.Budget()
+        self.listings = reads.DirectoryListings(self.budget)
         self.cache = {}
 
     def __call__(self, page):
@@ -124,7 +125,7 @@ class VerifiedPredicate:
             if len(self.cache) >= MAX_CANDIDATES:
                 raise FilterError('filter candidate budget exhausted')
             try:
-                raw, digest = reads.read_snapshot(self.vault, page, budget=self.budget)
+                raw, digest = reads.read_snapshot(self.vault, page, budget=self.budget, listings=self.listings)
             except reads.ReadLimit as exc:
                 kind = 'directory entry' if 'directory' in str(exc) else 'byte'
                 raise FilterError(f'filter {kind} budget exhausted') from None
@@ -134,3 +135,12 @@ class VerifiedPredicate:
                 raise FilterError('filtered source differs from index')
             self.cache[page] = (matches(self.filters, page, raw.decode('utf-8', errors='replace')), digest)
         return self.cache[page][0]
+
+    def verify_listings(self):
+        """Call after the last predicate use; reused listings must still match the directories."""
+        try:
+            self.listings.verify(self.vault)
+        except reads.ReadLimit:
+            raise FilterError('filter directory entry budget exhausted') from None
+        except (OSError, ValueError):
+            raise FilterError('filtered directory changed during search') from None

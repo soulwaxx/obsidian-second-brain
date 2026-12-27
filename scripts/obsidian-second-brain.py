@@ -1218,8 +1218,10 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
             end = lines[line_end - 1][1]
             item.update(reference(rel.as_posix(), "raw" if date_match else "current", start, end, source_text))
             safe.append(item)
-        if predicate is not None and any(item.get("sourceHash") != predicate.cache[item["path"]][1] for item in safe):
-            raise retrieval_filters.FilterError("filtered source changed during search")
+        if predicate is not None:
+            if any(item.get("sourceHash") != predicate.cache[item["path"]][1] for item in safe):
+                raise retrieval_filters.FilterError("filtered source changed during search")
+            predicate.verify_listings()
         # Validate the parsed snapshot only after ranking and reading excerpts. A cache
         # replacement/deletion makes reusing that snapshot unsafe even if sources match.
         freshness_state = freshness(data, vault)
