@@ -15,7 +15,8 @@ import maintenance
 import retrieval_reads
 import wiki_lifecycle
 
-KINDS = {'duplicate', 'contradiction', 'outdated', 'relationship'}
+# ``compare`` candidates get identities here; the CLI never adds them to the inbox.
+KINDS = {'duplicate', 'contradiction', 'outdated', 'relationship', 'compare'}
 MAX_BYTES = 16 * 1024 * 1024
 NAME = 'inbox.json'
 

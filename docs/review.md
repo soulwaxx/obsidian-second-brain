@@ -2,7 +2,7 @@
 
 `obsidian-second-brain review scan --vault /absolute/vault --json` explicitly scans current passages and proposes pairs for human review. This is CLI-only, local and offline; it makes no factual determination and never edits wiki pages. Suggestions can be wrong or incomplete. A missing suggestion is not evidence that no issue exists. Inspect both hash-bound `evidence` read references before acting. Results are bounded; limit failures are refusals, not complete reports.
 
-Kinds are `duplicate`, `contradiction`, `outdated`, and `relationship`. See [pair selection](review-pairs.md), [duplicate](review-duplicate.md), [contradiction](review-contradiction.md), [outdated](review-outdated.md), and [relationship](review-relationship.md) for heuristic limitations. Each result includes a stable identity by kind and page paths. Its evidence revision binds the current passage references and the suggestion signal; relationship candidates also include sorted canonical shared passage-link targets in `support`. A change in the signal or supporting targets makes previous classifications and inbox decisions stale even if the two passage references are unchanged.
+Kinds are `duplicate`, `contradiction`, `outdated`, and `relationship`. A separate list of each page's nearest pages, for finding rewritten duplicates and conflicting pages by reading them, is shown only with `--kind compare`: see [compare list](review-compare.md). See [pair selection](review-pairs.md), [duplicate](review-duplicate.md), [contradiction](review-contradiction.md), [outdated](review-outdated.md), and [relationship](review-relationship.md) for heuristic limitations. Each result includes a stable identity by kind and page paths. Its evidence revision binds the current passage references and the suggestion signal; relationship candidates also include sorted canonical shared passage-link targets in `support`. A change in the signal or supporting targets makes previous classifications and inbox decisions stale even if the two passage references are unchanged.
 
 Optional `--classifications /path/to/labels.json` attaches caller-provided labels; it is not an inference service. The UTF-8 JSON file must be a regular file (symlinks are refused) and is a bounded array of `{ "id": "...", "evidenceHash": "...", "label": "relevant" }`; labels are `relevant`, `irrelevant`, or `abstain`. Unknown, duplicate or stale bindings refuse the request. See [classifications](review-classify.md).
 
@@ -19,7 +19,7 @@ obsidian-second-brain review scan --vault /path/to/vault --prefix wiki/concepts 
 ```
 
 - `--limit N`: at most N candidates, 1 to 10000.
-- `--kind`: one of the four kinds.
+- `--kind`: one of the four kinds, or `compare` for the [compare list](review-compare.md) (not accepted by `review inbox scan`).
 - `--page PATH`: candidates where either page is this vault-relative page.
 - `--prefix DIR`: candidates where at least one page is under this wiki directory.
 

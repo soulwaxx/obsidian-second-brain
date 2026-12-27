@@ -34,6 +34,8 @@ requires nonempty text; comments are not decisions.
 obsidian-second-brain review inbox scan --vault /path/to/vault --limit 50 --json
 ```
 
+`--kind compare` is refused; see the [compare list](review-compare.md).
+
 The options limit only which **new** proposals are added. Every candidate is
 still generated and every stored item is refreshed from that full set, exactly
 as by a scan without options: an item outside the bound or scope stays active

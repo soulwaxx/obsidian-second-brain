@@ -104,15 +104,12 @@ def _usefulness(ranked, data, documents, postings):
     return result
 
 
-def pairs(vault: Path, *, stats: dict | None = None) -> list[tuple[dict, dict]]:
-    """Return deterministic candidate pairs, or raise ValueError on a resource limit.
+def read_pages(vault: Path):
+    """Read every eligible page of a resolved vault within the scan limits.
 
-    Evidence is a bounded first body passage in the current projection. Links are
-    resolved against all eligible pages, not just that passage. A ``stats``
-    dictionary receives ``usefulness`` per returned pair of paths and
-    ``pairLimitReached``; it does not change the pairs or their order.
+    Returns ``(paths, snapshot, budget, data, parsed)``; call ``verify_pages``
+    before publishing anything derived from them.
     """
-    vault = Path(vault).resolve(strict=True)
     paths, offset, snapshot = [], 0, None
     while True:
         result = wiki_catalog.catalog(vault, limit=100, offset=offset, expected_snapshot=snapshot)
@@ -158,7 +155,34 @@ def pairs(vault: Path, *, stats: dict | None = None) -> list[tuple[dict, dict]]:
         data[path] = {'page': path, 'text': current[start:end], 'prose': masked[start:end],
                       'readRef': {'page': path, 'expectedHash': digest, 'start': start, 'end': end, 'view': 'current'},
                       'metadata': metadata, 'links': set(), 'passageLinks': set()}
+    return paths, snapshot, budget, data, parsed
 
+
+def verify_pages(vault: Path, paths, snapshot, budget, data) -> None:
+    """Refuse a changed source or inventory rather than publish stale evidence."""
+    wiki_catalog.catalog(vault, limit=1, expected_snapshot=snapshot)
+    for path in paths:
+        raw, digest = retrieval_reads.read_snapshot(vault, path, budget=budget)
+        ref = data[path]['readRef']
+        if digest != ref['expectedHash']:
+            raise ValueError('wiki changed during review scan')
+        projected = retrieval_projection.current(raw.decode('utf-8'))
+        if projected[ref['start']:ref['end']] != data[path]['text']:
+            raise ValueError('review evidence changed during scan')
+    wiki_catalog.catalog(vault, limit=1, expected_snapshot=snapshot)
+
+
+def pairs(vault: Path, *, stats: dict | None = None) -> list[tuple[dict, dict]]:
+    """Return deterministic candidate pairs, or raise ValueError on a resource limit.
+
+    Evidence is a bounded first body passage in the current projection. Links are
+    resolved against all eligible pages, not just that passage. A ``stats``
+    dictionary receives ``usefulness`` per returned pair of paths and
+    ``pairLimitReached``; it does not change the pairs or their order.
+    """
+    vault = Path(vault).resolve(strict=True)
+    paths, snapshot, budget, data, parsed = read_pages(vault)
+    lint = maintenance.LINT
     resolver = lint._Resolver([lint._Target(p, vault / p, parsed[p]) for p in paths], 'wiki')
     edges = set()
     for path in paths:
@@ -239,17 +263,7 @@ def pairs(vault: Path, *, stats: dict | None = None) -> list[tuple[dict, dict]]:
                 scores[(left, right)] += weight
     ranked = sorted(scores, key=lambda pair: (-scores[pair] / math.sqrt(max(1, len(documents[pair[0]]) * len(documents[pair[1]]))), pair))[:MAX_PAIRS]
 
-    # Refuse a changed source or inventory rather than publish stale evidence.
-    wiki_catalog.catalog(vault, limit=1, expected_snapshot=snapshot)
-    for path in paths:
-        raw, digest = retrieval_reads.read_snapshot(vault, path, budget=budget)
-        ref = data[path]['readRef']
-        if digest != ref['expectedHash']:
-            raise ValueError('wiki changed during review scan')
-        projected = retrieval_projection.current(raw.decode('utf-8'))
-        if projected[ref['start']:ref['end']] != data[path]['text']:
-            raise ValueError('review evidence changed during scan')
-    wiki_catalog.catalog(vault, limit=1, expected_snapshot=snapshot)
+    verify_pages(vault, paths, snapshot, budget, data)
     if stats is not None:
         stats['usefulness'] = _usefulness(ranked, data, documents, postings)
         stats['pairLimitReached'] = len(scores) > MAX_PAIRS

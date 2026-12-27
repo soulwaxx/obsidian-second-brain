@@ -11,6 +11,8 @@ import sys
 MAX_PAIRS = 10000
 MAX_CANDIDATES = 10000
 KINDS = ('duplicate', 'contradiction', 'outdated', 'relationship')
+# Listed only when requested: ``compare`` is never part of a scan without --kind compare.
+ALL_KINDS = (*KINDS, 'compare')
 
 
 class Parser(argparse.ArgumentParser):
@@ -18,7 +20,8 @@ class Parser(argparse.ArgumentParser):
         raise ValueError(message)
 
 
-def scan(vault, classifications=None, *, stats=None):
+def scan(vault, classifications=None, *, stats=None, compare=False):
+    """Return the advisory candidates, or with ``compare`` only the nearest-page list."""
     import review_pairs
     import review_inbox
     import review_classify
@@ -27,10 +30,17 @@ def scan(vault, classifications=None, *, stats=None):
     import review_outdated
     import review_relationship
 
-    pairs = review_pairs.pairs(vault) if stats is None else review_pairs.pairs(vault, stats=stats)
+    candidates, pairs = [], []
+    if compare:
+        import review_compare
+        # At most MAX_PAGES * NEIGHBOURS pairs, so within both limits below.
+        candidates = [review_inbox.identify({'kind': 'compare', 'reason': review_compare.REASON,
+                                             'evidence': [left['readRef'], right['readRef']]})
+                      for left, right in review_compare.pairs(vault, stats=stats)]
+    else:
+        pairs = review_pairs.pairs(vault) if stats is None else review_pairs.pairs(vault, stats=stats)
     if not isinstance(pairs, list) or len(pairs) > MAX_PAIRS:
         raise ValueError('review pair limit exceeded or invalid pairs')
-    candidates = []
     for left, right in pairs:
         if left['page'] == right['page']:
             raise ValueError('review pair must contain distinct pages')
@@ -68,7 +78,7 @@ def select(candidates, stats, *, limit=None, kind=None, page=None, prefix=None):
                if (kind is None or c['kind'] == kind)
                and (page is None or page in paths(c))
                and (prefix is None or any(path.startswith(prefix + '/') for path in paths(c)))]
-    matched.sort(key=lambda c: (KINDS.index(c['kind']), -stats['usefulness'][paths(c)], c['id']))
+    matched.sort(key=lambda c: (ALL_KINDS.index(c['kind']), -stats['usefulness'][paths(c)], c['id']))
     chosen = matched[:limit]
     return chosen, {'total': len(matched), 'truncated': len(chosen) < len(matched),
                     'pairLimitReached': stats['pairLimitReached']}
@@ -114,7 +124,7 @@ def main(argv, *, config_path, resolve_vault, load_config, state_agreement):
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--classifications')
     parser.add_argument('--limit', type=int, help='return at most this many ranked candidates')
-    parser.add_argument('--kind', choices=KINDS)
+    parser.add_argument('--kind', choices=ALL_KINDS, help='compare (nearest pages) is listed only when named here')
     parser.add_argument('--page', help='only candidates with this vault-relative page')
     parser.add_argument('--prefix', help='only candidates with a page under this wiki directory')
     try:
@@ -127,6 +137,10 @@ def main(argv, *, config_path, resolve_vault, load_config, state_agreement):
                   if (value := getattr(args, name)) is not None}
         if bounds and not (args.command == 'scan' or args.command == 'inbox' and remaining == ['scan']):
             raise ValueError('--limit, --kind, --page and --prefix are only valid for scan and inbox scan')
+        compare = args.kind == 'compare'
+        if compare and args.command == 'inbox':
+            # A later inbox scan refreshes from the ordinary candidates and would deactivate these items.
+            raise ValueError('--kind compare is not supported by the review inbox; use review scan --kind compare')
         config, error = load_config(config_path(args.config))
         if error:
             raise ValueError('invalid selected integration config: ' + error)
@@ -139,7 +153,7 @@ def main(argv, *, config_path, resolve_vault, load_config, state_agreement):
             _check_bounds(bounds)
         if args.command == 'scan':
             labels = _classifications(args.classifications) if args.classifications else None
-            candidates, summary = scan(vault, labels, stats=stats), {}
+            candidates, summary = scan(vault, labels, stats=stats, compare=compare), {}
             if bounds:
                 candidates, summary = select(candidates, stats, **bounds)
             output = {'operation': 'review scan', 'advisory': True, 'candidates': candidates, **summary}

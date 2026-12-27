@@ -23,24 +23,34 @@ def paths(candidate):
     return tuple(ref["page"] for ref in candidate["evidence"])
 
 
+def load_fixture():
+    """Return the pages, a filter for pairs of the selected projects, and their labels."""
+    pages = json.loads((FIXTURE / "pages.json").read_text(encoding="utf-8"))
+    projects = {path: yaml.safe_load(text.split("---", 2)[1]).get("project") for path, text in pages.items()}
+
+    def selected(pair):
+        return "all" in PROJECTS or all(projects[path] in PROJECTS for path in pair)
+
+    # Unselected labels are dropped before any counting or printing.
+    labels = {(row["kind"], tuple(row["pages"])): row["label"]
+              for row in json.loads((FIXTURE / "labels.json").read_text(encoding="utf-8"))
+              if selected(row["pages"])}
+    return pages, selected, labels
+
+
+def write_vault(vault, pages):
+    for path, text in pages.items():
+        (vault / path).parent.mkdir(parents=True, exist_ok=True)
+        (vault / path).write_text(text, encoding="utf-8")
+
+
 class ReviewVolumeExperimentTests(unittest.TestCase):
     def test_existing_and_ranked_order(self):
         """Score only pairs whose two pages belong to the selected projects ("all": every pair)."""
-        pages = json.loads((FIXTURE / "pages.json").read_text(encoding="utf-8"))
-        projects = {path: yaml.safe_load(text.split("---", 2)[1]).get("project") for path, text in pages.items()}
-
-        def selected(pair):
-            return "all" in PROJECTS or all(projects[path] in PROJECTS for path in pair)
-
-        # Unselected labels are dropped before any counting or printing.
-        labels = {(row["kind"], tuple(row["pages"])): row["label"]
-                  for row in json.loads((FIXTURE / "labels.json").read_text(encoding="utf-8"))
-                  if selected(row["pages"])}
+        pages, selected, labels = load_fixture()
         with tempfile.TemporaryDirectory() as tmp:
             vault = Path(tmp)
-            for path, text in pages.items():
-                (vault / path).parent.mkdir(parents=True, exist_ok=True)
-                (vault / path).write_text(text, encoding="utf-8")
+            write_vault(vault, pages)
             # The whole fixture is scanned so that corpus statistics stay realistic.
             stats = {}
             candidates = wiki_review.scan(vault, stats=stats)
@@ -70,6 +80,21 @@ class ReviewVolumeExperimentTests(unittest.TestCase):
         print(json.dumps(report, indent=1))
         self.assertEqual({(c["kind"], paths(c)) for c in ranked},
                          {(c["kind"], paths(c)) for c in candidates})
+
+    def test_compare_list(self):
+        """Size of the nearest-page list and the useful pairs in it; the scan uses every page."""
+        pages, selected, labels = load_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp)
+            write_vault(vault, pages)
+            listed = {paths(c) for c in wiki_review.scan(vault, stats={}, compare=True)}
+        report = {"projects": PROJECTS, "pages": len(pages),
+                  "compareList": {"selected": sum(map(selected, listed)), "overall": len(listed)}, "kinds": {}}
+        for kind in ("duplicate", "contradiction", "outdated"):
+            useful = {pair for (k, pair), label in labels.items() if k == kind and label == "useful"}
+            report["kinds"][kind] = {"labeledUseful": len(useful), "listed": len(useful & listed),
+                                     "missed": sorted(useful - listed)}
+        print(json.dumps(report, indent=1))
 
 
 if __name__ == "__main__":
