@@ -50,30 +50,42 @@ class Budget:
         self.bytes_left -= size
 
 
-def _metadata(text, validator):
+def _metadata(text, validator, *, strict=False):
     meta, error = validator._parse_frontmatter_yaml(text)
     if not error:
+        if strict and meta is not None and not isinstance(meta, dict):
+            raise ValueError("frontmatter must be a mapping")
         return meta if isinstance(meta, dict) else {}
+    if strict and not validator._has_frontmatter_delimiters(text):
+        return {}
     # Invalid unquoted YAML timestamps raise during construction. Retry with
     # the same duplicate-key-safe loader but retain timestamp scalars as text;
     # malformed YAML and all other invalid values still fail closed.
     span, span_error = validator._frontmatter_span(text)
     if span_error:
+        if strict:
+            raise ValueError("invalid frontmatter: " + span_error)
         return {}
     source = text[span[0]:span[1]]
     if re.search(r"(?m)^\.\.\.[ \t]*(?:\r?\n|$)", source):
+        if strict:
+            raise ValueError("invalid frontmatter document end marker")
         return {}
     class TimestampTextLoader(validator._UniqueKeyLoader):
         pass
     TimestampTextLoader.add_constructor("tag:yaml.org,2002:timestamp", lambda loader, node: loader.construct_scalar(node))
     try:
         meta = validator.yaml.load(source, Loader=TimestampTextLoader)
-    except (validator.yaml.YAMLError, ValueError):
+    except (validator.yaml.YAMLError, ValueError) as exc:
+        if strict:
+            raise ValueError("invalid frontmatter") from exc
         return {}
+    if strict and meta is not None and not isinstance(meta, dict):
+        raise ValueError("frontmatter must be a mapping")
     return meta if isinstance(meta, dict) else {}
 
 
-def scan(vault, *, include_links=True):
+def scan(vault, *, include_links=True, strict_metadata=False):
     paths, offset, snapshot = [], 0, None
     while True:
         result = wiki_catalog.catalog(vault, limit=100, offset=offset, expected_snapshot=snapshot)
@@ -92,9 +104,22 @@ def scan(vault, *, include_links=True):
         raise ValueError("PyYAML is required")
     for path in paths:
         raw, digest = retrieval_reads.read_snapshot(vault, path, budget=budget)
-        text = raw.decode("utf-8-sig")
-        fm = LINT._parse_frontmatter(text)
-        meta = _metadata(text, validator)
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            if not strict_metadata:
+                raise
+            raise ValueError(f"{path}: page is not valid UTF-8") from exc
+        try:
+            fm = LINT._parse_frontmatter(text)
+            meta = _metadata(text, validator, strict=strict_metadata)
+        except ValueError as exc:
+            raise ValueError(f"{path}: {exc}") from exc
+        except (AttributeError, IndexError, KeyError, TypeError) as exc:
+            # PyYAML constructors leak these for invalid explicitly tagged scalars.
+            if not strict_metadata:
+                raise
+            raise ValueError(f"{path}: invalid frontmatter") from exc
         if not fm.aliases:
             aliases = []
             for key in ("alias", "aliases"):

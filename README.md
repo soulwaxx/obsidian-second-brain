@@ -44,7 +44,7 @@ python3 -m venv "$HOME/.venvs/obsidian-second-brain"
 python3 -m pip install -r requirements.txt
 ```
 
-`markdown-it-py` is used by `maintenance`, `evidence-report`, `outline`, and section-selected
+`markdown-it-py` is used by `maintenance`, `evidence-report`, `evidence`, `outline`, and section-selected
 `read` commands. Doctor, search, and explicit-span reads do not require it. If a
 parser-dependent command cannot import it, the CLI prints an installation
 instruction instead of silently using incomplete Markdown scanning.
@@ -292,6 +292,8 @@ pulls, or pushes.
 ## Query and diagnose
 
 An explicit offline `obsidian-second-brain review scan --vault "$VAULT" --json` suggests passage pairs for human review; suggestions are not factual findings and never authorize edits. See [review](docs/review.md).
+
+CLI-only `evidence identity|impact|trace|explain` reports inspect explicit page IDs, dependencies and ledger claims without editing the vault. For example, `obsidian-second-brain evidence identity --page wiki/example.md --vault "$VAULT" --json`, `evidence impact --page-id example --vault "$VAULT" --json`, `evidence trace --claim claim-example --vault "$VAULT" --json`, and `evidence explain --page wiki/example.md --vault "$VAULT" --json`. These bounded reports describe recorded relationships, not factual truth; malformed metadata or changing inputs refuse the report. See [page identity](docs/page-identity.md), [dependencies](docs/evidence-dependencies.md), [impact](docs/evidence-impact.md), [trace](docs/evidence-trace.md), and [explain](docs/evidence-explain.md).
 
 For a read-only advisory structural report, run `obsidian-second-brain maintenance --vault "$VAULT" --json` through the CLI; it is not an MCP or Pi tool. Review findings rather than treating them as automatic edits. Prefer consolidating current knowledge in canonical pages over appending unbounded dated updates. Explicit, reviewed opt-in frontmatter corrections are part of the existing `okf-upgrade` workflow, never automatic. See [maintenance](docs/maintenance.md) and [frontmatter corrections](docs/maintenance-autofix.md).
 

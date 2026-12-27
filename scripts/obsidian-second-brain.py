@@ -1339,6 +1339,19 @@ def main() -> int:
         return load_source("wiki_cli_review", str(Path(__file__).with_name("wiki_review.py"))).main(
             sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault,
             load_config=load_config, state_agreement=state_agreement)
+    if sys.argv[1:2] == ["evidence"]:
+        try:
+            module = load_source("wiki_cli_evidence", str(Path(__file__).with_name("wiki_evidence.py")))
+        except ModuleNotFoundError as exc:
+            if exc.name not in {"markdown_it", "mdurl"}:
+                raise
+            message = "evidence requires markdown-it-py; install the package requirements.txt"
+            if "--json" in sys.argv[2:]:
+                print(json.dumps({"code": "dependency-missing", "error": message}, ensure_ascii=False))
+            else:
+                print(f"obsidian-second-brain: {message}", file=sys.stderr)
+            return 1
+        return module.main(sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault, load_config=load_config)
     if sys.argv[1:2] == ["maintenance"]:
         try:
             module = load_source("wiki_cli_maintenance", str(Path(__file__).with_name("maintenance.py")))
