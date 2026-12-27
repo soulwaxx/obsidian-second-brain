@@ -10,6 +10,7 @@ import re
 import stat
 import sys
 from typing import Any
+from urllib.parse import unquote
 
 from markdown_it import MarkdownIt
 
@@ -24,6 +25,7 @@ try:
     _VALIDATOR = load_source("evidence_report_validator", str(Path(_MIDDLEWARE) / "validate.py"))
 finally:
     sys.path.remove(_MIDDLEWARE)
+_LINT = load_source("evidence_report_lint", str(Path(_MIDDLEWARE) / "lint.py"))
 _LIFECYCLE = load_source("evidence_report_lifecycle", str(_ROOT / "scripts/wiki_lifecycle.py"))
 _LEDGER = load_source("evidence_report_ledger", str(Path(__file__).with_name("evidence_ledger.py")))
 
@@ -114,21 +116,62 @@ def _structural(path: Path, wiki_dir: Path) -> dict[str, Any]:
         return {"status": "unavailable", "issues": [str(exc)]}
 
 
-def _local_reference(resource: str, vault: Path) -> str:
-    value = resource.split("#", 1)[0].split("?", 1)[0]
-    if not value:
-        return "unresolved"
-    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", value):
-        return "external-unchecked"
-    if value.startswith("wiki/"):
-        relative = value
-    elif value.startswith(".raw/"):
-        relative = value
-    elif value.startswith("/") or value.startswith("."):
-        return "unsafe-or-unresolved"
-    else:
-        return "external-unchecked"
-    parts = relative.split("/")
+class _BundleEntries:
+    """``known`` and ``directories`` for lint's path-field rule, answered from the
+    directories a value visits instead of a vault walk.
+
+    Keys are NFC-casefolded bundle-relative paths, as lint builds them. Nothing is
+    opened through a symlink; ``unsafe`` records that a lookup met a symlink, a
+    special file or an unreadable directory.
+    """
+
+    def __init__(self, wiki: Path, listings: dict[Path, dict[str, list[tuple[str, str]]]]):
+        self.wiki, self.listings, self.unsafe = wiki, listings, False
+
+    def _listing(self, directory: Path) -> dict[str, list[tuple[str, str]]]:
+        listing = self.listings.get(directory)
+        if listing is None:
+            listing = {}
+            descriptor = _LIFECYCLE.secure_dir(directory, create=False)
+            try:
+                with os.scandir(descriptor) as entries:
+                    for entry in entries:
+                        kind = ("dir" if entry.is_dir(follow_symlinks=False)
+                                else "file" if entry.is_file(follow_symlinks=False) else "unsafe")
+                        listing.setdefault(_LINT.path_identity(entry.name), []).append((entry.name, kind))
+            finally:
+                os.close(descriptor)
+            self.listings[directory] = listing
+        return listing
+
+    def _kind(self, key: str) -> str:
+        path, kind = self.wiki, "dir"
+        for part in [] if key == "." else key.split("/"):
+            if kind != "dir":
+                return "missing"
+            try:
+                matches = self._listing(path).get(part)
+            except (OSError, ValueError):
+                matches = [(part, "unsafe")]
+            if not matches:
+                return "missing"
+            name, kind = next((match for match in matches if match[1] != "unsafe"), matches[0])
+            path = path / name
+            if kind == "unsafe":
+                self.unsafe = True
+                break
+        return kind
+
+    def get(self, key: str) -> str | None:
+        return key if self._kind(key) == "file" else None
+
+    def __contains__(self, key: str) -> bool:
+        return self._kind(key) == "dir"
+
+
+def _vault_reference(value: str, vault: Path) -> str:
+    """Exact lookup of an explicit vault-relative ``wiki/...`` or ``.raw/...`` value."""
+    parts = value.removesuffix("/").split("/")
     if any(part in {"", ".", ".."} for part in parts):
         return "unsafe-or-unresolved"
     try:
@@ -139,17 +182,58 @@ def _local_reference(resource: str, vault: Path) -> str:
         return "unsafe-or-unresolved"
     try:
         try:
-            info = os.stat(parts[-1], dir_fd=parent_fd, follow_symlinks=False)
+            mode = os.stat(parts[-1], dir_fd=parent_fd, follow_symlinks=False).st_mode
         except FileNotFoundError:
             return "missing"
-        return "resolved-in-vault" if stat.S_ISREG(info.st_mode) else "unsafe-or-unresolved"
-    except OSError:
+        if stat.S_ISDIR(mode) or (stat.S_ISREG(mode) and not value.endswith("/")):
+            return "resolved-in-vault"
+        return "missing" if stat.S_ISREG(mode) else "unsafe-or-unresolved"
+    except (OSError, ValueError):
         return "unsafe-or-unresolved"
     finally:
         os.close(parent_fd)
 
 
-def _references(metadata: dict[str, Any], vault: Path, records: dict[str, dict], bundle_version: str | None) -> list[dict[str, Any]]:
+def _local_reference(resource: str, vault: Path, page: str, bundle_version: str | None,
+                     may_describe: bool, listings: dict) -> str:
+    """State of one path-field value cited by ``page`` (vault-relative ``wiki/...``).
+
+    The rule is link lint's (OKF §6). Two explicit vault-relative prefixes are
+    also accepted: ``.raw/`` (outside the bundle) and ``wiki/``, which wins when
+    it names something and otherwise falls through to lint's rule.
+    """
+    resource = resource.strip()
+    value = resource.split("#", 1)[0].split("?", 1)[0]
+    if not value:
+        return "unresolved"
+    if _LINT._URI_SCHEME_RE.match(value) or value.startswith("//"):
+        return "external-unchecked"
+    explicit = value.startswith(("wiki/", ".raw/"))
+    if explicit:
+        state = _vault_reference(value, vault)
+        if state == "missing" and unquote(value) != value:
+            state = _vault_reference(unquote(value), vault)
+        if state != "missing" or value.startswith(".raw/"):
+            return state
+    elif "\0" in unquote(resource):
+        return "unsafe-or-unresolved"
+    entries = _BundleEntries(vault / "wiki", listings)
+    outcome, _ = _LINT._resolve_path_field(
+        resource, may_describe, page.removeprefix("wiki/"), entries, entries, ".",
+        bundle_version != _LINT.UPGRADE_TARGET)
+    if entries.unsafe:
+        return "unsafe-or-unresolved"
+    if outcome in {"edge", "fallback"}:
+        return "resolved-in-vault"
+    if explicit:
+        return "missing"
+    # Past the URI check, lint skips only dot-paths and paths leaving the bundle: neither is opened.
+    return {"skip": "unsafe-or-unresolved", "descriptor": "external-unchecked", "broken": "missing"}[outcome]
+
+
+def _references(metadata: dict[str, Any], vault: Path, records: dict[str, dict], bundle_version: str | None,
+                page: str, listings: dict | None = None) -> list[dict[str, Any]]:
+    listings = {} if listings is None else listings
     entries = metadata.get("sources", [])
     if entries is None:
         entries = []
@@ -163,7 +247,7 @@ def _references(metadata: dict[str, Any], vault: Path, records: dict[str, dict],
                  "issues": ["sources-must-be-string-list-or-mappings"]}]
     result = []
     source_records = {identity: record for identity, record in records.items() if record["kind"] == "source"}
-    for entry in entries:
+    for index, entry in enumerate(entries):
         if isinstance(entry, str):
             result.append({"id": None, "resource": entry, "state": "invalid-legacy-provenance" if bundle_version == "0.3" else "legacy-source-unchecked"})
             continue
@@ -180,7 +264,10 @@ def _references(metadata: dict[str, Any], vault: Path, records: dict[str, dict],
             issues.append("invalid-source-id")
         if resource is not None and safe_resource is None:
             issues.append("invalid-source-resource")
-        resource_state = _local_reference(safe_resource, vault) if safe_resource is not None else None
+        # Only a `sources[].resource` may be a scope descriptor, never the top-level `resource`.
+        may_describe = index > 0 or not isinstance(singleton, str)
+        resource_state = (_local_reference(safe_resource, vault, page, bundle_version, may_describe, listings)
+                          if safe_resource is not None else None)
         source_record = source_records.get(safe_identity) if safe_identity else None
         if source_record is not None:
             state = {"current": "ledger-source-current", "stale": "ledger-source-stale", "unknown": "ledger-source-currentness-unknown"}[source_record["freshness"]]
@@ -320,6 +407,7 @@ def build_report(vault: Path, as_of: str | date | None = None) -> dict[str, Any]
     candidates = sorted(path for path in wiki.rglob("*") if path.is_file() and path.name.casefold().endswith(".md")
                         and _INDEX.eligible(path, vault))
     pages = []
+    listings: dict = {}
     baselines_by_page: dict[str, list[dict[str, Any]]] = {}
     for record in records.values():
         if record["kind"] == "baseline":
@@ -348,7 +436,7 @@ def build_report(vault: Path, as_of: str | date | None = None) -> dict[str, Any]
             else:
                 stale = expiry < report_date
             freshness_status = "stale" if stale else "current-through-as-of"
-        references = _references(metadata, vault, records, bundle_version)
+        references = _references(metadata, vault, records, bundle_version, relative, listings)
         citations = _citations(text, metadata)
         claims = _claims(metadata, records)
         issues = list(freshness_issues)

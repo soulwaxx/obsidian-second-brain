@@ -38,6 +38,49 @@ independently of item truncation. Clipped statements or uncertainty may omit
 important qualifications. Input errors raise `ValueError`. The scan and ledger loading happen
 outside this function and retain their own limits and safety requirements.
 
+## Reference states
+
+`evidence explain` and `evidence-report` give each `resource` and
+`sources[].resource` the same state, resolved from the citing page by link
+lint's path-field rule (OKF §6; "Path fields" in
+`skills/wiki/references/frontmatter.md`): a URI scheme is external, a leading
+`/` starts at the bundle root `wiki/`, and any other path starts at the page's
+directory. Under a 0.2 or undeclared bundle a bare value that fails there may
+still resolve from the bundle root (§12.1). `#fragment`, percent-encoding and
+the case-insensitive name match behave as in lint. `..` is applied to the text
+of the path, never by the filesystem, and no symlink is followed.
+
+| State | Meaning |
+| --- | --- |
+| `resolved-in-vault` | A regular file or a directory is there. |
+| `missing` | A valid path with no target, also under 0.2 or undeclared, where lint does not report it. |
+| `unsafe-or-unresolved` | Not opened or not usable: the path leaves the bundle, contains a dot-path or a NUL, or meets a symlink, a special file or an unreadable directory. |
+| `external-unchecked` | A URI (including `//host/...`), or a `sources[].resource` scope descriptor: nothing resolves and it contains whitespace, or has neither a slash nor a suffix. A top-level `resource` is never a descriptor. |
+| `unresolved` | Nothing is left before `#` or `?`. |
+
+`resolved-in-vault` says only that something exists at that path. Existence is
+not evidence of truth.
+
+Two vault-relative prefixes are also accepted in every bundle version.
+`.raw/...` is checked in the vault's `.raw/`. `wiki/...` is read as
+vault-relative first; only when that names nothing is it read by the rule
+above, so the vault-relative meaning wins when both targets exist. Lint does not
+know the `wiki/` prefix and can report such a value as a dead link under 0.3;
+write `/...` in new pages. Both prefixes match exact names as the filesystem
+does and also try the percent-decoded spelling.
+
+Other differences from lint: the reports accept an empty directory and files
+under `node_modules/` or `__pycache__/`, which lint does not index, and name a
+symlink `unsafe-or-unresolved` where lint sees no target.
+
+Earlier releases ignored the citing page: `./`, `../` and `/` values were
+`unsafe-or-unresolved`, bare values were `external-unchecked`, and `wiki/` or
+`.raw/` directories were `unsafe-or-unresolved`. Page `issues`, and
+`resourceState` and `referenced-resource-*` on ledger-backed references, change
+with them. A ledger locator is still compared with `resource` as written
+(`ledger-resource-mismatch`), but a bare or relative one is now also looked up
+as a path, so it can report `referenced-resource-missing`.
+
 ## CLI
 
 ```sh

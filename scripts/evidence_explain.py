@@ -161,13 +161,16 @@ def explain(vault: Path, records: dict, pages: dict, hashes: dict, *, page: str,
         if not isinstance(sources, list):
             # Preserve the shared report's distinction between a malformed
             # sources container and an invalid entry in a valid list.
-            refs = _REPORTS._references({"sources": sources}, vault, records, version)
+            refs = _REPORTS._references({"sources": sources}, vault, records, version, page)
             sources = None
         else:
             if not sources:
                 add({"kind": "sources", "state": "no-page-sources-recorded"})
             selected = sources[:max(0, limit - len(items))]
-            refs = _REPORTS._references({"sources": selected}, vault, records, version)
+            # Pass the top-level `resource` as one: it resolves differently from a source entry.
+            listed = ({"resource": singleton, "sources": selected[1:]} if isinstance(singleton, str) and selected
+                      else {"sources": selected})
+            refs = _REPORTS._references(listed, vault, records, version, page)
         for ref in refs:
             identity = ref.get("id")
             source = record(identity, "source") if identity else None
