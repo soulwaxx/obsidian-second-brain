@@ -162,20 +162,36 @@ def compare(old, new):
     return sorted(changes, key=lambda change: (change['page'], change['kind']))
 
 
-def _mark_present(vault, changes):
-    """Flag each deleted page whose exact name is still on disk but is no longer a visible page."""
+def _file_names(vault, folder):
+    """Exact names of the non-folder entries of a wiki folder; empty when it cannot be reached without a symlink."""
+    try:
+        fd = wiki_lifecycle.secure_dir(vault)
+        try:
+            for part in folder.split('/'):
+                # The listing is exact where a case-insensitive disk would open another spelling.
+                if part not in os.listdir(fd):
+                    return set()
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            with os.scandir(fd) as entries:
+                return {entry.name for entry in entries if not entry.is_dir(follow_symlinks=False)}
+        finally:
+            os.close(fd)
+    except OSError:
+        return set()
+
+
+def _mark_present(vault, changes, current):
+    """Flag each deleted page whose name is still a file or link on disk but not a visible page."""
     names = {}
     for change in changes:
-        if change['kind'] != 'deleted':
+        if change['kind'] != 'deleted' or change['page'] in current:
             continue
-        path = vault / change['page']
-        if path.parent not in names:
-            try:
-                names[path.parent] = set(os.listdir(path.parent))
-            except (FileNotFoundError, NotADirectoryError):
-                names[path.parent] = set()
-        # The listing keeps a rename that only changes letter case from matching the old name.
-        if path.name in names[path.parent]:
+        folder, _, name = change['page'].rpartition('/')
+        if folder not in names:
+            names[folder] = _file_names(vault, folder)
+        if name in names[folder]:
             change['stillPresent'] = True
 
 
@@ -397,7 +413,7 @@ def since(vault, name, check_layout, *, limit=10, offset=0, expected_snapshot=No
                          'report every page as deleted. Check that the vault is mounted and fully synced')
     check_layout()
     changes = compare(data['pages'], current)
-    _mark_present(vault, changes)
+    _mark_present(vault, changes, current)
     snapshot = hashlib.sha256(json.dumps([VERSION, str(vault), hashlib.sha256(raw).hexdigest(), changes],
                                          ensure_ascii=True, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     if expected_snapshot is not None and snapshot != expected_snapshot:
@@ -408,7 +424,7 @@ def since(vault, name, check_layout, *, limit=10, offset=0, expected_snapshot=No
     counts = Counter(change['kind'] for change in changes)
     warnings = []
     if data['pages'] and counts['deleted'] == len(data['pages']):
-        warnings.append('no-recorded-page-remains: none of the recorded pages is there by path, ID or content; '
+        warnings.append('no-recorded-page-remains: no recorded page is visible by path, ID or content; '
                         'check that this is the same vault before treating them as deleted')
     return {'operation': 'changes since', 'warnings': warnings, 'advisory': True, 'name': name, 'created': data['created'],
             'pages': {'checkpoint': len(data['pages']), 'current': len(current)},

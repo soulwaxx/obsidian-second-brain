@@ -281,6 +281,43 @@ class CompareTests(Base):
         self.assertEqual([(change['kind'], change['page'], 'stillPresent' in change) for change in changes],
                          [('added', 'wiki/Note.md', False), ('deleted', 'wiki/note.md', False)])
 
+    def test_replaced_paths_and_folders_are_not_marked_present(self):
+        self.write('keep.md', page('keep'))
+        self.write('a.md', page('a', 'p-a'))
+        self.write('b.md', page('b', 'p-b'))
+        self.write('n.md', page('n'))
+        self.write('Folder/note.md', page('note'))
+        self.create()
+        wiki = self.vault / 'wiki'
+        (wiki / 'a.md').replace(wiki / 'b.md')
+        (wiki / 'n.md').unlink()
+        (wiki / 'n.md').mkdir()
+        (wiki / 'Folder').rename(wiki / 'folder')
+        self.write('folder/note.md', page('note edited'))
+        changes = self.since()['changes']
+        self.assertEqual([(c['kind'], c['page'], 'stillPresent' in c) for c in changes],
+                         [('deleted', 'wiki/Folder/note.md', False), ('deleted', 'wiki/b.md', False),
+                          ('moved', 'wiki/b.md', False), ('added', 'wiki/folder/note.md', False),
+                          ('deleted', 'wiki/n.md', False)])
+
+    def test_folder_that_became_a_symlink_is_not_opened(self):
+        self.write('keep.md', page('keep'))
+        self.write('priv/note.md', page('note'))
+        self.create()
+        folder, outside = self.vault / 'wiki/priv', self.root / 'outside'
+        folder.rename(outside)
+        for target in (outside, folder):  # a readable folder outside the vault, then a symlink loop
+            with self.subTest(target=target.name):
+                folder.symlink_to(target)
+                [change] = self.since()['changes']
+                self.assertEqual((change['kind'], change['page'], 'stillPresent' in change),
+                                 ('deleted', 'wiki/priv/note.md', False))
+                folder.unlink()
+        folder.symlink_to(outside)
+        outside.chmod(0)
+        self.addCleanup(outside.chmod, 0o700)
+        self.assertEqual(self.since()['counts']['deleted'], 1)
+
     def test_another_vault_at_the_same_path_is_warned_about(self):
         self.write('a.md', page('a'))
         self.write('b.md', page('b'))

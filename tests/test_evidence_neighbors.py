@@ -288,6 +288,9 @@ class NeighborsTest(unittest.TestCase):
         result = self.run_neighbors(depth=2)
         self.assertEqual((result["depthTruncated"], result["skippedGroups"]),
                          (False, [{"record": "claim-common", "pages": cap + 1}]))
+        # Nothing further exists when every member was already reached another way.
+        self.page("seed", "[[edge]] [[one-more]] " + " ".join(f"[[member{number:03}]]" for number in range(cap - 1)))
+        self.assertFalse(self.run_neighbors()["depthTruncated"])
 
     def test_unresolved_leaves_out_pages_that_were_not_expanded(self):
         self.page("seed", "[[hub]] [[small]] [[dead-seed]]")

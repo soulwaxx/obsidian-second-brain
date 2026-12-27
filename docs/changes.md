@@ -46,7 +46,7 @@ The result has `counts` for `added`, `modified`, `deleted` and `moved`,
 | --- | --- |
 | `added` | `page`, `hash` |
 | `modified` | `page`, `previousHash`, `hash` |
-| `deleted` | `page`, `previousHash`, and `stillPresent: true` when a file or link of that name is still there |
+| `deleted` | `page`, `previousHash`, and `stillPresent: true` when a file or link of that name is still there but is not a visible page |
 | `moved` | `from`, `page`, `previousHash`, `hash`, `evidence`, `contentChanged` |
 
 Pages are matched in this order:
@@ -60,10 +60,12 @@ Pages are matched in this order:
    With two or more candidates on either side, they stay `deleted` and `added`.
 
 A page renamed and edited without an ID is `deleted` plus `added`. `deleted`
-means that no visible page is at that path any more: it also covers a page that
-became a symlink, a hard link or a name collision. Those are marked
-`stillPresent: true`. Timestamps are never used as
-evidence.
+means that the recorded page is no longer visible. That also covers a page that
+became a symlink, a hard link or a name collision: those are marked
+`stillPresent: true`. A page in a folder that became a symlink or cannot be read
+is not marked, because such folders are not opened. When a page with an ID moves
+onto another page's path, the page that was there before is `deleted` although
+the path is in use. Timestamps are never used as evidence.
 
 `--limit` is 1–100 (default 10). When more remain, `continuation` gives
 `offset` and `expectedSnapshot`:
@@ -89,7 +91,7 @@ A checkpoint belongs to the vault's canonical real path.
   checkpoint. A partly synced folder cannot be detected: its missing pages are
   reported as deleted.
 - Another vault mounted or placed at the same path cannot be told apart by path.
-  When none of the recorded pages remains by path, ID or content, `warnings`
+  When no recorded page is visible by path, ID or content, `warnings`
   contains `no-recorded-page-remains`; if the two vaults share a page path, ID or
   content there is no warning.
 - On a case-insensitive disk, a vault path typed with different letter case can
