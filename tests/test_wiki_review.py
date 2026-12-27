@@ -23,7 +23,7 @@ class ReviewIntegrationTests(unittest.TestCase):
         self.pages = [dict(page=f'wiki/{name}.md', text=name, readRef=dict(page=f'wiki/{name}.md'), metadata={}, links=set()) for name in ('a', 'b')]
         self.modules = {
             'review_pairs': types.SimpleNamespace(pairs=lambda vault: [(self.pages[1], self.pages[0])]),
-            'review_inbox': types.SimpleNamespace(identify=lambda c: {**c, 'id': c['kind'], 'evidenceHash': 'hash'}, run=lambda vault, args, candidates: {'candidates': candidates}),
+            'review_inbox': types.SimpleNamespace(identify=lambda c: {**c, 'id': c['kind'], 'evidenceHash': 'hash'}, run=lambda vault, args, candidates, *, check_layout: {'candidates': candidates()} if check_layout() else None),
             'review_classify': types.SimpleNamespace(MAX_BYTES=256, classify=lambda candidates, labels: [{**c, 'classification': labels} for c in candidates]),
             'review_duplicate': types.SimpleNamespace(suggest=lambda a, b: 'Possible overlap'),
             'review_contradiction': types.SimpleNamespace(suggest=lambda a, b: None),
@@ -82,6 +82,55 @@ class ReviewIntegrationTests(unittest.TestCase):
 
 
 class RealCliTests(unittest.TestCase):
+    def test_marker_loss_during_inbox_scan_refuses_fallback(self):
+        import config_contract
+        import review_pairs
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as root:
+            vault = Path(root) / 'vault'
+            (vault / 'wiki').mkdir(parents=True)
+            (vault / 'wiki/a.md').write_text('---\ntype: note\n---\nSynthetic passage.\n')
+            config_file = Path(root) / 'config.json'
+            config_file.write_text(json.dumps({'vaultPath': str(vault), 'sync': {'owner': 'external'}}))
+            with patch.dict(os.environ, {'HOME': root, 'XDG_STATE_HOME': str(Path(root) / 'state')}, clear=False):
+                layout = config_contract.load_state_layout().create_external(vault, 'external')
+                original = review_pairs.pairs
+                def lose_marker(selected):
+                    result = original(selected)
+                    layout.marker.unlink()
+                    return result
+                with patch.object(review_pairs, 'pairs', side_effect=lose_marker), contextlib.redirect_stdout(io.StringIO()) as out:
+                    code = wiki_review.main(['inbox', 'scan', '--json'], config_path=lambda _: config_file,
+                                            resolve_vault=lambda *_: vault, load_config=config_contract.load_config,
+                                            state_agreement=config_contract.state_agreement)
+                self.assertEqual(code, 1, out.getvalue())
+                self.assertIn('state-layout-missing', out.getvalue())
+                self.assertFalse((vault / '.vault-meta').exists())
+                self.assertFalse((layout.lifecycle / 'review' / 'inbox.json').exists())
+
+    def test_classification_refuses_changed_graph_evidence(self):
+        with tempfile.TemporaryDirectory() as root:
+            vault = Path(root) / 'vault'
+            (vault / 'wiki').mkdir(parents=True)
+            text = 'Orchard grafting methods support healthy trees.\n\n[[first]] [[second]]\n'
+            for name in ('a', 'b'):
+                (vault / 'wiki' / (name + '.md')).write_text('---\ntype: note\n---\n' + text)
+            def relationship():
+                return next(c for c in wiki_review.scan(vault) if c['kind'] == 'relationship'
+                            and [ref['page'] for ref in c['evidence']] == ['wiki/a.md', 'wiki/b.md'])
+            before = relationship()
+            self.assertEqual(before['support'], [])
+            for name in ('first', 'second'):
+                (vault / 'wiki' / (name + '.md')).write_text('---\ntype: note\n---\nTarget.\n')
+            after = relationship()
+            self.assertEqual(before['id'], after['id'])
+            self.assertEqual(before['evidence'], after['evidence'])
+            self.assertEqual(after['support'], ['wiki/first.md', 'wiki/second.md'])
+            self.assertNotEqual(before['evidenceHash'], after['evidenceHash'])
+            labels = json.dumps([{'id': before['id'], 'evidenceHash': before['evidenceHash'], 'label': 'relevant'}])
+            with self.assertRaisesRegex(ValueError, 'stale'):
+                wiki_review.scan(vault, labels)
+
     def test_scan_classification_and_verify_on_disposable_vault(self):
         with tempfile.TemporaryDirectory() as root:
             vault = Path(root) / 'vault'

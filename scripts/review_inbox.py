@@ -34,7 +34,7 @@ def _hash(value):
 
 
 def identify(candidate):
-    """Bind identity to kind and sorted page paths, and evidence to the exact read refs."""
+    """Bind identity to kind and pages; bind evidence to references and signal."""
     if not isinstance(candidate, dict) or not isinstance(candidate.get('kind'), str) or candidate['kind'] not in KINDS:
         raise ValueError('invalid review candidate kind')
     if not isinstance(candidate.get('reason'), str) or not candidate['reason'].strip() or len(candidate['reason']) > 500:
@@ -54,15 +54,29 @@ def identify(candidate):
     pages = [ref['page'] for ref in refs]
     if pages[0] == pages[1]:
         raise ValueError('review candidate pages must differ')
-    return {**candidate, 'evidence': refs, 'id': _hash([candidate['kind'], pages]),
-            'evidenceHash': _hash(refs)}
+    support = candidate.get('support', [])
+    if not isinstance(support, list) or len(support) > 10000:
+        raise ValueError('invalid review support')
+    for page in support:
+        retrieval_reads._canonical_page(page)
+        if any(ord(char) < 32 or ord(char) == 127 for char in page):
+            raise ValueError('invalid review support path')
+    if len(set(support)) != len(support):
+        raise ValueError('duplicate review support')
+    support = sorted(support)
+    return {**candidate, 'evidence': refs, **({'support': support} if 'support' in candidate else {}),
+            'id': _hash([candidate['kind'], pages]),
+            'evidenceHash': _hash({'evidence': refs, 'reason': candidate['reason'], 'support': support})}
 
 
-def _validate_candidate(candidate):
-    if not isinstance(candidate, dict) or set(candidate) - {'kind', 'reason', 'evidence', 'id', 'evidenceHash', 'classification'}:
+def _validate_candidate(candidate, *, legacy=False):
+    if not isinstance(candidate, dict) or set(candidate) - {'kind', 'reason', 'evidence', 'id', 'evidenceHash', 'classification', 'support'}:
         raise ValueError('invalid stored candidate')
     calculated = identify(candidate)
-    if calculated['id'] != candidate.get('id') or calculated['evidenceHash'] != candidate.get('evidenceHash'):
+    expected_hash = _hash(calculated['evidence']) if legacy else calculated['evidenceHash']
+    if legacy and 'support' in candidate:
+        raise ValueError('invalid legacy candidate support')
+    if calculated['id'] != candidate.get('id') or expected_hash != candidate.get('evidenceHash'):
         raise ValueError('invalid candidate identity')
     if 'classification' in candidate and candidate['classification'] not in ('relevant', 'irrelevant', 'abstain'):
         raise ValueError('invalid candidate classification')
@@ -82,7 +96,7 @@ def _read(fd, vault):
     try:
         file = os.open(NAME, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0), dir_fd=fd)
     except FileNotFoundError:
-        return None, {'version': 1, 'vault': str(vault), 'items': {}}
+        return None, {'version': 2, 'vault': str(vault), 'items': {}}
     try:
         info = os.fstat(file)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX_BYTES:
@@ -98,12 +112,12 @@ def _read(fd, vault):
     except (UnicodeError, ValueError, RecursionError) as exc:
         raise ValueError('invalid inbox JSON') from exc
     if (not isinstance(data, dict) or set(data) != {'version', 'vault', 'items'} or type(data['version']) is not int
-            or data['version'] != 1 or data['vault'] != str(vault) or not isinstance(data['items'], dict)):
+            or data['version'] not in (1, 2) or data['vault'] != str(vault) or not isinstance(data['items'], dict)):
         raise ValueError('unsupported or invalid inbox schema; refusing to overwrite')
     for identity, item in data['items'].items():
         if not isinstance(item, dict) or set(item) != {'candidate', 'active', 'history'} or type(item['active']) is not bool or not isinstance(item['history'], list):
             raise ValueError('invalid inbox item')
-        candidate = _validate_candidate(item['candidate'])
+        candidate = _validate_candidate(item['candidate'], legacy=data['version'] == 1)
         if identity != candidate['id']:
             raise ValueError('invalid inbox item identity')
         for entry in item['history']:
@@ -113,6 +127,13 @@ def _read(fd, vault):
                     or any(c not in '0123456789abcdef' for c in entry['evidenceHash'])
                     or not isinstance(entry['comment'], str) or len(entry['comment']) > 4000):
                 raise ValueError('invalid inbox history')
+    if data['version'] == 1:
+        # Old hashes did not bind the reason or graph; never carry their labels forward.
+        for item in data['items'].values():
+            candidate = dict(item['candidate'])
+            candidate.pop('classification', None)
+            item['candidate'] = identify(candidate)
+        data['version'] = 2
     return raw, data
 
 
@@ -197,7 +218,7 @@ def _verify_stage(fd, name, staged_info, payload):
         os.close(stage)
 
 
-def _run(vault: Path, args: list[str], candidates: list[dict]) -> dict:
+def _run(vault: Path, args: list[str], candidates, check_layout=None) -> dict:
     parser = _Parser(prog='review inbox', add_help=False)
     sub = parser.add_subparsers(dest='action', required=True, parser_class=_Parser)
     sub.add_parser('scan', add_help=False)
@@ -209,9 +230,18 @@ def _run(vault: Path, args: list[str], candidates: list[dict]) -> dict:
         command.add_argument('--comment', default='', required=action == 'comment')
     options = parser.parse_args(args)
     vault = Path(vault).resolve(strict=True)
-    current = _fresh(vault, candidates)
-    layout, directory = _directory(vault)
+    layout = check_layout() if check_layout else _directory(vault)[0]
+    if layout is None:
+        raise ValueError('state layout unavailable')
+    directory = layout.lifecycle / 'review'
+
+    def recheck_layout():
+        observed = check_layout() if check_layout else _directory(vault)[0]
+        if observed != layout:
+            raise ValueError('state layout changed during inbox operation')
+
     if options.action == 'list':
+        current = _fresh(vault, candidates() if callable(candidates) else candidates)
         try:
             fd = wiki_lifecycle.secure_dir(directory)
         except FileNotFoundError:
@@ -230,9 +260,9 @@ def _run(vault: Path, args: list[str], candidates: list[dict]) -> dict:
         return {'operation': 'review inbox list', 'advisory': True, 'items': items}
     if options.action != 'scan' and (len(options.comment) > 4000 or (options.action == 'comment' and not options.comment.strip())):
         raise ValueError('invalid comment')
-    # The caller checks selected config agreement before entering this module.
     temp = '.inbox-' + uuid.uuid4().hex + '.tmp'
     _ignored(vault, layout, [NAME, temp])
+    recheck_layout()
     try:
         fd = wiki_lifecycle.secure_dir(directory, create=True)
     except OSError as exc:
@@ -241,6 +271,9 @@ def _run(vault: Path, args: list[str], candidates: list[dict]) -> dict:
         # Locking the pinned directory itself avoids a replaceable lock-file inode.
         fcntl.flock(fd, fcntl.LOCK_EX)
         _same_directory(directory, fd)
+        recheck_layout()
+        current = _fresh(vault, candidates() if callable(candidates) else candidates)
+        recheck_layout()
         before_identity = _identity(fd, NAME)
         raw, data = _read(fd, vault)
         if _identity(fd, NAME) != before_identity:
@@ -266,6 +299,7 @@ def _run(vault: Path, args: list[str], candidates: list[dict]) -> dict:
             raise ValueError('inbox exceeds size limit')
         stage = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600, dir_fd=fd)
         staged_info = os.fstat(stage)
+        published = False
         try:
             with os.fdopen(stage, 'wb') as handle:
                 handle.write(payload)
@@ -279,25 +313,32 @@ def _run(vault: Path, args: list[str], candidates: list[dict]) -> dict:
             _ignored(vault, layout, [NAME, temp])
             _same_directory(directory, fd)
             _verify_stage(fd, temp, staged_info, payload)
+            recheck_layout()
             if _identity(fd, NAME) != before_identity:
                 raise ValueError('inbox changed concurrently')
             os.replace(temp, NAME, src_dir_fd=fd, dst_dir_fd=fd)
-            os.fsync(fd)
-        finally:
+            published = True
             try:
-                info = os.stat(temp, dir_fd=fd, follow_symlinks=False)
-                if (info.st_dev, info.st_ino) == (staged_info.st_dev, staged_info.st_ino):
-                    os.unlink(temp, dir_fd=fd)
-            except FileNotFoundError:
-                pass
-        return {'operation': 'review inbox ' + options.action, 'advisory': True, 'items': len(data['items'])}
+                os.fsync(fd)
+            except OSError:
+                return {'operation': 'review inbox ' + options.action, 'advisory': True,
+                        'items': len(data['items']), 'status': 'published-durability-unconfirmed'}
+        finally:
+            if not published:
+                try:
+                    info = os.stat(temp, dir_fd=fd, follow_symlinks=False)
+                    if (info.st_dev, info.st_ino) == (staged_info.st_dev, staged_info.st_ino):
+                        os.unlink(temp, dir_fd=fd)
+                except FileNotFoundError:
+                    pass
+        return {'operation': 'review inbox ' + options.action, 'advisory': True, 'items': len(data['items']), 'status': 'published'}
     finally:
         os.close(fd)
 
 
-def run(vault: Path, args: list[str], candidates: list[dict]) -> dict:
+def run(vault: Path, args: list[str], candidates, *, check_layout=None) -> dict:
     """Run an explicit inbox action; unsafe I/O is reported as a refusal."""
     try:
-        return _run(vault, args, candidates)
+        return _run(vault, args, candidates, check_layout)
     except (OSError, wiki_lifecycle.LifecycleError) as exc:
         raise ValueError(f'inbox unavailable or unsafe: {exc}') from exc

@@ -28,8 +28,15 @@ again after any change. Check with:
 obsidian-second-brain review verify check --manifest /absolute/path/manifest.json --verdict /absolute/path/verdict.json
 ```
 
+Prepare and check each read the sources and draft twice, refusing if a binding
+changes between those reads. They do not lock the files or obtain an atomic
+multi-file snapshot: a source can change after its final read, including while
+the final draft is read, and a draft can change after its final read. They also
+cannot detect changes that are reverted between reads. Recheck before handoff;
+the existing approved batch workflow must independently check conflicts.
+
 A successful result means only that the supplied attestations and file hashes
-match at check time; it does not validate facts, links, citations, authorship,
+matched their respective reads; it does not validate facts, links, citations, authorship,
 or future freshness. Use the existing approved batch inspect/approval/apply
 workflow for any proposed publication, with its own conflict checks. This
 review never authorizes or performs a write.
@@ -42,13 +49,14 @@ and Unicode preserved. Draft, manifest and verdict inputs must be absolute,
 regular files outside the selected vault. No review state is persisted.
 
 Each invocation accepts at most 32 distinct source pages. Each source is limited
-to 256 KiB and all source snapshots together to 8 MiB; sibling-directory
-inspection is limited to 100,000 entries. Paths are limited to 1,024 characters
+to 256 KiB and all source snapshots to 8 MiB per pass; sibling-directory
+inspection is limited to 100,000 entries per pass. At most two passes run per
+operation, for totals of 16 MiB and 200,000 sibling entries. Paths are limited to 1,024 characters
 and 32 levels beneath `wiki`. Only visible canonical wiki Markdown pages are
 accepted; generated `index.md`, `log.md`, `_plan.md`, hidden paths, symlinks,
 hardlink aliases and ambiguous case/Unicode aliases are refused. The hash binds
 the entire current on-disk source page, including its history, not just a
 projected passage. Drafts are limited to 1 MiB; each manifest and verdict JSON
-file is limited to 256 KiB. JSON nesting is limited to 64 object/array levels. Limits apply in
-both prepare and check; exceeding one refuses the whole operation rather than
+file is limited to 256 KiB. JSON nesting is limited to 64 object/array levels.
+Limits apply in both prepare and check; exceeding one refuses the whole operation rather than
 returning a partial review.

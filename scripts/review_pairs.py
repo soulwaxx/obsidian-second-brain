@@ -27,6 +27,17 @@ _STOP = frozenset('the a an and or to of in on for is are was were be been with 
 
 
 
+def _link_scan_work(text):
+    """Conservative whole-page budget for parser restarts and prefix scans.
+
+    Markdown links can cross lines; each opening bracket can restart a scan
+    over the entire source. Charge for the whole source on each restart, plus
+    the possible interactions between links. This is a work proxy, not a timer.
+    """
+    brackets = text.count('[')
+    return len(text) * (3 * brackets + 1) + brackets * brackets
+
+
 def _passage_link_keys(page, start, end):
     """Find complete, single-line body links wholly inside source coordinates."""
     markdown = set()
@@ -90,13 +101,12 @@ def pairs(vault: Path) -> list[tuple[dict, dict]]:
         while start < len(current) and current[start].isspace():
             start += 1
         end = min(len(current), start + MAX_PASSAGE)
+        link_work += _link_scan_work(current)
+        if link_work > MAX_LINK_WORK:
+            raise ValueError('review link scan work limit exceeded')
         masked = ''.join(c if c in '\r\n' else ' ' for c in current[:fm.end_offset]) + maintenance_consolidation.mask_examples(body)
-        for line in current.splitlines():
-            link_work += len(line) * (line.count('[') + 1)
-            if link_work > MAX_LINK_WORK:
-                raise ValueError('review link scan work limit exceeded')
         parsed[path] = lint._Page(path, vault / path, current, masked, fm, frozenset(), frozenset(), True)
-        data[path] = {'page': path, 'text': current[start:end],
+        data[path] = {'page': path, 'text': current[start:end], 'prose': masked[start:end],
                       'readRef': {'page': path, 'expectedHash': digest, 'start': start, 'end': end, 'view': 'current'},
                       'metadata': metadata, 'links': set(), 'passageLinks': set()}
 
@@ -146,7 +156,7 @@ def pairs(vault: Path) -> list[tuple[dict, dict]]:
     for path in paths:
         if path not in eligible:
             continue
-        counts = Counter(t for t in retrieval_tokenizer.tokens(data[path]['text']) if len(t) > 2 and t not in _STOP)
+        counts = Counter(t for t in retrieval_tokenizer.tokens(data[path]['prose']) if len(t) > 2 and t not in _STOP)
         terms = sorted(counts, key=lambda t: (-counts[t], t))[:MAX_TERMS]
         documents[path] = set(terms)
         for term in terms:

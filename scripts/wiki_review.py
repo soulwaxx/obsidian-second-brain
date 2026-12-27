@@ -41,8 +41,10 @@ def scan(vault, classifications=None):
                 continue
             if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
                 raise ValueError('invalid review reason')
-            candidates.append(review_inbox.identify({'kind': kind, 'reason': reason,
-                                                    'evidence': [left['readRef'], right['readRef']]}))
+            candidate = {'kind': kind, 'reason': reason, 'evidence': [left['readRef'], right['readRef']]}
+            if kind == 'relationship':
+                candidate['support'] = sorted(left.get('passageLinks', set()) & right.get('passageLinks', set()))
+            candidates.append(review_inbox.identify(candidate))
             if len(candidates) > MAX_CANDIDATES:
                 raise ValueError('review candidate limit exceeded')
     candidates.sort(key=lambda item: (item['kind'], item['id']))
@@ -92,10 +94,30 @@ def main(argv, *, config_path, resolve_vault, load_config, state_agreement):
             labels = _classifications(args.classifications) if args.classifications else None
             output = {'operation': 'review scan', 'advisory': True, 'candidates': scan(vault, labels)}
         elif args.command == 'inbox':
+            import review_inbox
+            import wiki_lifecycle
             if disagreement := state_agreement(config, vault):
                 raise ValueError(disagreement)
-            import review_inbox
-            output = review_inbox.run(vault, remaining, scan(vault))
+            agreed_layout = wiki_lifecycle.state_layout(vault)
+            if agreed_layout is None:
+                raise ValueError('state layout unavailable')
+
+            def check_layout():
+                current, error = load_config(config_path(args.config))
+                if error:
+                    raise ValueError('invalid selected integration config: ' + error)
+                selected = resolve_vault(args.vault, current)
+                if selected is None or Path(selected).resolve() != vault:
+                    raise ValueError('selected vault changed during inbox operation')
+                if disagreement := state_agreement(current, vault):
+                    raise ValueError(disagreement)
+                layout = wiki_lifecycle.state_layout(vault)
+                if layout != agreed_layout:
+                    raise ValueError('state layout changed during inbox operation')
+                return agreed_layout
+
+            check_layout()
+            output = review_inbox.run(vault, remaining, lambda: scan(vault), check_layout=check_layout)
         else:
             import review_verify
             output = review_verify.run(vault, remaining)

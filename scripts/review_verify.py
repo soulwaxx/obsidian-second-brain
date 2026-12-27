@@ -136,6 +136,16 @@ def _manifest_hash(manifest):
                               separators=(',', ':')).encode('utf-8'))
 
 
+def _check_bindings(vault, sources, draft):
+    # Each pass uses a fresh, fixed budget: two passes at most per operation.
+    budget = _Budget()
+    for source in sources:
+        if _source_snapshot(vault, source['page'], budget) != source['sha256']:
+            raise ValueError('stale source')
+    if _digest(_external_file(vault, draft['path'], MAX_DRAFT_BYTES)) != draft['sha256']:
+        raise ValueError('stale draft')
+
+
 def run(vault: Path, args: list[str]) -> dict:
     """Prepare a manifest or check a separately supplied independent verdict."""
     vault = Path(vault).resolve()
@@ -162,6 +172,7 @@ def run(vault: Path, args: list[str]) -> dict:
         digest = _digest(_external_file(vault, draft, MAX_DRAFT_BYTES))
         manifest = {'version': 1, 'vault': str(vault), 'author': author,
                     'sources': sources, 'draft': {'path': draft, 'sha256': digest}}
+        _check_bindings(vault, sources, manifest['draft'])
         return {'manifest': manifest, 'manifestHash': _manifest_hash(manifest),
                 'checks': list(CHECKS)}
 
@@ -196,11 +207,7 @@ def run(vault: Path, args: list[str]) -> dict:
         raise ValueError('explicit pass or fail required for every check')
     if verdict['verdict'] != 'accept' or any(value != 'pass' for value in checks.values()):
         raise ValueError('review rejected')
-    budget = _Budget()
-    for source in sources:
-        if _source_snapshot(vault, source['page'], budget) != source['sha256']:
-            raise ValueError('stale source')
-    if _digest(_external_file(vault, draft['path'], MAX_DRAFT_BYTES)) != draft['sha256']:
-        raise ValueError('stale draft')
+    _check_bindings(vault, sources, draft)
+    _check_bindings(vault, sources, draft)
     return {'status': 'reviewed', 'manifestHash': _manifest_hash(manifest),
             'reviewer': reviewer, 'advisory': True}

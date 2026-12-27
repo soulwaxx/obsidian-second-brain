@@ -157,6 +157,56 @@ class ReviewPairsTests(unittest.TestCase):
         (self.vault / 'wiki' / 'alias.md').symlink_to(self.vault / 'wiki' / 'target.md')
         self.assertEqual(review_pairs.pairs(self.vault), [])
 
+    def test_link_work_charges_full_page_and_refuses_before_parsing(self):
+        documents = ['![alt](image.png)\n' * count for count in (1000, 2000, 4000)]
+        charges = [review_pairs._link_scan_work(text) for text in documents]
+        self.assertGreaterEqual(charges[1], 3 * charges[0])
+        self.assertGreaterEqual(charges[2], 3 * charges[1])
+        self.assertLess(charges[0], review_pairs.MAX_LINK_WORK)
+        self.assertGreater(charges[1], review_pairs.MAX_LINK_WORK)
+        self.page('a.md', documents[1])
+        with patch.object(review_pairs.obsidian_compat, '_authored_links') as parser:
+            with self.assertRaisesRegex(ValueError, 'link scan work'):
+                review_pairs.pairs(self.vault)
+            parser.assert_not_called()
+        cross_line = '[\n' * 2000 + 'unclosed'
+        self.assertGreater(review_pairs._link_scan_work(cross_line),
+                           review_pairs._link_scan_work('x\n' * 2000 + 'unclosed'))
+
+    def test_compat_link_line_offsets_and_duplicate_embeds(self):
+        text = '![a](foo.png) ![b](foo.png)\n\n[there](./b.md)\n'
+        lint = review_pairs.maintenance.LINT
+        page = lint._Page('wiki/a.md', self.vault / 'wiki/a.md', text, text,
+                          lint._parse_frontmatter(text), frozenset(), frozenset(), True)
+        links, _ = review_pairs.obsidian_compat._authored_links(page)
+        self.assertEqual([(item['destination'], item['line'], item['offset'], item['syntax'])
+                          for item in links],
+                         [('foo.png', 1, 5, 'markdown-embed'),
+                          ('foo.png', 1, 19, 'markdown-embed'),
+                          ('./b.md', 3, 37, 'markdown-link')])
+        self.assertEqual([item['resolver_link'].target for item in links],
+                         ['foo.png', 'foo.png', './b.md'])
+
+    def test_masked_prose_excludes_hidden_overlap_but_preserves_coordinates(self):
+        comment = '<!-- Editorial boilerplate: consolidate placeholders before publication. -->'
+        self.page('a.md', '---\ntype: concept\n---\nOrchid flowers. ' + comment + '\n')
+        self.page('b.md', '---\ntype: concept\n---\nRailway timetable. ' + comment + '\n')
+        self.assertEqual(review_pairs.pairs(self.vault), [])
+        self.page('a.md', '---\ntype: concept\n---\nVisible [[b]] `inline sample`\n'
+                  '<!-- multi\nhidden -->\n```\ncode example\n```\n')
+        source = review_pairs.pairs(self.vault)[0][0]
+        self.assertEqual(len(source['prose']), len(source['text']))
+        self.assertIn('Visible [[b]]', source['prose'])
+        for hidden in ('inline sample', 'multi', 'hidden', 'code example'):
+            self.assertIn(hidden, source['text'])
+            self.assertNotIn(hidden, source['prose'])
+        ref = source['readRef']
+        read = retrieval_reads.read_page(self.vault, ref['page'], ref['expectedHash'],
+                                         start=ref['start'], end=ref['end'], view=ref['view'])
+        self.assertEqual(read['text'], source['text'])
+        self.assertEqual([i for i, c in enumerate(source['prose']) if c in '\r\n'],
+                         [i for i, c in enumerate(source['text']) if c in '\r\n'])
+
     def test_common_posting_skipped_and_output_bounded(self):
         for n in range(5):
             self.page(f'{n}.md', '---\ntype: concept\n---\ncommon cobalt\n')

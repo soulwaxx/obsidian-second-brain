@@ -7,6 +7,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import review_relationship
 import review_pairs
+import retrieval_reads
+from maintenance_consolidation import mask_examples
 
 
 def page(name, text, links=()):
@@ -106,6 +108,50 @@ class RelationshipSuggestions(unittest.TestCase):
             self.assertEqual(right["links"], left["links"])
             self.assertEqual(left["passageLinks"], set())
             self.assertEqual(right["passageLinks"], set())
+            self.assertIsNone(review_relationship.suggest(left, right))
+
+    def test_masked_prose_used_when_present_and_text_fallback(self):
+        left = page("a", "Orchard pollination")
+        right = page("b", "Orchard pollination")
+        self.assertIsNotNone(review_relationship.suggest(left, right))
+        left["prose"] = ""
+        self.assertIsNone(review_relationship.suggest(left, right))
+        left["prose"] = "ORCHARD pollination"
+        self.assertIsNotNone(review_relationship.suggest(left, right))
+        for hidden in ("<!-- orchid railway -->", "`orchid railway`", "```\norchid railway\n```"):
+            a = page("a", "unique blossom\n" + hidden)
+            b = page("b", "different engine\n" + hidden)
+            for item in (a, b):
+                item["prose"] = mask_examples(item["text"])
+            self.assertIsNone(review_relationship.suggest(a, b))
+
+    def test_hidden_boilerplate_with_and_without_link_nomination(self):
+        with tempfile.TemporaryDirectory() as directory:
+            vault = Path(directory)
+            wiki = vault / "wiki"
+            wiki.mkdir()
+            hidden = "<!-- Editorial boilerplate: consolidate placeholders before publication. -->"
+            for filename, visible in (("a.md", "Orchid blooms."), ("b.md", "Railway signals.")):
+                (wiki / filename).write_text("---\ntype: concept\n---\n" + visible +
+                                             "\n" + hidden + "\n", encoding="utf-8")
+            self.assertEqual(review_pairs.pairs(vault), [])
+
+            # A common link can nominate a pair, but one hub and hidden words
+            # are still insufficient evidence for a relationship.
+            (wiki / "hub.md").write_text("---\ntype: concept\n---\n", encoding="utf-8")
+            for filename in ("a.md", "b.md"):
+                with (wiki / filename).open("a", encoding="utf-8") as file:
+                    file.write("[[hub]]\n")
+            left, right = next(pair for pair in review_pairs.pairs(vault)
+                               if [p["page"] for p in pair] == ["wiki/a.md", "wiki/b.md"])
+            self.assertEqual(left["passageLinks"] & right["passageLinks"], {"wiki/hub.md"})
+            for item in (left, right):
+                self.assertIn(hidden, item["text"])
+                self.assertNotIn("consolidate", item["prose"])
+                ref = item["readRef"]
+                read = retrieval_reads.read_page(vault, ref["page"], ref["expectedHash"],
+                                                 start=ref["start"], end=ref["end"], view=ref["view"])
+                self.assertEqual(read["text"], item["text"])
             self.assertIsNone(review_relationship.suggest(left, right))
 
     def test_does_not_mutate_input(self):

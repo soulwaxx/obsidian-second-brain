@@ -6,6 +6,9 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
+import fcntl
+import stat
 import unittest
 from unittest import mock
 
@@ -75,7 +78,7 @@ class InboxTests(unittest.TestCase):
     def test_schema_refusal_and_symlink_refusal(self):
         self.run_inbox(['scan'])
         path = self.vault / '.vault-meta/lifecycle/review/inbox.json'
-        path.write_text(json.dumps({'version': 2, 'vault': str(self.vault), 'items': {}}))
+        path.write_text(json.dumps({'version': 3, 'vault': str(self.vault), 'items': {}}))
         before = path.read_bytes()
         with self.assertRaisesRegex(ValueError, 'schema'):
             self.run_inbox(['scan'])
@@ -191,6 +194,127 @@ class InboxTests(unittest.TestCase):
             with self.subTest(defect=defect), self.assertRaises(ValueError):
                 self.run_inbox(['scan'])
             self.assertEqual(path.read_bytes(), before)
+
+
+    def test_graph_support_and_reason_are_evidence_bound(self):
+        c = self.candidate()
+        first = inbox.identify({**c, 'reason': 'graph signal', 'support': ['wiki/z.md', 'wiki/c.md']})
+        reordered = inbox.identify({**c, 'reason': 'graph signal', 'support': ['wiki/c.md', 'wiki/z.md']})
+        changed = inbox.identify({**c, 'reason': 'graph signal', 'support': ['wiki/c.md', 'wiki/d.md']})
+        self.assertEqual(first['support'], ['wiki/c.md', 'wiki/z.md'])
+        self.assertEqual(first['evidenceHash'], reordered['evidenceHash'])
+        self.assertEqual(c['id'], first['id'])
+        self.assertNotEqual(c['evidenceHash'], first['evidenceHash'])
+        self.assertNotEqual(first['evidenceHash'], changed['evidenceHash'])
+        import review_classify
+        with self.assertRaisesRegex(ValueError, 'stale'):
+            review_classify.classify([first], [{'id': c['id'], 'evidenceHash': c['evidenceHash'], 'label': 'relevant'}])
+        for support in ('wiki/a.md', ['../outside'], ['wiki/a.md', 'wiki/a.md'], [None], ['wiki/a\n.md']):
+            with self.subTest(support=support), self.assertRaises(ValueError):
+                inbox.identify({**c, 'support': support})
+        self.run_inbox(['scan'], c)
+        self.run_inbox(['accept', '--id', c['id'], '--evidence-hash', c['evidenceHash']], c)
+        self.run_inbox(['scan'], first)
+        self.assertIsNone(self.run_inbox(['list'], first)['items'][0]['decision'])
+        with self.assertRaises(ValueError):
+            self.run_inbox(['accept', '--id', c['id'], '--evidence-hash', c['evidenceHash']], first)
+
+    def test_legacy_evidence_revision_is_migrated_without_inheriting_decision(self):
+        c = self.candidate()
+        old = {**c, 'evidenceHash': inbox._hash(c['evidence']), 'classification': 'relevant'}
+        path = self.vault / '.vault-meta/lifecycle/review/inbox.json'
+        path.parent.mkdir(parents=True)
+        old_state = {'version': 1, 'vault': str(self.vault), 'items': {c['id']: {
+            'candidate': old, 'active': True,
+            'history': [{'action': 'accept', 'evidenceHash': old['evidenceHash'], 'comment': ''}]}}}
+        path.write_text(json.dumps(old_state))
+        before = path.read_bytes()
+        item = self.run_inbox(['list'], c)['items'][0]
+        self.assertIsNone(item['decision'])
+        self.assertNotIn('classification', item['candidate'])
+        self.assertEqual(path.read_bytes(), before)
+        self.run_inbox(['scan'], c)
+        self.assertEqual(json.loads(path.read_text())['version'], 2)
+        self.assertIsNone(self.run_inbox(['list'], c)['items'][0]['decision'])
+
+    def test_layout_marker_loss_refuses_before_create_and_before_publication(self):
+        from config_contract import load_state_layout
+        module = load_state_layout()
+        for phase in ('create', 'publish'):
+            with self.subTest(phase=phase):
+                vault = self.root / ('layout-' + phase)
+                (vault / 'wiki').mkdir(parents=True)
+                layout = module.create_external(vault, 'none')
+                marker = layout.marker
+                calls = 0
+                def check():
+                    nonlocal calls
+                    calls += 1
+                    if (phase == 'create' and calls == 2) or (phase == 'publish' and calls == 5):
+                        marker.unlink()
+                    return module.resolve(vault)
+                with self.assertRaisesRegex(ValueError, 'layout changed'):
+                    inbox.run(vault, ['scan'], lambda: [], check_layout=check)
+                self.assertFalse((vault / '.vault-meta').exists())
+                self.assertFalse((layout.lifecycle / 'review/inbox.json').exists())
+
+    def test_candidate_callable_runs_under_directory_lock_and_sees_fresh_scan(self):
+        self.run_inbox(['scan'])
+        directory = self.vault / '.vault-meta/lifecycle/review'
+        fd = os.open(directory, os.O_RDONLY)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        invoked = threading.Event()
+        errors = []
+        def discover():
+            invoked.set()
+            second = os.open(directory, os.O_RDONLY)
+            try:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(second, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(second)
+            return [self.candidate()]
+        def worker():
+            try:
+                inbox.run(self.vault, ['scan'], discover)
+            except BaseException as exc:
+                errors.append(exc)
+        thread = threading.Thread(target=worker)
+        thread.start()
+        try:
+            self.assertFalse(invoked.wait(0.1))
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        self.assertTrue(invoked.is_set())
+        self.assertTrue(self.run_inbox(['list'])['items'][0]['active'])
+
+    def test_fsync_failure_distinguishes_before_and_after_publication(self):
+        c = self.candidate()
+        self.run_inbox(['scan'], c)
+        path = self.vault / '.vault-meta/lifecycle/review/inbox.json'
+        before = path.read_bytes()
+        real_fsync = os.fsync
+        def fail_file(fd):
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError('injected file fsync failure')
+            return real_fsync(fd)
+        args = ['comment', '--id', c['id'], '--evidence-hash', c['evidenceHash'], '--comment', 'one']
+        with mock.patch.object(inbox.os, 'fsync', side_effect=fail_file):
+            with self.assertRaises(ValueError):
+                self.run_inbox(args, c)
+        self.assertEqual(path.read_bytes(), before)
+        def fail_dir(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError('injected directory fsync failure')
+            return real_fsync(fd)
+        with mock.patch.object(inbox.os, 'fsync', side_effect=fail_dir):
+            result = self.run_inbox(args, c)
+        self.assertEqual(result['status'], 'published-durability-unconfirmed')
+        self.assertEqual(len(self.run_inbox(['list'], c)['items'][0]['history']), 1)
 
 
 if __name__ == '__main__':

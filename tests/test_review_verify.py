@@ -76,6 +76,51 @@ class VerifyTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'stale'): self.check()
                 path.write_bytes(old)
 
+    def test_changes_during_verification_are_refused(self):
+        prepare = ['prepare', '--source', 'wiki/source.md', '--draft', str(self.draft), '--author', 'Alice']
+        for action in ('prepare', 'check'):
+            for changed in ('source', 'draft'):
+                with self.subTest(action=action, changed=changed):
+                    source_bytes, draft_bytes = self.source.read_bytes(), self.draft.read_bytes()
+                    read_external = review_verify._external_file
+                    read_source = review_verify._source_snapshot
+                    source_calls = 0
+                    def external(vault, name, limit):
+                        result = read_external(vault, name, limit)
+                        if changed == 'source' and name == str(self.draft):
+                            self.source.write_bytes(source_bytes + b' changed')
+                        return result
+                    def source(vault, page, budget):
+                        nonlocal source_calls
+                        source_calls += 1
+                        result = read_source(vault, page, budget)
+                        if changed == 'draft' and source_calls == 2:
+                            self.draft.write_bytes(draft_bytes + b' changed')
+                        return result
+                    try:
+                        with patch.object(review_verify, '_external_file', side_effect=external), \
+                             patch.object(review_verify, '_source_snapshot', side_effect=source):
+                            with self.assertRaisesRegex(ValueError, 'stale ' + changed):
+                                if action == 'check': self.check()
+                                else: review_verify.run(self.vault, prepare)
+                    finally:
+                        self.source.write_bytes(source_bytes)
+                        self.draft.write_bytes(draft_bytes)
+
+    def test_both_passes_are_bounded(self):
+        size = self.source.stat().st_size
+        original = review_verify._source_snapshot
+        calls = []
+        def source(vault, page, budget):
+            calls.append(budget)
+            return original(vault, page, budget)
+        with patch.object(review_verify, 'MAX_TOTAL_SOURCE_BYTES', size), \
+             patch.object(review_verify, '_source_snapshot', side_effect=source):
+            self.check()
+        self.assertEqual(len(calls), 2)
+        self.assertIsNot(calls[0], calls[1])
+        self.assertTrue(all(b.bytes_left == 0 for b in calls))
+
     def test_unsafe_inputs_and_invalid_arguments(self):
         with self.assertRaises(ValueError):
             review_verify.run(self.vault, ['prepare', '--source', 'wiki/../secret.md', '--draft', str(self.draft), '--author', 'Alice'])

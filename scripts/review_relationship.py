@@ -32,6 +32,7 @@ def suggest(left, right):
         return None
     if len(left.get("passageLinks", set()) & right.get("passageLinks", set())) >= 2:
         return _LINK_REASON
-    if len(_terms(left["text"]) & _terms(right["text"])) >= 2:
+    if len(_terms(left.get("prose", left["text"])) &
+           _terms(right.get("prose", right["text"]))) >= 2:
         return _REASON
     return None

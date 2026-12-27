@@ -35,21 +35,27 @@ must succeed, no lifecycle subpath may be tracked, and the actual inbox and
 staging names must be ignored. Nothing changes ignore rules. External and
 local-only modes do not run Git exclusion checks. No file is written by list.
 
-Version 1 has exactly `version`, canonical `vault`, and an `items` object keyed
+Version 2 has exactly `version`, canonical `vault`, and an `items` object keyed
 by candidate ID. Each item contains `candidate`, boolean `active`, and
 append-only `history`. The candidate has `kind`, fixed advisory `reason`, two
 sorted current `evidence` read references, `id`, and `evidenceHash` (and may
-have an advisory `classification`). IDs are SHA-256 of compact canonical JSON
+have an advisory `classification` and a sorted list of canonical supporting
+`support` paths). IDs are SHA-256 of compact canonical JSON
 `[kind, [sorted page paths]]`; the evidence hash is SHA-256 of compact canonical
-JSON of the sorted references. A history entry contains `action`, `evidenceHash`
+JSON of an object with `evidence` (sorted references), `reason`, and
+`support` (sorted canonical paths). Changed graph support or reason therefore
+requires reconsideration even if the source references are unchanged. A history entry contains `action`, `evidenceHash`
 and `comment`; a decision is associated with that exact evidence. The inbox
 is capped at 16 MiB. Source rechecks use the maintenance snapshot work limits.
 
-There is no earlier inbox format to import, and no automatic schema migration.
-Older package versions without this feature ignore the file rather than read
-or update it. This version refuses unknown schema versions and malformed state
-without overwriting them; a future format must explicitly support migration or
-refuse likewise. Rolling back to a version without the inbox makes the record
+Version 1 bound only the two references. It is read and converted in memory;
+`list` never writes, and the next successful mutation publishes version 2. Old
+history is retained, but old decisions and classifications are not carried
+forward to the new evidence revision. A version-1 reader refuses a version-2
+inbox; rolling back requires a compatible version or a separately reviewed
+migration, not an automatic downgrade. Package versions without the inbox
+ignore the file. Unknown schema versions and malformed state are refused
+without overwriting them. Rolling back to a version without the inbox makes the record
 inaccessible through that version but does not intentionally delete it. Keep a
 backup before upgrading, moving state or changing versions. If a newer version
 has migrated the schema, do not edit or discard it to make an older version
@@ -64,6 +70,14 @@ The lock coordinates cooperating writers, not unrelated programs; checks and
 rename cannot provide an atomic compare-and-swap against a hostile concurrent
 writer, nor can a source be locked against edits immediately after the final
 check. After a crash, an unreferenced private temporary file may remain. A
-failure after replacement, including a directory fsync failure, can leave the
-new state published despite an error; inspect the inbox before retrying. No
-rollback of a successfully published replacement is attempted.
+directory fsync failure after replacement returns `status: published-durability-unconfirmed`:
+the action is visible but its crash durability is uncertain. Inspect the inbox
+before retrying; in particular, retrying a comment may duplicate it. A failure
+before replacement is a refusal. No rollback of a published replacement is
+attempted.
+
+The CLI must pass the selected-layout agreement callback and a fresh candidate
+provider to `run`; write actions invoke the provider under the pinned writer
+lock. Precomputed candidate lists are supported only for controlled callers
+that already guarantee freshness. The agreed layout is rechecked before
+directory creation and publication.
