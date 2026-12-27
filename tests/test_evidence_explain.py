@@ -130,6 +130,21 @@ class ExplainTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid root index"):
             self.run_explain()
 
+    def test_source_paths_resolve_from_the_citing_page(self):
+        wiki = self.vault / "wiki"
+        (wiki / "t").mkdir()
+        (wiki / "index.md").write_text('---\nokf_version: "0.3"\n---\n')
+        for name in ("t/b.md", "c.md"):
+            (wiki / name).write_text("---\ntype: Note\n---\n")
+        values = ["./b.md", "../c.md", "/c.md", "b.md", "./gone.md", "../../../etc/x"]
+        (wiki / "t/a.md").write_text(
+            "---\ntype: Note\nsources:\n" + "".join(f"  - resource: {value}\n" for value in values) + "---\n")
+        pages, hashes = maintenance.scan(self.vault, include_links=False)
+        items = explain.explain(self.vault, {}, pages, dict(hashes), page="wiki/t/a.md")["items"]
+        self.assertEqual({item["resource"]: item["state"] for item in items if item["kind"] == "page-source"},
+                         dict(zip(values, ["resolved-in-vault", "resolved-in-vault", "resolved-in-vault",
+                                           "resolved-in-vault", "missing", "unsafe-or-unresolved"])))
+
     def test_cli_explain_by_path(self):
         env = {**os.environ, "OBSIDIAN_AGENT_CONFIG": str(self.vault / "absent-config.json")}
         result = subprocess.run([sys.executable, str(ROOT / "scripts/obsidian-second-brain.py"),

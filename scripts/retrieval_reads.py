@@ -49,6 +49,72 @@ def _check_siblings(fd: int, name: str, budget=None) -> None:
         raise ReadError("unable to inspect wiki path") from exc
 
 
+def _alias_key(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _directory_identity(info: os.stat_result) -> tuple[int, int, int, int]:
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
+
+
+class DirectoryListings:
+    """Query-local sibling names, reused while a directory's fstat identity is unchanged.
+
+    Every enumeration is charged to ``budget``, which therefore also bounds the stored names. Coarse
+    filesystem timestamps can hide a change, so the owner must call ``verify`` before returning results.
+    """
+
+    def __init__(self, budget) -> None:
+        self.budget = budget
+        self._stored: dict[tuple[str, ...], tuple] = {}  # directory parts -> (identity, {alias key: names})
+
+    def _scan(self, fd: int) -> dict[str, set[str]]:
+        names: dict[str, set[str]] = {}
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                self.budget.entry()
+                names.setdefault(_alias_key(entry.name), set()).add(entry.name)
+        return names
+
+    def check(self, fd: int, parts: tuple[str, ...], name: str) -> None:
+        """Refuse an alias of ``name`` in the directory open as ``fd`` at vault-relative ``parts``."""
+        try:
+            identity = _directory_identity(os.fstat(fd))
+            stored = self._stored.get(parts)
+            if stored and stored[0] == identity:
+                names = stored[1]
+            else:
+                names = self._scan(fd)
+                if stored and (stored[0][:2] != identity[:2] or stored[1] != names):
+                    raise SourceChanged("wiki directory changed during query")
+                if _directory_identity(os.fstat(fd)) == identity:
+                    self._stored[parts] = (identity, names)
+        except OSError as exc:
+            raise ReadError("unable to inspect wiki path") from exc
+        if any(other != name for other in names.get(_alias_key(name), ())):
+            raise ReadError("ambiguous case or Unicode-normalization path alias")
+
+    def verify(self, vault: Path) -> None:
+        """Enumerate every stored directory again, reopened by path without following symlinks."""
+        root = _open_root(Path(os.path.realpath(vault)), changed=True)
+        try:
+            for parts, (identity, names) in self._stored.items():
+                opened: list[int] = []
+                try:
+                    current = root[-1]
+                    for part in parts:
+                        current = _open_dir(current, part)
+                        opened.append(current)
+                    if _directory_identity(os.fstat(current))[:2] != identity[:2] or self._scan(current) != names:
+                        raise SourceChanged("wiki directory changed during query")
+                finally:
+                    for fd in reversed(opened):
+                        os.close(fd)
+        finally:
+            for fd in reversed(root):
+                os.close(fd)
+
+
 def _canonical_page(page: str, *, allow_root_index: bool = False) -> tuple[str, ...]:
     if not isinstance(page, str) or not page or "\\" in page:
         raise ReadError("--page must be one canonical vault-relative wiki Markdown path")
@@ -94,21 +160,29 @@ def _verify_root(vault: Path, opened: list[int]) -> None:
             os.close(fd)
 
 
-def read_snapshot(vault: Path, page: str, *, budget=None, allow_root_index: bool = False) -> tuple[bytes, str]:
+def read_snapshot(vault: Path, page: str, *, budget=None, allow_root_index: bool = False,
+                  listings: DirectoryListings | None = None) -> tuple[bytes, str]:
     parts = _canonical_page(page, allow_root_index=allow_root_index)
+
+    def check_siblings(fd: int, depth: int) -> None:
+        if listings is None:
+            _check_siblings(fd, parts[depth], budget)
+        else:
+            listings.check(fd, parts[:depth], parts[depth])
+
     vault = Path(os.path.realpath(vault))
     root_chain = _open_root(vault)
     root_fd = root_chain[-1]
     current = root_fd
     opened: list[int] = []
     try:
-        for name in parts[:-1]:
-            _check_siblings(current, name, budget)
+        for depth, name in enumerate(parts[:-1]):
+            check_siblings(current, depth)
             child = _open_dir(current, name)
             opened.append(child)
             current = child
         name = parts[-1]
-        _check_siblings(current, name, budget)
+        check_siblings(current, len(parts) - 1)
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         try:
             fd = os.open(name, flags, dir_fd=current)
@@ -146,15 +220,15 @@ def read_snapshot(vault: Path, page: str, *, budget=None, allow_root_index: bool
             verify = root_fd
             verify_fds = []
             try:
-                for part, original in zip(parts[:-1], opened):
-                    _check_siblings(verify, part, budget)
+                for depth, (part, original) in enumerate(zip(parts[:-1], opened)):
+                    check_siblings(verify, depth)
                     child = _open_dir(verify, part)
                     verify_fds.append(child)
                     if identity(os.fstat(child)) != identity(os.fstat(original)):
                         raise SourceChanged("wiki path changed while being read")
                     verify = child
                 try:
-                    _check_siblings(verify, name, budget)
+                    check_siblings(verify, len(parts) - 1)
                 except ReadLimit:
                     raise
                 except ReadError as exc:

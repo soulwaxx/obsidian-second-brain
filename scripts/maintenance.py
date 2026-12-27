@@ -4,9 +4,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import posixpath
 from pathlib import Path
 import re
+import stat
 import sys
 
 import maintenance_consolidation
@@ -17,7 +19,8 @@ import retrieval_reads
 import wiki_catalog
 from module_loading import load_source
 
-LINT = load_source("maintenance_lint", str(Path(__file__).resolve().parents[1] / "skills/wiki/scripts/okf_mw/lint.py"))
+MIDDLEWARE = Path(__file__).resolve().parents[1] / "skills/wiki/scripts/okf_mw"
+LINT = load_source("maintenance_lint", str(MIDDLEWARE / "lint.py"))
 MAX_PAGES = 1000
 MAX_BYTES = 16 * 1024 * 1024
 MAX_FILE_BYTES = 256 * 1024
@@ -85,6 +88,147 @@ def _metadata(text, validator, *, strict=False):
     return meta if isinstance(meta, dict) else {}
 
 
+def _index_paths(vault, budget):
+    """Every index.md under wiki/, unsafe ones included, so links naming them are not resolved elsewhere."""
+    root = os.path.realpath(vault)
+    found = []
+    for current, directories, files in os.walk(os.path.join(root, "wiki")):
+        for name in directories + files:
+            budget.entry()
+            if LINT.path_identity(name) == "index.md":
+                found.append(Path(current, name).relative_to(root).as_posix())
+        directories[:] = [name for name in directories if retrieval_filters.visible_component(name)]
+    return sorted(found)
+
+
+def _read_index(vault, path, budget):
+    """Bytes of a canonical index.md opened like a page, or None when that is not safely possible."""
+    *parents, name = path.split("/")
+    if name != "index.md" or not retrieval_filters.canonical_wiki_prefix("/".join(parents)):
+        return None
+    descriptors = []
+    try:
+        descriptors = retrieval_reads._open_root(Path(os.path.realpath(vault)))
+        for part in parents:
+            retrieval_reads._check_siblings(descriptors[-1], part, budget)
+            descriptors.append(retrieval_reads._open_dir(descriptors[-1], part))
+        retrieval_reads._check_siblings(descriptors[-1], name, budget)
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=descriptors[-1])
+        descriptors.append(fd)
+        before = os.fstat(fd)
+        # A large listing stays unverified; the total byte limit still refuses the scan.
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > MAX_FILE_BYTES:
+            return None
+        budget.file_size(before.st_size)
+        content = b""
+        while len(content) < before.st_size:
+            block = os.read(fd, before.st_size - len(content))
+            if not block:
+                break
+            budget.consume(len(block))
+            content += block
+        after = os.stat(name, dir_fd=descriptors[-2], follow_symlinks=False)
+        identity = lambda info: (info.st_dev, info.st_ino, info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        return content if len(content) == before.st_size and identity(before) == identity(after) else None
+    except (OSError, retrieval_reads.ReadError):
+        return None
+    finally:
+        for fd in reversed(descriptors):
+            os.close(fd)
+
+
+def _journal_entries(ownership, root):
+    """The ownership journal's entries, read without ownership.py's lock because taking it writes."""
+    layout = ownership.state_layout.resolve(root, tolerate_unsafe_root=True)
+    journal = layout.root / ownership.JOURNAL_NAME if layout.external else ownership.journal_location(root)
+    if journal is None or not stat.S_ISDIR(os.lstat(journal.parent).st_mode):
+        return {}
+    fd = os.open(journal, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
+            return {}
+        state = json.loads(stream.read(MAX_BYTES))
+    if not isinstance(state, dict) or state.get("schema") != ownership.SCHEMA or not isinstance(state.get("entries"), dict):
+        return {}
+    return state["entries"]
+
+
+def _named_index(link, by_identity):
+    """The one index a Markdown link names by its exact path, or None.
+
+    A Markdown path means one place, so a missing `topics/index.md` is not
+    satisfied by `archive/topics/index.md`, and `/index.md` is never the index
+    of the hub's own folder.
+    """
+    raw = link.file_part.strip().replace("\\", "/")
+    raw += "index.md" if raw.endswith("/") else ""
+    rooted = raw.lstrip("/")
+    places = [posixpath.join("wiki" if raw.startswith("/") else posixpath.dirname(link.source), rooted)]
+    if rooted.casefold().startswith("wiki/"):
+        places.append(rooted)
+    for place in places:
+        named = LINT.path_identity(posixpath.normpath(place))
+        found = by_identity.get(named, []) + by_identity.get(named + ".md", [])
+        if found:
+            return found[0] if len(found) == 1 else None
+    return None
+
+
+class _GeneratedIndexes:
+    """Read-only recognition of package-generated indexes for one scan."""
+
+    def __init__(self, vault, budget):
+        self.vault, self.budget = vault, budget
+        self.paths = _index_paths(vault, budget)
+        self.by_identity = {}
+        for path in self.paths:
+            self.by_identity.setdefault(LINT.path_identity(path), []).append(path)
+        self.accepted = {}  # path -> SHA-256, or None when unverified
+        self.journal = None
+
+    def verified(self, path):
+        if path not in self.accepted:
+            content = _read_index(self.vault, path, self.budget)
+            owned = content is not None and self._owned(path, content)
+            self.accepted[path] = hashlib.sha256(content).hexdigest() if owned else None
+        return self.accepted[path] is not None
+
+    def _owned(self, path, content):
+        """sync.py's marker plus ownership.py's evidence: the journaled postimage or the committed bytes."""
+        sys.path.insert(0, str(MIDDLEWARE))
+        try:
+            import ownership
+            import sync
+        finally:
+            sys.path.pop(0)
+        if (sync.GENERATED_MARKER + "\n").encode() not in content:
+            return False
+        root = os.path.realpath(self.vault)
+        try:
+            if self.journal is None:
+                try:
+                    self.journal = _journal_entries(ownership, root)
+                except (FileNotFoundError, ValueError, RecursionError):
+                    self.journal = {}
+            entry = self.journal.get(path)
+            if isinstance(entry, dict) and entry.get("path") == path and entry.get("after") == ownership.fingerprint(content):
+                return True
+            return ownership._matches_committed_baseline(root, path, content)
+        except OSError:
+            return False
+
+    def recheck(self):
+        if _index_paths(self.vault, self.budget) != self.paths:
+            raise ValueError("wiki changed during maintenance scan")
+        for path, digest in self.accepted.items():
+            if digest is None:
+                continue
+            content = _read_index(self.vault, path, self.budget)
+            if content is None or hashlib.sha256(content).hexdigest() != digest:
+                raise ValueError("wiki changed during maintenance scan")
+
+
 def scan(vault, *, include_links=True, strict_metadata=False):
     paths, offset, snapshot = [], 0, None
     while True:
@@ -139,6 +283,11 @@ def scan(vault, *, include_links=True, strict_metadata=False):
         pages[path] = {"text": text, "body": text[fm.end_offset:], "meta": meta, "links": [], "missing": 0}
         hashes.append((path, digest))
     targets = [LINT._Target(path, vault / path, parsed[path]) for path in paths]
+    indexes = None
+    if include_links and any(page["meta"].get("type") in ("hub", "index") for page in pages.values()):
+        # Index targets have no page: they are never links, findings pages or freshness evidence.
+        indexes = _GeneratedIndexes(vault, budget)
+        targets += [LINT._Target(path, vault / path, None) for path in indexes.paths]
     resolver = LINT._Resolver(targets, "wiki")
     for path in paths:
         if not include_links or pages[path]["meta"].get("type") not in ("hub", "index"):
@@ -151,13 +300,18 @@ def scan(vault, *, include_links=True, strict_metadata=False):
         links = set()
         for link in LINT._parse_links(parsed[path]):
             if link.markdown_relative and link.file_part.startswith(("./", "../")):
-                relative = posixpath.normpath(posixpath.join(posixpath.dirname(path), link.file_part))
+                directory_index = "index.md" if link.file_part.endswith("/") else ""
+                relative = posixpath.normpath(posixpath.join(posixpath.dirname(path), link.file_part + directory_index))
                 candidates = resolver._exact(relative) if relative.startswith("wiki/") else []
             else:
                 candidates = resolver.resolve(link)
-            if len(candidates) == 1:
+            if len(candidates) == 1 and candidates[0].page:
                 links.add(candidates[0].path)
-            else:
+                continue
+            # Wikilinks are vault-wide names, so the resolver's single match stands.
+            index = (_named_index(link, indexes.by_identity) if link.markdown_relative
+                     else candidates[0].path if len(candidates) == 1 else None)
+            if index is None or not indexes.verified(index):
                 pages[path]["missing"] += 1
         pages[path]["links"] = sorted(links)
     # Detect additions, removals and changed source bytes before publishing.
@@ -166,6 +320,8 @@ def scan(vault, *, include_links=True, strict_metadata=False):
         _, current = retrieval_reads.read_snapshot(vault, path, budget=budget)
         if current != digest:
             raise ValueError("wiki changed during maintenance scan")
+    if indexes:
+        indexes.recheck()
     wiki_catalog.catalog(vault, limit=1, expected_snapshot=snapshot)
     return pages, hashes
 

@@ -1,6 +1,6 @@
 # Hub freshness advisories
 
-`scripts/maintenance_hubs.py` provides a pure `findings(pages)` iterator. The caller supplies a snapshot mapping vault-relative `wiki/...md` paths to records with `text`, `body`, `meta`, sorted unique resolved `links`, and a `missing` unresolved-local-link count. The check reads no files and changes neither the snapshot nor the wiki. It examines authored pages whose metadata `type` is exactly `hub` or `index`. Generated `index.md` files are excluded, case-insensitively, at every directory level.
+`scripts/maintenance_hubs.py` provides a pure `findings(pages)` iterator. The caller supplies a snapshot mapping vault-relative `wiki/...md` paths to records with `text`, `body`, `meta`, sorted unique resolved `links`, and a `missing` unresolved-local-link count. The check reads no files and changes neither the snapshot nor the wiki. It examines authored pages whose metadata `type` is exactly `hub` or `index`. Generated `index.md` files are excluded, case-insensitively, at every directory level. In the maintenance report a [verified generated index](maintenance.md#links-to-generated-indexes) is in neither `links` nor `missing`, so linking it is not a missing reference and is not freshness evidence.
 
 Each finding contains exactly `page`, `type` (`hub`), `severity`, `code` and `message`. Messages are bounded and contain no page content or linked paths. Findings are advisory, not proof of stale content or a request to edit anything:
 

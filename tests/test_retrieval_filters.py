@@ -4,7 +4,9 @@ import os
 import subprocess
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -206,8 +208,9 @@ class FiltersTest(unittest.TestCase):
 
     def test_directory_entry_budget_reports_exhaustion(self):
         directory = self.vault / 'wiki/team'
-        for i in range(1000):
-            (directory / f'attachment-{i:04}.txt').write_text('x')
+        # One directory really larger than the budget; repeated visits alone no longer exhaust it.
+        for i in range(filters.search_lifecycle.MAX_DIRECTORY_ENTRIES):
+            (directory / f'attachment-{i:05}.txt').write_text('x')
         for i in range(10):
             self.page(f'wiki/team/budget-{i:02}.md', 'type: note', 'directoryneedle')
         CLI.INDEX_MODULE.build(self.vault)
@@ -222,6 +225,175 @@ class FiltersTest(unittest.TestCase):
         self.assertEqual(envelope['code'], 'filter-unavailable')
         self.assertIn('directory entry budget exhausted', envelope['message'])
         self.assertEqual(envelope['payload']['results'], [])
+
+    def test_filtered_dated_search_on_flat_vault(self):
+        with tempfile.TemporaryDirectory() as temp:
+            vault = Path(temp).resolve() / 'vault'
+            (vault / 'wiki').mkdir(parents=True)
+            for i in range(132):
+                (vault / f'wiki/p{i:03}.md').write_text('---\ntype: note\nstatus: deprecated\n---\nRelay migration field report on 2026-04-26.\n')
+            CLI.INDEX_MODULE.build(vault)
+            env = {**os.environ, 'HOME': temp, 'OBSIDIAN_AGENT_CONFIG': str(Path(temp) / 'absent.json'), 'OBSIDIAN_VAULT_PATH': '', 'PYTHONDONTWRITEBYTECODE': '1'}
+            command = [sys.executable, str(ROOT / 'scripts/obsidian-second-brain.py'), 'search', 'relay migration 2026-04-26', '--vault', str(vault), '--json', '--limit', '5']
+            plain = subprocess.run(command, env=env, text=True, capture_output=True)
+            self.assertEqual(plain.returncode, 0, plain.stdout + plain.stderr)
+            filtered = subprocess.run(command + ['--filter-status', 'deprecated'], env=env, text=True, capture_output=True)
+            self.assertEqual(filtered.returncode, 0, filtered.stdout + filtered.stderr)
+            self.assertEqual(len(json.loads(plain.stdout)['results']), 5)
+            self.assertEqual(json.loads(filtered.stdout)['results'], json.loads(plain.stdout)['results'])
+
+    @contextmanager
+    def after_first_read(self, action):
+        """Run ``action`` once, after the predicate has read (and stored the listings for) one page."""
+        original, done = filters.reads.read_snapshot, []
+
+        def read(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if not done:
+                done.append(True)
+                action()
+            return result
+
+        with patch.object(filters.reads, 'read_snapshot', side_effect=read):
+            yield
+        self.assertTrue(done)
+
+    def assert_refused(self, result, message):
+        self.assertEqual(result['results'], [])
+        self.assertIn(message, result.get('filterError', ''))
+
+    def touch_directory(self, path):
+        info = path.stat()
+        os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000))
+
+    def test_alias_present_from_the_start_is_refused(self):
+        wiki = self.vault / 'wiki'
+        wiki_id = (wiki.stat().st_dev, wiki.stat().st_ino)
+        original = os.scandir
+
+        @contextmanager
+        def scandir(fd):
+            info = os.fstat(fd)
+            with original(fd) as entries:
+                yield [*entries, *([SimpleNamespace(name='NO.md')] if (info.st_dev, info.st_ino) == wiki_id else [])]
+
+        with patch.object(filters.reads.os, 'scandir', scandir):
+            result = CLI.search(self.vault, 'needle', 10, hybrid=False, filters={'type': 'note'})
+        self.assert_refused(result, 'filter source unavailable')
+
+    def test_alias_added_after_listing_was_stored(self):
+        (self.vault / 'wiki/caf\u00e9').mkdir()
+        wiki = self.vault / 'wiki'
+        wiki_id = (wiki.stat().st_dev, wiki.stat().st_ino)
+        original = os.scandir
+        # Case-insensitive and normalization-insensitive filesystems cannot hold these siblings,
+        # so the added entry is simulated in the enumeration.
+        for alias in ('Team', 'NO.md', 'cafe\u0301'):
+            for visible in (True, False):
+                with self.subTest(alias=alias, timestamps_change=visible):
+                    added = []
+
+                    @contextmanager
+                    def scandir(fd):
+                        info = os.fstat(fd)
+                        with original(fd) as entries:
+                            extra = [SimpleNamespace(name=alias)] if added and (info.st_dev, info.st_ino) == wiki_id else []
+                            yield [*entries, *extra]
+
+                    def add():
+                        added.append(alias)
+                        if visible:
+                            self.touch_directory(wiki)
+
+                    identity = filters.reads._directory_identity
+                    hidden = lambda info: (info.st_dev, info.st_ino, 0, 0)
+                    with patch.object(filters.reads.os, 'scandir', scandir), \
+                            patch.object(filters.reads, '_directory_identity', identity if visible else hidden), \
+                            self.after_first_read(add):
+                        result = CLI.search(self.vault, 'needle', 10, hybrid=False, filters={'type': 'note'})
+                    self.assert_refused(result, 'filter source unavailable' if visible else 'directory changed')
+
+    def test_real_case_alias_added_mid_query(self):
+        alias = self.vault / 'wiki/NO.md'
+        if alias.exists():
+            self.skipTest('filesystem cannot represent case-distinct sibling entries')
+        with self.after_first_read(lambda: alias.write_text('alias')):
+            result = CLI.search(self.vault, 'needle', 10, hybrid=False, filters={'type': 'note'})
+        self.assert_refused(result, 'filter source unavailable')
+
+    def test_rename_mid_query_is_refused(self):
+        attachment = self.vault / 'wiki/attachment.txt'
+        attachment.write_text('x')
+        with self.after_first_read(lambda: attachment.rename(attachment.with_name('renamed.txt'))):
+            result = CLI.search(self.vault, 'needle', 10, hybrid=False, filters={'type': 'note'})
+        self.assert_refused(result, 'filter source unavailable')
+
+    def test_change_hidden_from_timestamps_is_caught_before_results(self):
+        added = self.vault / 'wiki/added.txt'
+        hidden = lambda info: (info.st_dev, info.st_ino, 0, 0)
+        for query, hybrid in (('needle', False), ('needle', True), ('needle 2026-03-01', False)):
+            with self.subTest(query=query, hybrid=hybrid):
+                added.unlink(missing_ok=True)
+                with patch.object(filters.reads, '_directory_identity', hidden), \
+                        self.after_first_read(lambda: added.write_text('x')):
+                    result = CLI.search(self.vault, query, 10, hybrid=hybrid, filters={'type': 'note'})
+                self.assert_refused(result, 'directory changed during search')
+
+    def test_timestamp_only_change_mid_query_keeps_results(self):
+        expected = CLI.search(self.vault, 'needle', 10, hybrid=False, filters={'type': 'note'})
+        self.assertEqual(len(expected['results']), 2)
+        with self.after_first_read(lambda: self.touch_directory(self.vault / 'wiki')):
+            result = CLI.search(self.vault, 'needle', 10, hybrid=False, filters={'type': 'note'})
+        self.assertEqual(result, expected)
+
+    def test_nested_directory_listings_are_verified(self):
+        (self.vault / 'wiki/team/deep/er').mkdir(parents=True)
+        self.page('wiki/team/deep/er/a.md', 'type: note', 'nested')
+        self.page('wiki/team/deep/er/b.md', 'type: note', 'nested')
+        predicate = filters.VerifiedPredicate(self.vault, filters.validate({'type': 'note'}))
+        self.assertTrue(predicate('wiki/team/deep/er/a.md'))
+        with patch.object(filters.reads.os, 'scandir', side_effect=AssertionError('enumerated again')):
+            self.assertTrue(predicate('wiki/team/deep/er/b.md'))
+        predicate.verify_listings()
+        (self.vault / 'wiki/team/deep/added.txt').write_text('x')
+        with self.assertRaisesRegex(filters.FilterError, 'directory changed'):
+            predicate.verify_listings()
+
+    def test_replaced_directory_with_same_names_is_refused(self):
+        # Outside the vault, so that only the directory's own identity can reveal the replacement.
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        team, moved = self.vault / 'wiki/team', Path(outside.name).resolve() / 'moved'
+        for replacement in ('directory', 'symlink'):
+            with self.subTest(replacement=replacement):
+                predicate = filters.VerifiedPredicate(self.vault, filters.validate({'type': 'note'}))
+                self.assertTrue(predicate('wiki/team/yes.md'))
+                team.rename(moved)
+                if replacement == 'directory':
+                    team.mkdir()
+                    (team / 'yes.md').write_bytes((moved / 'yes.md').read_bytes())
+                else:
+                    team.symlink_to(moved, target_is_directory=True)
+                with self.assertRaisesRegex(filters.FilterError, 'directory changed'):
+                    predicate.verify_listings()
+                if replacement == 'directory':
+                    (team / 'yes.md').unlink()
+                    team.rmdir()
+                else:
+                    team.unlink()
+                moved.rename(team)
+
+    def test_final_enumeration_is_charged_to_the_entry_budget(self):
+        entries = len(os.listdir(self.vault)) + len(os.listdir(self.vault / 'wiki'))
+        for limit, refused in ((2 * entries - 1, True), (2 * entries, False)):
+            with self.subTest(limit=limit), patch.object(filters.search_lifecycle, 'MAX_DIRECTORY_ENTRIES', limit):
+                predicate = filters.VerifiedPredicate(self.vault, filters.validate({'type': 'note'}))
+                self.assertTrue(predicate('wiki/no.md'))
+                if refused:
+                    with self.assertRaisesRegex(filters.FilterError, 'directory entry budget exhausted'):
+                        predicate.verify_listings()
+                else:
+                    predicate.verify_listings()
 
     def test_bad_frontmatter_and_missing_date(self):
         for source in ('---\nstatus: [\n---\n', '---\ntype: note\n---\n'):

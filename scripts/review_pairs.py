@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 import math
 from pathlib import Path
 import posixpath
+import re
 
 import maintenance
 import maintenance_consolidation
@@ -57,13 +58,58 @@ def _passage_link_keys(page, start, end):
     return markdown, wiki
 
 
-def pairs(vault: Path) -> list[tuple[dict, dict]]:
-    """Return deterministic candidate pairs, or raise ValueError on a resource limit.
+def _usefulness(ranked, data, documents, postings):
+    """Order already nominated pairs for review; an explainable heuristic, not a probability.
 
-    Evidence is a bounded first body passage in the current projection. Links are
-    resolved against all eligible pages, not just that passage.
+    Rare shared words, one page naming the other's title and rare shared link
+    neighbours raise a pair. Roles declared in frontmatter halve it.
     """
-    vault = Path(vault).resolve(strict=True)
+    weights = {term: (math.log((len(documents) + 1) / (len(members) + 1)) + 1) ** 2
+               for term, members in postings.items()}
+
+    def total(terms):
+        return sum(weights.get(term, 0) for term in terms)
+
+    totals = {path: total(terms) for path, terms in documents.items()}
+    titles = {}
+    for path in documents:
+        title = data[path]['metadata'].get('title')
+        if not isinstance(title, str):
+            heading = re.search(r'^#[ \t]+(.+)$', data[path]['prose'], re.MULTILINE)
+            title = heading.group(1) if heading else ''
+        titles[path] = set(retrieval_tokenizer.tokens(title)) & weights.keys()
+    neighbours = defaultdict(set)
+    for path in data:
+        for target in data[path]['links']:
+            neighbours[path].add(target)
+            neighbours[target].add(path)
+
+    result = {}
+    for pair in ranked:
+        left, right = pair
+        shared = total(documents[left] & documents[right])
+        text = shared / math.sqrt(totals[left] * totals[right]) if shared else 0
+        named = max((total(titles[a] & documents[b]) / total(titles[a])
+                     for a, b in (pair, pair[::-1]) if titles[a]), default=0)
+        common = sum(1 / math.log(1 + len(neighbours[page])) for page in sorted(neighbours[left] & neighbours[right]))
+        metadata = [data[page]['metadata'] for page in pair]
+        demotions = sum((
+            any(m.get('status') == 'deprecated' or m.get('superseded_by')
+                or m.get('x-osb-recall-role') == 'archive' for m in metadata),
+            any(m.get('type') in ('project', 'index') for m in metadata),
+            any(m.get('type') == 'session' for m in metadata),
+            bool(all(m.get('project') for m in metadata) and metadata[0]['project'] != metadata[1]['project']),
+        ))
+        result[pair] = (text + 0.25 * named + 0.25 * common / (1 + common)) * 0.5 ** demotions
+    return result
+
+
+def read_pages(vault: Path):
+    """Read every eligible page of a resolved vault within the scan limits.
+
+    Returns ``(paths, snapshot, budget, data, parsed)``; call ``verify_pages``
+    before publishing anything derived from them.
+    """
     paths, offset, snapshot = [], 0, None
     while True:
         result = wiki_catalog.catalog(vault, limit=100, offset=offset, expected_snapshot=snapshot)
@@ -109,7 +155,34 @@ def pairs(vault: Path) -> list[tuple[dict, dict]]:
         data[path] = {'page': path, 'text': current[start:end], 'prose': masked[start:end],
                       'readRef': {'page': path, 'expectedHash': digest, 'start': start, 'end': end, 'view': 'current'},
                       'metadata': metadata, 'links': set(), 'passageLinks': set()}
+    return paths, snapshot, budget, data, parsed
 
+
+def verify_pages(vault: Path, paths, snapshot, budget, data) -> None:
+    """Refuse a changed source or inventory rather than publish stale evidence."""
+    wiki_catalog.catalog(vault, limit=1, expected_snapshot=snapshot)
+    for path in paths:
+        raw, digest = retrieval_reads.read_snapshot(vault, path, budget=budget)
+        ref = data[path]['readRef']
+        if digest != ref['expectedHash']:
+            raise ValueError('wiki changed during review scan')
+        projected = retrieval_projection.current(raw.decode('utf-8'))
+        if projected[ref['start']:ref['end']] != data[path]['text']:
+            raise ValueError('review evidence changed during scan')
+    wiki_catalog.catalog(vault, limit=1, expected_snapshot=snapshot)
+
+
+def pairs(vault: Path, *, stats: dict | None = None) -> list[tuple[dict, dict]]:
+    """Return deterministic candidate pairs, or raise ValueError on a resource limit.
+
+    Evidence is a bounded first body passage in the current projection. Links are
+    resolved against all eligible pages, not just that passage. A ``stats``
+    dictionary receives ``usefulness`` per returned pair of paths and
+    ``pairLimitReached``; it does not change the pairs or their order.
+    """
+    vault = Path(vault).resolve(strict=True)
+    paths, snapshot, budget, data, parsed = read_pages(vault)
+    lint = maintenance.LINT
     resolver = lint._Resolver([lint._Target(p, vault / p, parsed[p]) for p in paths], 'wiki')
     edges = set()
     for path in paths:
@@ -190,15 +263,8 @@ def pairs(vault: Path) -> list[tuple[dict, dict]]:
                 scores[(left, right)] += weight
     ranked = sorted(scores, key=lambda pair: (-scores[pair] / math.sqrt(max(1, len(documents[pair[0]]) * len(documents[pair[1]]))), pair))[:MAX_PAIRS]
 
-    # Refuse a changed source or inventory rather than publish stale evidence.
-    wiki_catalog.catalog(vault, limit=1, expected_snapshot=snapshot)
-    for path in paths:
-        raw, digest = retrieval_reads.read_snapshot(vault, path, budget=budget)
-        ref = data[path]['readRef']
-        if digest != ref['expectedHash']:
-            raise ValueError('wiki changed during review scan')
-        projected = retrieval_projection.current(raw.decode('utf-8'))
-        if projected[ref['start']:ref['end']] != data[path]['text']:
-            raise ValueError('review evidence changed during scan')
-    wiki_catalog.catalog(vault, limit=1, expected_snapshot=snapshot)
+    verify_pages(vault, paths, snapshot, budget, data)
+    if stats is not None:
+        stats['usefulness'] = _usefulness(ranked, data, documents, postings)
+        stats['pairLimitReached'] = len(scores) > MAX_PAIRS
     return [(data[left], data[right]) for left, right in ranked]

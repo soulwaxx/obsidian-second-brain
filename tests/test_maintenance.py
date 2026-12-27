@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Standalone CLI tests for the read-only maintenance report."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -269,6 +270,281 @@ class MaintenanceTest(unittest.TestCase):
         result, output = self.cli()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("limit", output["error"])
+
+
+class GeneratedIndexTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(os.path.realpath(self.tmp.name))
+        self.vault = self.root / "vault"
+        (self.vault / "wiki").mkdir(parents=True)
+        self.env = {"HOME": str(self.root), "XDG_STATE_HOME": str(self.root / "state"),
+                    "OBSIDIAN_AGENT_CONFIG": str(self.root / "config.json"), "PYTHONDONTWRITEBYTECODE": "1",
+                    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        patcher = mock.patch.dict(os.environ, self.env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("OBSIDIAN_VAULT_PATH", None)
+        self.write("sub/b.md", "---\ntype: concept\nlast_updated: 2019-01-01\n---\nbody\n")
+
+    def write(self, name, text):
+        path = self.vault / "wiki" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def hub(self, body, name="start.md"):
+        self.write(name, "---\ntype: hub\nlast_updated: 2020-01-01\n---\n" + body + "\n")
+
+    def sync(self):
+        result = subprocess.run([sys.executable, "-B", str(ROOT / "skills/wiki/scripts/okf_mw/sync.py"), str(self.vault)],
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def findings(self, name="start.md"):
+        output = maintenance.report(self.vault, kind="hub", page="wiki/" + name)
+        return [f["code"] for f in output["findings"]]
+
+    def assertLinks(self, body, missing, name="start.md"):
+        self.hub(body, name)
+        page = maintenance.scan(self.vault)[0]["wiki/" + name]
+        self.assertEqual((page["missing"], page["links"]), (missing, []), body)
+        self.assertEqual(self.findings(name), ["hub-missing-references"] * bool(missing), body)
+
+    def tree(self):
+        return {str(p.relative_to(self.root)): p.read_bytes() for p in self.root.rglob("*")
+                if p.is_file() and not p.is_symlink()}
+
+    def test_generated_navigation_link_is_not_missing(self):
+        self.hub("[Generated navigation](./index.md)")
+        self.sync()
+        before = self.tree()
+        command = [sys.executable, "-B", str(CLI), "maintenance", "--json", "--vault", str(self.vault)]
+        result = subprocess.run(command, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+        self.assertEqual(json.loads(result.stdout)["findings"], [])
+        self.assertEqual(maintenance.LINT.lint_vault(self.vault)["dead_links"], [])
+        self.assertEqual(self.tree(), before)
+
+    def test_link_forms_for_root_and_nested_indexes(self):
+        self.hub("x")
+        self.hub("x", "sub/h.md")
+        self.sync()
+        for body in ("[x](index.md)", "[x](./index.md)", "[x](/wiki/index.md)", "[x](./)", "[[index]]",
+                     "[[wiki/index]]", "[x](sub/index.md)", "[x](./sub/index.md)", "[x](sub/)", "[x](./sub/)",
+                     "[[sub/index]]", "![[sub/index.md]]", "[x](<sub/index.md#Files>)"):
+            with self.subTest(body=body):
+                self.assertLinks(body, 0)
+                self.assertEqual(maintenance.LINT.lint_vault(self.vault)["dead_links"], [])
+        for body in ("[x](index.md)", "[x](../index.md)", "[x](../)", "[x](./)", "[x](/wiki/sub/index.md)"):
+            with self.subTest(body=body):
+                self.assertLinks(body, 0, "sub/h.md")
+
+    def test_missing_index_and_broken_link_next_to_valid_one(self):
+        self.hub("x")
+        self.sync()
+        for body in ("[x](./gone/index.md)", "[x](gone/)", "[[gone/index]]", "[x](../index.md)",
+                     "[x](./index.md) [y](./absent.md)", "[[index]] [[absent]]"):
+            with self.subTest(body=body):
+                self.assertLinks(body, 1)
+
+    def test_unverified_indexes_stay_missing(self):
+        self.hub("x")
+        self.sync()
+        index = self.vault / "wiki/sub/index.md"
+        generated = index.read_bytes()
+        outside = self.root / "outside.md"
+        outside.write_bytes(generated)
+
+        def symlink():
+            index.unlink()
+            index.symlink_to(outside)
+
+        def hardlink():
+            os.link(index, self.root / "alias.md")
+
+        def oversized():
+            index.write_bytes(generated + b"x" * maintenance.MAX_FILE_BYTES)
+
+        cases = {"hand-written": lambda: index.write_text("# Mine\n"),
+                 "edited": lambda: index.write_bytes(generated + b"- mine\n"),
+                 "symlink": symlink, "hardlink": hardlink, "oversized": oversized,
+                 "directory": lambda: (index.unlink(), index.mkdir()),
+                 "case alias": lambda: index.rename(index.with_name("Index.md"))}
+        for label, mutate in cases.items():
+            with self.subTest(label):
+                mutate()
+                self.assertLinks("[x](sub/index.md)", 1)
+                if index.is_dir():
+                    index.rmdir()
+                for path in (index, index.with_name("Index.md"), self.root / "alias.md"):
+                    path.unlink(missing_ok=True)
+                index.write_bytes(generated)
+                self.assertLinks("[x](sub/index.md)", 0)
+        with self.subTest("symlinked directory"):
+            (self.vault / "wiki/linked").symlink_to(self.vault / "wiki/sub", target_is_directory=True)
+            self.assertLinks("[x](linked/index.md)", 1)
+        with self.subTest("symlinked index does not fall back to the root index"):
+            symlink()
+            self.assertLinks("[x](index.md)", 1, "sub/h.md")
+
+    def test_unmarked_index_is_not_verified_by_journal_or_git(self):
+        self.hub("x")
+        self.sync()
+        index = self.vault / "wiki/sub/index.md"
+        index.write_text("# Mine\n")
+        journal = self.vault / ".vault-meta/okf-index-ownership.json"
+        state = json.loads(journal.read_text())
+        state["entries"]["wiki/sub/index.md"]["after"] = hashlib.sha256(index.read_bytes()).hexdigest()
+        journal.write_text(json.dumps(state))
+        self.assertLinks("[x](sub/index.md)", 1)
+
+    def test_marker_alone_is_not_ownership(self):
+        self.hub("x")
+        self.sync()
+        journal = self.vault / ".vault-meta/okf-index-ownership.json"
+        saved = journal.read_bytes()
+        for label, content in (("absent", None), ("invalid", b"{"), ("schema", b"[]"),
+                               ("entry", b'{"schema":1,"entries":{"wiki/index.md":1}}')):
+            with self.subTest(label):
+                journal.unlink(missing_ok=True)
+                if content is not None:
+                    journal.write_bytes(content)
+                self.assertLinks("[x](./index.md)", 1)
+        outside = self.root / "journal.json"
+        outside.write_bytes(saved)
+        journal.unlink()
+        journal.symlink_to(outside)
+        self.assertLinks("[x](./index.md)", 1)
+
+    def test_markdown_link_is_not_satisfied_by_another_index(self):
+        self.write("archive/topics/c.md", "---\ntype: concept\n---\nbody\n")
+        self.hub("text", "sub/hub.md")
+        self.hub("text")
+        self.sync()
+        self.assertLinks("[Topics](topics/)", 1)
+        self.assertLinks("[Topics](topics/index.md)", 1)
+        self.assertLinks("[Archive](archive/topics/)", 0)
+        (self.vault / "wiki/topics").symlink_to(self.vault / "wiki/archive/topics", target_is_directory=True)
+        self.addCleanup((self.vault / "wiki/topics").unlink)
+        self.assertLinks("[Topics](topics/)", 1)
+        (self.vault / "wiki/sub/index.md").unlink()
+        self.assertLinks("[Index](index.md)", 1, "sub/hub.md")
+        self.assertLinks("[Root](/index.md)", 0, "sub/hub.md")
+        self.assertLinks("[Root](wiki/index.md)", 0, "sub/hub.md")
+        self.assertLinks("[Root](../index.md)", 0, "sub/hub.md")
+
+    def test_rooted_and_relative_paths_name_different_indexes(self):
+        self.write("topics/c.md", "---\ntype: concept\n---\nbody\n")
+        self.write("sub/topics/c.md", "---\ntype: concept\n---\nbody\n")
+        self.write("wiki/c.md", "---\ntype: concept\n---\nbody\n")
+        self.hub("text", "sub/hub.md")
+        self.hub("text")
+        self.sync()
+        rooted = ("[x](/index.md)", "[x](/index)", "[x](/index.md#Files)", "[x](/topics/)", "[x](/wiki/index.md)")
+        for body in (*rooted, "[x](index.md)", "[x](topics/)", "[x](wiki/index.md)", "[x](../index.md)"):
+            with self.subTest(body=body):
+                self.assertLinks(body, 0, "sub/hub.md")
+        for body in ("[x](wiki/)", "[x](wiki/index.md)", "[x](./wiki/)", "[x](/wiki/)"):
+            with self.subTest(body=body):
+                self.assertLinks(body, 0)
+        # The rooted path must not be satisfied by the hub's own folder, nor the reverse.
+        (self.vault / "wiki/topics/index.md").unlink()
+        self.assertLinks("[x](/topics/)", 1, "sub/hub.md")
+        self.assertLinks("[x](topics/)", 0, "sub/hub.md")
+        (self.vault / "wiki/index.md").unlink()
+        self.assertLinks("[x](/index.md)", 1, "sub/hub.md")
+        self.assertLinks("[x](index.md)", 0, "sub/hub.md")
+
+    def test_deeply_nested_journal_leaves_the_index_unverified(self):
+        self.hub("[Generated navigation](./index.md)")
+        self.sync()
+        with mock.patch.object(maintenance, "_journal_entries", side_effect=RecursionError):
+            self.assertEqual(self.findings(), ["hub-missing-references"])
+
+    def test_ambiguous_index_wikilink(self):
+        self.write("other/c.md", "---\ntype: concept\n---\nbody\n")
+        self.hub("x")
+        self.sync()
+        self.assertLinks("[[index]]", 0)
+        (self.vault / "wiki/index.md").unlink()
+        self.assertLinks("[[index]]", 1)
+        self.assertLinks("[[sub/index]]", 0)
+
+    def test_index_is_not_freshness_evidence_or_a_page(self):
+        self.hub("[x](./index.md) [[sub/index]]")
+        self.sync()
+        pages, hashes = maintenance.scan(self.vault)
+        self.assertEqual(pages["wiki/start.md"]["links"], [])
+        self.assertEqual(sorted(pages), ["wiki/start.md", "wiki/sub/b.md"])
+        self.assertEqual([path for path, _ in hashes], sorted(pages))
+        self.hub("[x](./index.md) [[b]]")
+        self.assertEqual(maintenance.report(self.vault)["findings"], [])
+        first = maintenance.report(self.vault)
+        self.assertEqual(maintenance.report(self.vault, expected_snapshot=first["snapshot"]), first)
+        pages, _ = maintenance.scan(self.vault, include_links=False)
+        self.assertEqual((pages["wiki/start.md"]["links"], pages["wiki/start.md"]["missing"]), ([], 0))
+
+    def test_index_changed_during_scan(self):
+        self.hub("x")
+        self.sync()
+        self.hub("[x](./index.md)")
+        index = self.vault / "wiki/index.md"
+        original = maintenance.wiki_catalog.catalog
+        for label, mutate in (("changed", lambda: index.write_bytes(index.read_bytes() + b"\n")),
+                              ("removed", index.unlink),
+                              ("added", lambda: self.write("new/index.md", "# Mine\n"))):
+            with self.subTest(label):
+                self.sync()
+                content = index.read_bytes()
+
+                def change(*args, **kwargs):
+                    if kwargs.get("limit") == 1:  # the final checks, after links were resolved
+                        patched.side_effect = original
+                        mutate()
+                    return original(*args, **kwargs)
+
+                with mock.patch.object(maintenance.wiki_catalog, "catalog", side_effect=change) as patched:
+                    with self.assertRaisesRegex(ValueError, "changed during maintenance scan"):
+                        maintenance.scan(self.vault)
+                index.write_bytes(content)
+
+    def test_external_state_layouts(self):
+        sys.path.append(str(ROOT / "skills/wiki/scripts/okf_mw"))
+        import state_layout
+        self.hub("x")
+        for owner in ("external", "none"):
+            with self.subTest(owner):
+                layout = state_layout.create_external(self.vault, owner)
+                self.sync()
+                self.assertTrue((layout.root / "okf-index-ownership.json").is_file())
+                self.assertFalse((self.vault / ".vault-meta").exists())
+                before = self.tree()
+                self.assertLinks("[x](./index.md)", 0)
+                self.assertEqual(set(self.tree()), set(before))
+                (layout.root / "okf-index-ownership.json").unlink()
+                self.assertLinks("[x](./index.md)", 1)
+                self.assertFalse((self.vault / ".vault-meta").exists())
+
+    def test_git_committed_baseline_without_journal(self):
+        def git(*args):
+            subprocess.run(["git", "-C", str(self.vault), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                            *args], check=True, capture_output=True)
+        self.hub("x")
+        git("init", "-q")
+        self.sync()
+        journal = self.vault / ".git/okf-index-ownership.json"
+        self.assertLinks("[x](./index.md)", 0)
+        journal.unlink()
+        self.assertLinks("[x](./index.md)", 1)
+        git("add", "wiki")
+        git("commit", "-qm", "synthetic")
+        self.assertLinks("[x](./index.md)", 0)
+        self.assertFalse(journal.exists())
+        self.assertFalse((self.vault / ".vault-meta").exists())
+        index = self.vault / "wiki/index.md"
+        index.write_bytes(index.read_bytes() + b"- mine\n")
+        self.assertLinks("[x](./index.md)", 1)
 
 
 if __name__ == "__main__":

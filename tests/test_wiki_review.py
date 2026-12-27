@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -192,6 +193,145 @@ class RealCliTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
             self.assertTrue(any(item['candidate']['id'] == duplicate['id'] and item['decision'] == 'accept'
                                 for item in json.loads(result.stdout)['items']))
+
+
+class BoundedScanCliTests(unittest.TestCase):
+    PAGES = {
+        'a': ('type: note\n', 'Orchard grafting methods preserve heritage apple varieties.'),
+        'b': ('type: note\n', 'Orchard grafting techniques improve young apple trees.'),
+        'old/c': ('type: note\nstatus: deprecated\nsuperseded_by: ../a.md\n', 'Orchard grafting once used wax varieties.'),
+    }
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.vault = Path(self.temp.name) / 'vault'
+        for name, (metadata, body) in self.PAGES.items():
+            self.write(name, metadata, body)
+        self.env = dict(os.environ, HOME=self.temp.name, PYTHONDONTWRITEBYTECODE='1',
+                        OBSIDIAN_AGENT_CONFIG=str(Path(self.temp.name) / 'missing.json'))
+        self.env.pop('OBSIDIAN_VAULT_PATH', None)
+
+    def write(self, name, metadata, body):
+        path = self.vault / 'wiki' / (name + '.md')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('---\n' + metadata + '---\n' + body + '\n', encoding='utf-8')
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, str(ROOT / 'scripts/obsidian-second-brain.py'), 'review', *args,
+                               '--vault', str(self.vault), '--json'], env=self.env, text=True, capture_output=True)
+
+    def ok(self, *args):
+        result = self.cli(*args)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        return json.loads(result.stdout)
+
+    @staticmethod
+    def listed(output):
+        return [(c['kind'], *[r['page'][5:-3] for r in c['evidence']]) for c in output['candidates']]
+
+    def test_default_output_is_unchanged(self):
+        # Bytes, order and identities recorded from 1b4584d, before bounded scans existed.
+        result = self.cli('scan')
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        output = json.loads(result.stdout)
+        self.assertEqual(set(output), {'operation', 'advisory', 'candidates'})
+        self.assertEqual([(*row, c['id'][:12], c['evidenceHash'][:12])
+                          for row, c in zip(self.listed(output), output['candidates'])],
+                         [('outdated', 'a', 'old/c', '640514f31646', '252b89345afb'),
+                          ('relationship', 'b', 'old/c', '7509287e8462', '51fb2f9b6484'),
+                          ('relationship', 'a', 'b', 'a658067e1a6d', 'f7a01ef2ac5f'),
+                          ('relationship', 'a', 'old/c', 'eb65382b438a', '45ca58cbd3c5')])
+        self.assertEqual(hashlib.sha256(result.stdout.encode()).hexdigest(),
+                         '392b0577f8c6373ac7db46323575c834de9563a86b82d4896f674def11edb545')
+
+    def test_limit_ranks_and_reports_total_and_cut(self):
+        default = self.ok('scan')
+        full = self.ok('scan', '--limit', '10')
+        self.assertEqual(self.listed(full), [('outdated', 'a', 'old/c'), ('relationship', 'a', 'b'),
+                                             ('relationship', 'a', 'old/c'), ('relationship', 'b', 'old/c')])
+        self.assertEqual((full['total'], full['truncated'], full['pairLimitReached']), (4, False, False))
+        self.assertEqual(sorted(full['candidates'], key=lambda c: (c['kind'], c['id'])), default['candidates'])
+        cut = self.ok('scan', '--limit', '2')
+        self.assertEqual(cut['candidates'], full['candidates'][:2])
+        self.assertEqual((cut['total'], cut['truncated']), (4, True))
+        self.assertEqual(self.cli('scan', '--limit', '2').stdout, self.cli('scan', '--limit', '2').stdout)
+
+    def test_kind_page_and_prefix_filters_combine(self):
+        cases = [
+            (('--kind', 'outdated'), [('outdated', 'a', 'old/c')]),
+            (('--page', 'wiki/b.md'), [('relationship', 'a', 'b'), ('relationship', 'b', 'old/c')]),
+            (('--prefix', 'wiki/old'), [('outdated', 'a', 'old/c'), ('relationship', 'a', 'old/c'),
+                                        ('relationship', 'b', 'old/c')]),
+            (('--prefix', 'wiki/old', '--page', 'wiki/b.md', '--kind', 'relationship'), [('relationship', 'b', 'old/c')]),
+            (('--prefix', 'wiki/ol'), []),
+        ]
+        for args, expected in cases:
+            with self.subTest(args=args):
+                output = self.ok('scan', *args)
+                self.assertEqual(self.listed(output), expected)
+                self.assertEqual((output['total'], output['truncated']), (len(expected), False))
+        output = self.ok('scan', '--kind', 'relationship', '--limit', '1')
+        self.assertEqual((self.listed(output), output['total'], output['truncated']),
+                         ([('relationship', 'a', 'b')], 3, True))
+
+    def test_classification_outside_the_bound_is_still_accepted(self):
+        candidates = self.ok('scan')['candidates']
+        labels = Path(self.temp.name) / 'labels.json'
+        labels.write_text(json.dumps([{'id': c['id'], 'evidenceHash': c['evidenceHash'], 'label': 'relevant'}
+                                      for c in candidates]))
+        output = self.ok('scan', '--classifications', str(labels), '--limit', '1')
+        self.assertEqual([c['classification'] for c in output['candidates']], ['relevant'])
+
+    def test_invalid_bounds_are_refused(self):
+        invalid = [('--limit', '0'), ('--limit', '-1'), ('--limit', '10001'), ('--limit', 'ten'), ('--kind', 'other'),
+                   ('--page', 'a.md'), ('--page', 'wiki/../a.md'), ('--page', 'wiki/index.md'),
+                   ('--page', 'wiki/.hidden/a.md'), ('--prefix', 'old'), ('--prefix', 'wiki/old/'),
+                   ('--prefix', 'wiki/..'), ('--prefix', '')]
+        for command in (('scan',), ('inbox', 'scan')):
+            for args in invalid:
+                with self.subTest(command=command, args=args):
+                    result = self.cli(*command, *args)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn('error', json.loads(result.stdout))
+        for command in (('inbox', 'list'), ('verify', 'prepare')):
+            with self.subTest(command=command):
+                result = self.cli(*command, '--limit', '1')
+                self.assertIn('only valid for scan', result.stdout)
+        self.assertFalse((self.vault / '.vault-meta').exists())
+
+    def test_bounded_inbox_scan_keeps_items_outside_the_bound(self):
+        def items():
+            return {(i['candidate']['kind'], *[r['page'][5:-3] for r in i['candidate']['evidence']]): i
+                    for i in self.ok('inbox', 'list')['items']}
+
+        bounded = self.ok('inbox', 'scan', '--limit', '1')
+        self.assertEqual((bounded['items'], bounded['total'], bounded['truncated']), (1, 4, True))
+        self.assertEqual(list(items()), [('outdated', 'a', 'old/c')])
+        self.assertEqual(set(self.ok('inbox', 'scan')), {'operation', 'advisory', 'items', 'status'})
+        outside = ('relationship', 'b', 'old/c')
+        stored = items()[outside]['candidate']
+        self.ok('inbox', 'dismiss', '--id', stored['id'], '--evidence-hash', stored['evidenceHash'])
+        before = items()
+        for args in (('--limit', '1'), ('--kind', 'outdated'), ('--page', 'wiki/a.md'), ('--prefix', 'wiki/none')):
+            with self.subTest(args=args):
+                self.assertEqual(self.ok('inbox', 'scan', *args)['items'], 4)
+                self.assertEqual(items(), before)
+
+        # Changed evidence outside the bound is refreshed, so the earlier decision no longer applies.
+        self.write('b', 'type: note\n', 'Orchard grafting techniques improve older apple trees.')
+        self.assertTrue(items()[outside]['stale'])
+        self.ok('inbox', 'scan', '--kind', 'outdated')
+        refreshed = items()[outside]
+        self.assertEqual((refreshed['active'], refreshed['stale'], refreshed['decision']), (True, False, None))
+        self.assertEqual(refreshed['history'], before[outside]['history'])
+        self.assertNotEqual(refreshed['candidate']['evidenceHash'], stored['evidenceHash'])
+
+        # A candidate that no longer exists is inactive, exactly as after an unbounded scan.
+        self.write('b', 'type: note\n', 'Unrelated text.')
+        self.ok('inbox', 'scan', '--kind', 'outdated')
+        self.assertEqual({key: item['active'] for key, item in items().items()},
+                         {key: 'b' not in key[1:] for key in before})
 
 
 class EndToEndLabeledEvaluation(unittest.TestCase):

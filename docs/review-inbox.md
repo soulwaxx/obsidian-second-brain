@@ -25,6 +25,32 @@ and shows no current decision for stale or inactive entries. The caller still
 performs a fresh advisory candidate scan to supply that comparison. `comment`
 requires nonempty text; comments are not decisions.
 
+## Bounded scans
+
+`review inbox scan` accepts `--limit`, `--kind`, `--page` and `--prefix` with the
+[ranking and filters of `review scan`](review.md#bounded-ranked-and-scoped-scans):
+
+```sh
+obsidian-second-brain review inbox scan --vault /path/to/vault --limit 50 --json
+```
+
+`--kind compare` is refused; see the [compare list](review-compare.md).
+
+The options limit only which **new** proposals are added. Every candidate is
+still generated and every stored item is refreshed from that full set, exactly
+as by a scan without options: an item outside the bound or scope stays active
+with its decision while its evidence is unchanged, gets the new evidence (and
+so needs reconsideration) when it changed, is active again if it reappears, and
+becomes inactive only when the full candidate set no longer contains it. That
+set is limited by the pair caps, as before. The result adds `total`,
+`truncated` and `pairLimitReached`; `items` remains the number stored.
+
+Repeating a bounded scan selects the same top proposals, including ones already
+decided; it does not move on to the next batch. Use a larger `--limit` for
+more. A smaller bound never removes items added by an earlier scan, and `list`
+shows all of them, sorted by identity rather than rank. The state format is
+unchanged.
+
 ## State and compatibility
 
 The single JSON file is `.vault-meta/lifecycle/review/inbox.json` for

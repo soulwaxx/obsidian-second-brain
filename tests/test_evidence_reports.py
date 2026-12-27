@@ -21,6 +21,12 @@ CLI = ROOT / "scripts/obsidian-second-brain.py"
 LEDGER = load_source(
     "evidence_report_ledger_test", str(ROOT / "scripts/evidence_ledger.py")
 )
+LINT = load_source("evidence_report_lint_test", str(ROOT / "skills/wiki/scripts/okf_mw/lint.py"))
+EXPLAIN = load_source("evidence_report_explain_test", str(ROOT / "scripts/evidence_explain.py"))
+MAINTENANCE = load_source("evidence_report_maintenance_test", str(ROOT / "scripts/maintenance.py"))
+
+RESOLVED, MISSING = "resolved-in-vault", "missing"
+EXTERNAL, UNSAFE = "external-unchecked", "unsafe-or-unresolved"
 
 
 class EvidenceReportTests(unittest.TestCase):
@@ -631,6 +637,151 @@ Bundle.
         self.assertIn("referenced-resource-missing", report["pages"][0]["issues"])
         self.assertIn("ledger-resource-mismatch", report["pages"][0]["issues"])
         self.assertEqual(self.snapshot(self.vault), before)
+
+    def test_source_paths_resolve_from_the_citing_page(self):
+        wiki = self.vault / "wiki"
+        (wiki / "t").mkdir()
+        (wiki / "index.md").write_text('---\nokf_version: "0.3"\n---\n')
+        for name in ("t/b.md", "c.md"):
+            (wiki / name).write_text("---\ntype: Note\n---\n")
+        values = ["./b.md", "../c.md", "/c.md", "b.md", "./gone.md", "../../../etc/x"]
+        (wiki / "t/a.md").write_text(
+            "---\ntype: Note\nsources:\n" + "".join(f"  - resource: {value}\n" for value in values) + "---\n")
+        report = MODULE.build_report(self.vault, "2026-06-01")
+        page = next(item for item in report["pages"] if item["path"] == "wiki/t/a.md")
+        self.assertEqual({ref["resource"]: ref["state"] for ref in page["references"]}, dict(zip(values, [
+            "resolved-in-vault", "resolved-in-vault", "resolved-in-vault", "resolved-in-vault",
+            "missing", "unsafe-or-unresolved"])))
+
+    def path_vault(self, version):
+        wiki = self.vault / "wiki"
+        for name in ("c.md", "t/b.md", "t/my file.md", "t/dir/x.md", "t/wiki/inner.md"):
+            (wiki / name).parent.mkdir(parents=True, exist_ok=True)
+            (wiki / name).write_text("---\ntype: Note\n---\n")
+        (wiki / "t/empty").mkdir()
+        (self.vault / ".raw/dir").mkdir(parents=True)
+        (self.vault / ".raw/capture").write_text("capture")
+        (self.root / "outside.md").write_text("outside")
+        os.symlink("b.md", wiki / "t/link.md")
+        os.symlink(self.root, wiki / "t/linkdir")
+        os.mkfifo(wiki / "t/pipe")
+        if version:
+            (wiki / "index.md").write_text(f'---\nokf_version: "{version}"\n---\n')
+
+    def write_citing(self, name, sources=(), resource=None):
+        lines = ["---", "type: Note"]
+        if resource is not None:
+            lines.append("resource: " + json.dumps(resource))
+        if sources:
+            lines.append("sources:")
+            lines.extend("  - resource: " + json.dumps(value) for value in sources)
+        (self.vault / "wiki" / name).write_text("\n".join([*lines, "---", ""]))
+
+    def states(self, name):
+        report = MODULE.build_report(self.vault, "2026-06-01")
+        page = next(item for item in report["pages"] if item["path"] == "wiki/" + name)
+        return {ref["resource"]: ref["state"] for ref in page["references"]}
+
+    def explained(self, name):
+        vault = self.vault.resolve()  # as the CLI passes it: no symlinked ancestor
+        pages, hashes = MAINTENANCE.scan(vault, include_links=False)
+        items = EXPLAIN.explain(vault, {}, pages, dict(hashes), page="wiki/" + name, limit=100)["items"]
+        return {item["resource"]: item["state"] for item in items if item["kind"] == "page-source"}
+
+    # From wiki/t/a.md, the same in every bundle version.
+    NESTED = {
+        "./b.md": RESOLVED, "b.md": RESOLVED, "../c.md": RESOLVED, "/c.md": RESOLVED, "/t/b.md": RESOLVED,
+        "./B.md": RESOLVED, "./b.md#section": RESOLVED, "./my%20file.md": RESOLVED, "./b.md?query": MISSING,
+        "./gone.md": MISSING, "/gone.md": MISSING, "/etc/passwd": MISSING, "./b.md/": MISSING,
+        "./b.md/x.md": MISSING,
+        "dir": RESOLVED, "./dir/": RESOLVED, "./empty": RESOLVED, "..": RESOLVED, "/": RESOLVED,
+        "wiki/c.md": RESOLVED, "wiki/t/b.md#part": RESOLVED, "wiki/t/my%20file.md": RESOLVED,
+        "wiki/t": RESOLVED, "wiki/inner.md": RESOLVED, "wiki/gone.md": MISSING, "wiki/c.md/": MISSING,
+        ".raw/capture": RESOLVED, ".raw/dir": RESOLVED, ".raw/gone": MISSING,
+        "https://example.test/x": EXTERNAL, "mailto:someone@example.test": EXTERNAL, "//host/path": EXTERNAL,
+        "all support tickets from 2025": EXTERNAL, "tickets": EXTERNAL, "#section": "unresolved",
+        "../../../etc/x": UNSAFE, "../../outside.md": UNSAFE, "%2e%2e/%2e%2e/outside.md": UNSAFE,
+        "../.raw/capture": UNSAFE, "./.hidden": UNSAFE, ".obsidian/app.json": UNSAFE, "./%00": UNSAFE,
+        "link.md": UNSAFE, "./link.md": UNSAFE, "linkdir": UNSAFE, "./linkdir/outside.md": UNSAFE,
+        "pipe": UNSAFE, "wiki/t/link.md": UNSAFE, "wiki/t/linkdir/outside.md": UNSAFE,
+        "wiki/t/pipe": UNSAFE, "wiki/../c.md": UNSAFE, "wiki/%2e%2e/c.md": UNSAFE, ".raw/../wiki/c.md": UNSAFE,
+    }
+    # Bare values that only resolve from the bundle root (OKF §12.1).
+    FALLBACK = ("c.md", "t/b.md")
+
+    def test_path_field_forms_in_each_bundle_version(self):
+        for version in ("0.3", "0.2", None):
+            with self.subTest(version=version):
+                self.setUp()
+                self.path_vault(version)
+                fallback = MISSING if version == "0.3" else RESOLVED
+                expected = {**self.NESTED, **{value: fallback for value in self.FALLBACK}}
+                self.write_citing("t/a.md", expected)
+                root = {"./c.md": RESOLVED, "c.md": RESOLVED, "/c.md": RESOLVED, "t/b.md": RESOLVED,
+                        "./t/b.md": RESOLVED, "wiki/c.md": RESOLVED, "gone.md": MISSING, "../x": UNSAFE}
+                self.write_citing("root.md", root)
+                before = self.snapshot(self.vault)
+                self.assertEqual(self.states("t/a.md"), expected)
+                self.assertEqual(self.states("root.md"), root)
+                self.assertEqual(self.explained("t/a.md"), expected)
+                self.assertEqual(self.explained("root.md"), root)
+                self.assertEqual(self.snapshot(self.vault), before)
+
+    def test_top_level_resource_is_a_path_never_a_scope_descriptor(self):
+        self.path_vault("0.3")
+        cases = {"./b.md": RESOLVED, "./gone.md": MISSING, "tickets": MISSING,
+                 "all support tickets": MISSING, "https://example.test/x": EXTERNAL, "./link.md": UNSAFE}
+        for index, (value, expected) in enumerate(cases.items()):
+            name = f"t/top-{index}.md"
+            self.write_citing(name, resource=value)
+            with self.subTest(value=value):
+                self.assertEqual(self.states(name), {value: expected})
+                self.assertEqual(self.explained(name), {value: expected})
+        self.write_citing("t/both.md", ["all entries"], resource="tickets")
+        both = {"tickets": MISSING, "all entries": EXTERNAL}
+        self.assertEqual(self.states("t/both.md"), both)
+        self.assertEqual(self.explained("t/both.md"), both)
+
+    def test_path_states_agree_with_link_lint(self):
+        values = ["./b.md", "../c.md", "/c.md", "b.md", "c.md", "./B.md", "./my%20file.md", "./b.md#part",
+                  "dir", "./dir/", "./gone.md", "../gone.md", "/gone.md", "gone.md", "./b.md?query",
+                  "a scope descriptor"]
+        for version in ("0.3", "0.2", None):
+            with self.subTest(version=version):
+                self.setUp()
+                self.path_vault(version)
+                self.write_citing("t/a.md", values)
+                states = self.states("t/a.md")
+                report = LINT.lint_vault(self.vault)
+                dead = {item["target"] for item in report["dead_links"] if item["source"] == "wiki/t/a.md"}
+                fallback = {item["target"] for item in report["fallback_only_paths"]}
+                missing = {value for value, state in states.items() if state == MISSING}
+                # Lint names dead path fields only for 0.3; earlier bundles stay silent.
+                self.assertEqual(dead, missing if version == "0.3" else set())
+                self.assertEqual(fallback, set() if version == "0.3" else {"c.md"})
+                _, files = LINT.okf_upgrade_pages(self.vault)
+                bundle = LINT.BundlePaths(relative for _, relative in files)
+                expected = {"edge": RESOLVED, "fallback": RESOLVED, "broken": MISSING, "descriptor": EXTERNAL}
+                self.assertEqual(states, {
+                    value: expected[bundle.resolve(value, True, "t/a.md", version != "0.3")[0]] for value in values})
+
+    def test_ledger_resources_resolve_from_the_citing_page(self):
+        self.path_vault("0.3")
+        sources = {value: LEDGER.make_source(value, value.encode(), freshness="current")
+                   for value in ("./b.md", "./gone.md", "notes/source.txt", "./link.md")}
+        for source in sources.values():
+            self.write_record(source)
+        (self.vault / "wiki/t/a.md").write_text("---\ntype: Note\nsources:\n" + "".join(
+            f"  - id: {source['id']}\n    resource: {value}\n" for value, source in sources.items()) + "---\n")
+        report = MODULE.build_report(self.vault, "2026-06-01")
+        page = next(item for item in report["pages"] if item["path"] == "wiki/t/a.md")
+        self.assertEqual({ref["resource"]: (ref["resourceState"], ref.get("issues", [])) for ref in page["references"]}, {
+            "./b.md": (RESOLVED, []),
+            "./gone.md": (MISSING, ["referenced-resource-missing"]),
+            "notes/source.txt": (MISSING, ["referenced-resource-missing"]),
+            "./link.md": (UNSAFE, ["referenced-resource-unsafe-or-unresolved"]),
+        })
+        self.assertEqual(page["issues"], ["referenced-resource-missing", "referenced-resource-unsafe-or-unresolved"])
 
     def test_citations_ignore_frontmatter_and_code_but_count_prose_and_definitions(self):
         page = self.vault / "wiki/footnotes.md"

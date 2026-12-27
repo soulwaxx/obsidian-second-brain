@@ -1,6 +1,6 @@
 # Maintenance report
 
-`obsidian-second-brain maintenance` is a read-only, advisory CLI report. It scans visible wiki pages directly; it does not use Git, a retrieval cache, or generated indexes and never changes vault data. It requires PyYAML and `markdown-it-py` (install the package's `requirements.txt`). Select the vault with `--vault`, `OBSIDIAN_VAULT_PATH`, or the integration config, in that order. An invalid selected config is refused.
+`obsidian-second-brain maintenance` is a read-only, advisory CLI report. It scans visible wiki pages directly; it does not use a retrieval cache or take findings or freshness from generated indexes, and never changes vault data. It requires PyYAML and `markdown-it-py` (install the package's `requirements.txt`). Select the vault with `--vault`, `OBSIDIAN_VAULT_PATH`, or the integration config, in that order. An invalid selected config is refused.
 
 ```sh
 obsidian-second-brain maintenance --json --limit 20
@@ -11,7 +11,19 @@ obsidian-second-brain maintenance --json --limit 20 --offset 20 --expected-snaps
 
 Filters combine with AND: `--page` is an exact vault-relative page, `--scope` a canonical directory prefix, `--type` is `consolidation`, `hub`, or `relationship`, and `--severity` is `info` or `warning`. Results are sorted deterministically. JSON reports `findings`, `total`, `snapshot` and a `continuation` with the next offset and expected snapshot. Keep the same filters when continuing. The snapshot binds the vault, source contents, filters and findings; any change refuses the continuation rather than returning a mixed report. Start over after a change. Limit is 1–100 (default 10).
 
-The scan refuses rather than returning partial results above 1,000 pages, 256 KiB per page, 16 MiB total source reads (including verification), 10,000 findings, or the catalog's directory and path limits. Hidden, reserved, ambiguous, symlinked and hardlinked pages are not visible. Only visible Markdown pages are link targets: attachments, generated indexes and other unavailable targets are counted as unresolved, so hub findings require human review. Neither a clean report nor a missing finding proves a wiki is healthy.
+The scan refuses rather than returning partial results above 1,000 pages, 256 KiB per page, 16 MiB total source reads (including verification), 10,000 findings, or the catalog's directory and path limits. Hidden, reserved, ambiguous, symlinked and hardlinked pages are not visible. Link targets are visible Markdown pages and [verified generated indexes](#links-to-generated-indexes): attachments and other unavailable targets are counted as unresolved, so hub findings require human review. Neither a clean report nor a missing finding proves a wiki is healthy.
+
+## Links to generated indexes
+
+A hub link to a generated `index.md` under `wiki/` is not a missing reference when the index is verified. The link must resolve to exactly one target by the same rules as other links (so `[[index]]` means `wiki/index.md` when that exists and is ambiguous between several nested indexes when it does not), including directory links ending in `/`. A Markdown link must also name that exact path, from the hub's folder or, with a leading `/` or `wiki/`, from the wiki root: a missing `topics/index.md` is not satisfied by `archive/topics/index.md` or by the root index. Only `index.md` files under `wiki/` are considered. Verification needs all of:
+
+- the canonical name `index.md`, opened without a symlinked component, as a regular file without hardlink, case or Unicode-normalization aliases, no larger than 256 KiB;
+- the generated marker that `sync.py` writes;
+- the package's ownership evidence for those exact bytes: the postimage recorded in the generated-index ownership journal (in `.git/`, `.vault-meta/` or, for `external` and `none`, the state folder), or, except for `external` and `none`, bytes equal to the tracked file at `HEAD`, read with read-only Git commands.
+
+A marker alone is not evidence. Committed bytes show that the generator may own the file under the sync rules, not that `sync.py` produced them: a marked index that was edited by hand and then committed is accepted. Without the journal (a copy on another device, or a fresh clone before the index is committed or in a vault below another repository's root) the link stays `hub-missing-references`, even if the file was generated. `sync.py` records an index that is identical to what it would generate; see [recovering ownership](setup.md#recover-generated-index-ownership-on-a-second-device) for others. Verification does not check that the listing is current.
+
+A verified index is not a page: it gets no findings, is absent from the hub's links and never affects freshness. Its bytes count toward the 16 MiB source limit, and it is read again before publishing; a change to it, or an added or removed `index.md`, refuses the report.
 
 See the [consolidation](maintenance-consolidation.md), [hub](maintenance-hubs.md), and [relationship](maintenance-relationships.md) heuristics and the separate [autofix guide](maintenance-autofix.md). The report does not apply fixes. The separate `okf-upgrade` command handles version migration.
 
