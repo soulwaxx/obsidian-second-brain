@@ -102,6 +102,9 @@ class EvidenceCliTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn('wiki/bad.md', json.loads(result.stdout)['error'])
+        bad.write_bytes(b'\xff\xfe')
+        result = self.cli('identity', '--page-id', 'note-0')
+        self.assertEqual((result.returncode, json.loads(result.stdout)), (1, {'error': 'wiki/bad.md: page is not valid UTF-8'}))
         bad.unlink()
         import contextlib
         import io

@@ -21,9 +21,9 @@ still be seeds, and matching declared references are reported. When no page
 carries a declared ID any more (the page was deleted or its ID removed), the
 dependency also matches a seed or intermediate page by its declared path, with
 `resolution: missing`, unless a page with a different ID now holds that path.
-An `--page-id` seed never falls back to a path. An invalid declaration, or a
-declared target whose ID is invalid or duplicated, refuses the whole report and
-names the declaring page. A missing source ID may also be used as a seed; no ledger check is
+An `--page-id` seed never falls back to a path. An invalid declaration, a
+duplicated declared ID, or a path-only declaration whose target page has an
+invalid or duplicated ID refuses the whole report and names the declaring page. A missing source ID may also be used as a seed; no ledger check is
 performed.
 
 For page edges, `resolution` says `resolved`, `moved`, or `missing` and

@@ -104,7 +104,12 @@ def scan(vault, *, include_links=True, strict_metadata=False):
         raise ValueError("PyYAML is required")
     for path in paths:
         raw, digest = retrieval_reads.read_snapshot(vault, path, budget=budget)
-        text = raw.decode("utf-8-sig")
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            if not strict_metadata:
+                raise
+            raise ValueError(f"{path}: page is not valid UTF-8") from exc
         try:
             fm = LINT._parse_frontmatter(text)
             meta = _metadata(text, validator, strict=strict_metadata)
