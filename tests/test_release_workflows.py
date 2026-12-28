@@ -41,30 +41,29 @@ assert set(checks['on']['pull_request']['types']) == {
 }
 assert {'merge_group', 'workflow_dispatch'} <= checks['on'].keys()
 assert checks['concurrency']['cancel-in-progress'] == 'true'
-assert set(checks['jobs']) == {'test', 'ci'}
-job = checks['jobs']['test']
-assert job['if'] == "github.event_name != 'pull_request' || !github.event.pull_request.draft"
-matrix = job['strategy']['matrix']
-assert set(matrix) == {'os', 'python-version', 'shard'}
+assert set(checks['jobs']) == {'linux', 'macos', 'ci'}
+linux, macos = checks['jobs']['linux'], checks['jobs']['macos']
+assert macos['steps'] == linux['steps'], 'Linux and macOS run the same required checks'
+assert macos['if'] == linux['if'] == "github.event_name != 'pull_request' || !github.event.pull_request.draft"
+matrix = linux['strategy']['matrix']
+assert set(matrix) == {'shard'}
+assert macos['strategy']['matrix'] == matrix
+# A queued macOS job is cancelled after 15 minutes, so the shards must not wait for each other's runner.
+assert macos['strategy']['max-parallel'] == '1'
 # A manual run must not cancel or replace PR evidence.
 assert "${{ github.event_name }}" in checks['concurrency']['group']
-assert matrix['os'] == ['ubuntu-latest', 'macos-latest'], 'Linux and macOS run the same required checks'
-assert job['runs-on'] == '${{ matrix.os }}'
-python_versions = matrix['python-version']
-assert len(python_versions) == len(set(python_versions)) == 2
-assert python_versions[0] == '3.14', 'Keep testing the minimum supported Python version'
-assert tuple(map(int, python_versions[-1].split('.'))) >= (3, 15)
-ci_python = next(step for step in job['steps'] if step.get('uses', '').startswith('actions/setup-python@'))
-assert ci_python['with']['python-version'] == '${{ matrix.python-version }}'
-assert job['steps'][0]['with']['ref'] == '${{ github.sha }}'
-commands = '\n'.join(step.get('run', '') for step in job['steps'])
+assert (linux['runs-on'], macos['runs-on']) == ('ubuntu-latest', 'macos-latest')
+ci_python = next(step for step in linux['steps'] if step.get('uses', '').startswith('actions/setup-python@'))
+python_version = ci_python['with']['python-version']
+assert python_version == '3.14', 'Keep testing the minimum supported Python version'
+assert linux['steps'][0]['with']['ref'] == '${{ github.sha }}'
+commands = '\n'.join(step.get('run', '') for step in linux['steps'])
 total = len(matrix['shard'])
 assert matrix['shard'] == [str(index + 1) for index in range(total)]
-assert len(matrix['os'][1:]) * len(python_versions) * total <= 5, 'the free plan runs 5 macOS jobs at once'
 shard_command = f'node tests/run-shard.mjs ${{{{ matrix.shard }}}}/{total}'
 assert shard_command in commands
 # The test steps have no condition, so no platform or shard can skip them silently.
-assert 'if' not in next(step for step in job['steps'] if step.get('run') == shard_command)
+assert 'if' not in next(step for step in linux['steps'] if step.get('run') == shard_command)
 # Every entry of `npm test` and the packed-runtime checks run in exactly one shard.
 shards = json.loads(subprocess.run(['node', '--input-type=module', '-e', f'''
 import {{ entries, shard }} from "./tests/run-shard.mjs";
@@ -90,17 +89,19 @@ for arguments in ([''], ['3.14', ''], ['--help']):
     assert refused.returncode == 2, 'a run without a valid Python version must not report success'
 versions = subprocess.run(['bash', 'tests/container.sh', '--versions'], cwd=root, check=True,
                           capture_output=True, text=True).stdout.split()
-step_env = {key: value for step in job['steps'] for key, value in step.get('env', {}).items()}
-ci_node = next(step for step in job['steps'] if step.get('uses', '').startswith('actions/setup-node@'))
-assert versions == [f"NODE_VERSION={ci_node['with']['node-version']}",
+step_env = {key: value for step in linux['steps'] for key, value in step.get('env', {}).items()}
+ci_node = next(step for step in linux['steps'] if step.get('uses', '').startswith('actions/setup-node@'))
+assert versions[:-1] == [f"NODE_VERSION={ci_node['with']['node-version']}",
                     *(f'{name}={step_env[name]}' for name in ('NPM_VERSION', 'PI_VERSION', 'CLAUDE_VERSION')),
-                    *(f'PYTHON_VERSION={version}' for version in python_versions)]
+                    f'PYTHON_VERSION={python_version}']
+newest = versions[-1].removeprefix('PYTHON_VERSION=')
+assert tuple(map(int, newest.split('.'))) >= (3, 15), 'the container covers the newest Python version'
 for command in ('npm run release:check', 'npm run test:release',
                 'claude plugin validate .', 'bash tests/install-smoke.sh',
                 'shellcheck tests/install-smoke.sh', 'sha256sum --check --ignore-missing'):
     assert command in commands
 
-mac_prerequisites = next(step for step in checks['jobs']['test']['steps']
+mac_prerequisites = next(step for step in linux['steps']
                          if step.get('name') == 'Install system prerequisites (macOS)')
 with tempfile.TemporaryDirectory() as temporary:
     work = Path(temporary)
@@ -151,11 +152,13 @@ for value, succeeds in (
 gate = checks['jobs']['ci']
 assert gate['name'] == "${{ github.event_name == 'workflow_dispatch' && 'Manual platform checks' || 'CI passed' }}"
 assert gate['if'] == 'always()'
-assert gate['needs'] == ['test']
-for result in ('success', 'failure', 'skipped', 'cancelled'):
+assert gate['needs'] == ['linux', 'macos']
+assert gate['steps'][0]['env'] == {'LINUX_RESULT': '${{ needs.linux.result }}', 'MACOS_RESULT': '${{ needs.macos.result }}'}
+results = ('success', 'failure', 'skipped', 'cancelled')
+for linux_result, macos_result in ((a, b) for a in results for b in results):
     checked = subprocess.run(['bash', '-eo', 'pipefail', '-c', gate['steps'][0]['run']],
-                             env={**os.environ, 'TEST_RESULT': result})
-    assert (checked.returncode == 0) == (result == 'success')
+                             env={**os.environ, 'LINUX_RESULT': linux_result, 'MACOS_RESULT': macos_result})
+    assert (checked.returncode == 0) == (linux_result == macos_result == 'success')
 # A skipped draft matrix cannot certify a source tree. No later evidence
 # step may bypass the failed gate with its own status-check function.
 record = next(step for step in gate['steps'] if 'release-source.mjs record' in step.get('run', ''))
@@ -187,7 +190,7 @@ prepare, reserve, publisher, finish = (release['jobs'][name] for name in ('prepa
 assert prepare['needs'] == ['verify']
 for workflow in (checks, release):
     assert workflow['env']['PIP_DISABLE_PIP_VERSION_CHECK'] == '1'
-for client_job in (checks['jobs']['test'], prepare):
+for client_job in (linux, prepare):
     cli = next(step for step in client_job['steps'] if 'CLAUDE_VERSION' in step.get('env', {}))
     assert tuple(map(int, cli['env']['CLAUDE_VERSION'].split('.'))) >= (2, 1, 308)
     assert tuple(map(int, cli['env']['PI_VERSION'].split('.'))) >= (1, 4, 0)
@@ -198,10 +201,10 @@ for client_job in (checks['jobs']['test'], prepare):
     npm = next(step for step in client_job['steps'] if 'npm install --global "npm@$NPM_VERSION"' in step.get('run', ''))
     assert '--ignore-scripts' in npm['run']
     assert client_job['steps'].index(npm) < client_job['steps'].index(cli)
-assert next(step['env']['NPM_VERSION'] for step in checks['jobs']['test']['steps']
+assert next(step['env']['NPM_VERSION'] for step in linux['steps']
             if 'NPM_VERSION' in step.get('env', {})) == release['env']['NPM_VERSION']
 assert tuple(map(int, release['env']['NPM_VERSION'].split('.'))) >= (12, 2, 0)
-ci_steps = checks['jobs']['test']['steps']
+ci_steps = linux['steps']
 cli_index = next(index for index, step in enumerate(ci_steps) if 'CLAUDE_VERSION' in step.get('env', {}))
 for command in ('npm run test:pi-runtime -- --require-runtime', 'node tests/claude-effort-contract.mjs'):
     assert any(command in step.get('run', '') for step in ci_steps[cli_index + 1:])
@@ -214,7 +217,7 @@ assert candidate['with']['ref'] == '${{ needs.verify.outputs.source_sha }}'
 assert candidate['with']['path'] == 'candidate'
 assert candidate['with']['fetch-depth'] == '0'
 python = next(step for step in prepare['steps'] if step.get('uses', '').startswith('actions/setup-python@'))
-assert python['with']['python-version'] == python_versions[-1], 'Release uses the newest tested Python'
+assert python['with']['python-version'] == python_version, 'Release uses the Python version that CI tested'
 prerequisites = next(step for step in prepare['steps'] if step.get('name') == 'Install artifact-check prerequisites')
 assert 'apt-get install -y jq' in prerequisites['run']
 assert 'pip install --requirement .github/requirements-ci.txt' in prerequisites['run']
@@ -259,7 +262,7 @@ assert publisher['steps'][-1]['env']['ARCHIVE_SHA256'] == '${{ needs.prepare.out
 assert publisher['steps'][-1]['env']['RECOVERY'] == "${{ github.event_name == 'workflow_dispatch' }}"
 assert 'NPM_TOKEN' not in json.dumps(release)
 
-for steps in (checks['jobs']['test']['steps'], prepare['steps']):
+for steps in (linux['steps'], prepare['steps']):
     tool_commands = '\n'.join(step.get('run', '') for step in steps)
     assert 'npm ci --prefix .github/release-tools --ignore-scripts' in tool_commands
     assert 'node .github/release-tools/check.mjs' in tool_commands
@@ -317,7 +320,7 @@ assert config['automerge'] is False
 minimum_python = next(rule for rule in config['packageRules']
                       if rule.get('matchPackageNames') == ['python'])
 assert minimum_python['matchManagers'] == ['github-actions']
-assert minimum_python['matchCurrentValue'] == python_versions[0]
+assert minimum_python['matchCurrentValue'] == python_version
 assert minimum_python['enabled'] is False
 assert not config.get('schedule'), 'The workflow owns scheduling so delayed/manual runs can create branches'
 # npm 12 refuses registry tarballs of bundleDependencies packages while resolving (npm/cli#9800),

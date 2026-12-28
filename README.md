@@ -557,7 +557,8 @@ shellcheck tests/install-smoke.sh
 
 Installation tests use temporary agent settings and a disposable vault, not the
 real profile, and do not send a model prompt. Required CI checks Linux and macOS with
-Node 26 and Python 3.14/3.15. Use Conventional Commit PR titles: `feat:` releases a minor
+Node 26 and Python 3.14, the minimum version. Python 3.15 is tested only by the local
+`bash tests/container.sh` run, so run it before a push. Use Conventional Commit PR titles: `feat:` releases a minor
 version, a breaking change a major version, and other types a patch. Full code
 checks run before merge; title/body edits run only metadata validation. After a
 squash merge, publishing verifies that the merged tree passed PR CI, smoke-tests

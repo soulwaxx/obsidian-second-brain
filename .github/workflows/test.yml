@@ -21,19 +21,15 @@ env:
   PIP_DISABLE_PIP_VERSION_CHECK: '1'
 
 jobs:
-  test:
+  linux:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        # Keep minimum-version coverage while Renovate advances the newest runtime.
-        python-version: ['3.14', '3.15']
-        # GitHub's free plan runs 5 macOS jobs at once: two shards make 4, so one PR never waits for itself.
         shard: [1, 2]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
-    steps:
+    steps: &steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -45,7 +41,8 @@ jobs:
           package-manager-cache: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: ${{ matrix.python-version }}
+          # The minimum supported version. `bash tests/container.sh` also tests the newest one before a push.
+          python-version: '3.14'
           check-latest: true
           cache: pip
           cache-dependency-path: .github/requirements-ci.txt
@@ -118,21 +115,36 @@ jobs:
           claude plugin validate .
           bash tests/install-smoke.sh
 
+  # The same steps as Linux. GitHub cancels a job that waits 15 minutes for a macOS runner, and often grants
+  # only one at a time, so the second shard is created only after the first one ends.
+  macos:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        shard: [1, 2]
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps: *steps
+
   ci:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Manual platform checks' || 'CI passed' }}
     if: always()
-    needs: [test]
+    needs: [linux, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Require all checks to pass
         env:
-          TEST_RESULT: ${{ needs.test.result }}
+          LINUX_RESULT: ${{ needs.linux.result }}
+          MACOS_RESULT: ${{ needs.macos.result }}
         run: |
-          if [ "$TEST_RESULT" = skipped ]; then
+          if [ "$LINUX_RESULT" = skipped ]; then
             echo '::notice::The matrix is deferred while this PR is a draft. Mark it ready for review to run CI.'
           fi
-          test "$TEST_RESULT" = success
+          test "$LINUX_RESULT" = success
+          test "$MACOS_RESULT" = success
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'pull_request'
         with:

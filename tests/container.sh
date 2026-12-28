@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the full Linux checks in a container before a push. Not release evidence: GitHub CI decides a merge.
 #
-#   bash tests/container.sh [python-version...]     default: every Python version that CI tests
+#   bash tests/container.sh [python-version...]     default: the version CI tests, then the newest one
 #   bash tests/container.sh --versions              print the tool versions read from the CI workflow
 #
 # The checks see a copy of the working tree (tracked and new files, not ignored ones). Nothing is
@@ -13,10 +13,13 @@ engine=${CONTAINER_ENGINE:-docker}
 
 pin() { sed -n "s/^ *$1: '\([0-9.]*\)'\$/\1/p" "$workflow"; }
 node=$(pin node-version) npm=$(pin NPM_VERSION) pi=$(pin PI_VERSION) claude=$(pin CLAUDE_VERSION)
-pythons=$(sed -n "s/^ *python-version: \[\(.*\)\]\$/\1/p" "$workflow" | tr -d "',")
-for value in "$node" "$npm" "$pi" "$claude" "$pythons"; do
+# CI tests only the minimum Python version. This run is what covers the newest one: raise it here.
+newest_python=3.15
+python=$(pin python-version)
+for value in "$node" "$npm" "$pi" "$claude" "$python"; do
   [ -n "$value" ] || { echo "container: cannot read the tool versions from $workflow" >&2; exit 1; }
 done
+pythons="$python $newest_python"
 if [ "${1:-}" = --versions ]; then
   printf '%s\n' "NODE_VERSION=$node" "NPM_VERSION=$npm" "PI_VERSION=$pi" "CLAUDE_VERSION=$claude"
   for python in $pythons; do echo "PYTHON_VERSION=$python"; done

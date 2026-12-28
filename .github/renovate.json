@@ -29,7 +29,7 @@
   ],
   "packageRules": [
     {
-      "description": "Preserve Python minimum-version coverage; keep newer runtimes updateable",
+      "description": "CI and release stay on the minimum supported Python version",
       "matchManagers": ["github-actions"],
       "matchPackageNames": ["python"],
       "matchCurrentValue": "3.14",

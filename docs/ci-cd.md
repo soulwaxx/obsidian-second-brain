@@ -10,7 +10,7 @@ a PR that runs the new CI and metadata workflows before merging; the new title
 check will not appear on branches that still use the old workflow files.
 
 - `CI` runs the full source, release, packed-runtime, and isolated install
-  checks on Linux and macOS, with both Python versions, on ready PRs and their code changes. Run tests locally while a
+  checks on Linux and macOS, with Python 3.14, on ready PRs and their code changes. Run tests locally while a
   PR is a draft: the matrix starts when the PR is marked ready, and converting
   it back to draft cancels an older run. The cheap required gate stays red when
   the matrix is skipped; a draft produces no release evidence. Merge groups and
@@ -19,13 +19,14 @@ check will not appear on branches that still use the old workflow files.
   CLIs, CI requires the real Pi
   SDK runtime contract to pass; missing runtime discovery fails rather than
   silently skipping. It does not repeat the full matrix after a merge.
-- Each platform and Python version runs in two parallel shards.
+- Each platform runs in two shards.
   `tests/run-shard.mjs` splits the `test` script of `package.json`, plus the
   packed-runtime checks, so that every entry runs in exactly one shard;
   `tests/test_release_workflows.py` verifies this. Add a test to the `test`
   script and it is sharded automatically. After a shard passes, the test step
-  prints the time per entry. GitHub's free plan runs at most 5 macOS jobs at once. Two shards make
-  4, so one PR never waits for its own jobs, but two PRs can wait for each other.
+  prints the time per entry. The Linux shards run in parallel. The macOS shards run one after the
+  other: GitHub cancels a job that waits 15 minutes for a runner, and on
+  2026-12-28 it granted only one macOS runner at a time.
 - `PR metadata` validates Conventional Commit titles. Title/body edits run only
   this inexpensive workflow, without cancelling or restarting the code checks.
   Titles must not contain CI or release skip markers anywhere in the title, in
@@ -203,8 +204,10 @@ longer requires the previous `esbuild` postinstall. A transitive
 `node-domexception` deprecation can still appear during CLI installation; keep
 it visible until the upstream dependency is replaced.
 
-CI tests Node 26 with both Python 3.14 (the supported minimum) and Python 3.15
-on Linux and macOS. Release uses the newest Python version in that tested matrix.
+CI tests Node 26 with Python 3.14, the supported minimum, on Linux and macOS.
+Release uses the same Python version. Python 3.15 is tested only by the local
+container run below, so a failure that needs 3.15 can reach `main` if that run
+is skipped.
 
 Before marking a PR ready, run the [local checks](../README.md#verify-the-package)
 and report the OS, versions, results and any untested checks in the PR.
@@ -214,13 +217,14 @@ and report the OS, versions, results and any untested checks in the PR.
 **Linux, on any host with Docker or Podman.** Run this before you push:
 
 ```sh
-bash tests/container.sh          # every Python version that CI tests, one after the other
+bash tests/container.sh          # Python 3.14, then 3.15
 bash tests/container.sh 3.14     # one version
 ```
 
 It copies tracked and new files into a container and runs the checks there as an
-ordinary user. It never changes the checkout. Node, npm, agent CLI and Python
-versions come from the CI workflow. `CONTAINER_ENGINE=podman` selects Podman.
+ordinary user. It never changes the checkout. Node, npm, agent CLI and minimum
+Python versions come from the CI workflow; the newest Python version is set in
+the script. `CONTAINER_ENGINE=podman` selects Podman.
 The container uses the host's processor type, so on an Apple silicon Mac it
 tests ARM Linux, while CI tests x86-64. It uses Debian instead of Ubuntu and
 installs the agent CLIs before the tests, not after them. It leaves out the workflow lint and the
@@ -252,8 +256,9 @@ gh run rerun <run-id> --failed
 The merge waits until they pass. Do not bypass the check.
 
 The workflow guards preserve minimum-version coverage and require the release
-runtime to match the newest matrix entry, rather than rejecting every Python
-upgrade. Renovate preserves the 3.14 minimum entry while updating newer runtimes.
+runtime to match the Python version that CI tested. Renovate keeps that 3.14
+version. The newest Python version is `newest_python` in `tests/container.sh`;
+raise it by hand.
 Setup checks for the latest matching patch rather than using an older
 runner-cached version. This can add a download to the job. Release also disables
 pip's version-update notice, matching PR CI.
