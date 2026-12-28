@@ -78,7 +78,7 @@ class InboxTests(unittest.TestCase):
     def test_schema_refusal_and_symlink_refusal(self):
         self.run_inbox(['scan'])
         path = self.vault / '.vault-meta/lifecycle/review/inbox.json'
-        path.write_text(json.dumps({'version': 3, 'vault': str(self.vault), 'items': {}}))
+        path.write_text(json.dumps({'version': 4, 'vault': str(self.vault), 'items': {}}))
         before = path.read_bytes()
         with self.assertRaisesRegex(ValueError, 'schema'):
             self.run_inbox(['scan'])

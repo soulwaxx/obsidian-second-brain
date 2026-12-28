@@ -291,13 +291,17 @@ pulls, or pushes.
 
 ## Query and diagnose
 
-An explicit offline `obsidian-second-brain review scan --vault "$VAULT" --json` suggests passage pairs for human review; suggestions are not factual findings and never authorize edits. See [review](docs/review.md).
+An explicit offline `obsidian-second-brain review scan --vault "$VAULT" --json` suggests passage pairs for human review; suggestions are not factual findings and never authorize edits. See [review](docs/review.md). `review ideas scan` lists pages that may be worth combining, and `review ideas check` mechanically checks a proposal that you or an agent wrote; it does not judge the conclusion. See [ideas and syntheses](docs/review-ideas.md).
 
 CLI-only `evidence identity|impact|trace|explain|neighbors|premises` reports inspect explicit page IDs, dependencies and ledger claims without editing the vault. For example, `obsidian-second-brain evidence identity --page wiki/example.md --vault "$VAULT" --json`, `evidence impact --page-id example --vault "$VAULT" --json`, `evidence trace --claim claim-example --vault "$VAULT" --json`, and `evidence explain --page wiki/example.md --vault "$VAULT" --json`. These bounded reports describe recorded relationships, not factual truth; malformed metadata or changing inputs refuse the report. See [page identity](docs/page-identity.md), [dependencies](docs/evidence-dependencies.md), [impact](docs/evidence-impact.md), [trace](docs/evidence-trace.md), and [explain](docs/evidence-explain.md).
 
 `evidence neighbors --page wiki/example.md` lists nearby pages over links, dependencies, supersession and shared evidence; proximity is not support. `evidence premises` lists pages whose declared dependencies changed, went missing or were retired, so that someone can review them; it edits nothing and does not judge their conclusions. See [neighbors](docs/evidence-neighbors.md) and [premises](docs/evidence-premises.md).
 
 `obsidian-second-brain changes create --name before-review --vault "$VAULT" --json` records content hashes of the wiki pages, and `changes since --name before-review` later lists added, modified, deleted and moved pages, however they were edited. It is CLI-only, needs no Git repository and stores no page text. See [checkpoints and changes](docs/changes.md).
+
+`obsidian-second-brain export` copies selected pages into a new directory outside the vault. It shows a preview with dependency and retrieval-policy warnings first, and writes only the plan you confirm. See [export selected pages](docs/export.md).
+
+`capture-inspect` says whether a selected source is new, already captured, or changed since the last capture. `--adapter eml|chat|structured` stores a selected email, chat JSON or CSV/JSON file as bounded plain text. See [source capture and adapters](docs/source-adapters.md).
 
 To keep a page out of retrieval, add `x-osb-retrieval: no-recall`, `no-search` or `withdrawn` to its frontmatter. This controls what the package returns; it is not access control and does not erase anything. See [retrieval policy](docs/retrieval-policy.md).
 

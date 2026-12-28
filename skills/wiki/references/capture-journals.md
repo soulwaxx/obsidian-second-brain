@@ -10,3 +10,8 @@ replay and shared reuse rely on retained valid journals; if a journal is deleted
 entirely, its former identity cannot be inferred from history alone and the
 remaining record/payload is treated as unverified rather than replay authority.
 Missing, corrupt, or unsafe journal history cannot authorize capture reuse.
+
+The `changed` submission status and its earlier content hashes come only from
+records with intact files and completed publication in this history. It records
+which bytes were captured, not when a file was seen; use source observations
+for that.

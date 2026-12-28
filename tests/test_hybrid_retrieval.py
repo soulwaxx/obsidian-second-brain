@@ -22,6 +22,7 @@ from module_loading import load_source
 RETRIEVE = ROOT / "scripts/retrieval.py"
 CLI = ROOT / "scripts/obsidian-second-brain.py"
 INDEXER = ROOT / "scripts/bm25-index.py"
+CLI_MODULE = load_source("hybrid_fixture_cli", str(CLI))
 CHUNKS = load_source("hybrid_fixture_chunks", str(ROOT / "scripts/semantic-chunks.py"))
 
 
@@ -264,6 +265,89 @@ class HybridRetrievalTests(unittest.TestCase):
         result = self.retrieve("--hybrid", "--ollama-url", self.url, "--ollama-model", "fixture")
         target_result = next(item for item in result["results"] if item["path"] == "wiki/semantic-target.md")
         self.assertEqual(target_result["match"], "bm25", "stale vector cannot be evidence")
+
+    def fill_vault(self, count=60):
+        """Pages that share one query word, plus one whose title is the query."""
+        wiki = self.vault / "wiki"
+        for number in range(count):
+            (wiki / f"filler-{number:02}.md").write_text(f"# Filler {number}\nsolution notes {number}\n", encoding="utf-8")
+        exact = wiki / "exact.md"
+        exact.write_text("# Paraphrase solution\nparaphrase solution\n", encoding="utf-8")
+        self.build_index()
+        built = CHUNKS.build(self.vault, self.url, "fixture")
+        self.assertEqual((built["indexed"], built["reused"]), (count + 1, 2))
+        return exact
+
+    def hybrid(self, *options):
+        result = self.retrieve("--hybrid", "--limit", "100", "--ollama-url", self.url, "--ollama-model", "fixture", *options)
+        self.assertEqual(result["fallback"], "hybrid")
+        return result
+
+    def test_edited_page_keeps_its_rank_until_its_embeddings_are_rebuilt(self):
+        exact = self.fill_vault()
+        complete = self.hybrid()
+        self.assertEqual(complete["results"][0]["path"], "wiki/exact.md")
+        self.assertEqual(complete["semanticCoverage"]["stale"], 0)
+        exact.write_text(exact.read_text(encoding="utf-8") + "one more line\n", encoding="utf-8")
+        self.build_index()
+        edited = self.hybrid()
+        self.assertEqual(edited["semanticCoverage"]["stale"], 1)
+        first = edited["results"][0]
+        self.assertEqual((first["path"], first["match"]), ("wiki/exact.md", "bm25"))
+        self.assertNotIn("semanticScore", first)
+        rest = lambda found: [(item["path"], item["match"]) for item in found["results"] if item["path"] != "wiki/exact.md"]
+        self.assertEqual(rest(edited), rest(complete), "pages with current vectors keep their order")
+        self.assertEqual(self.retrieve("--limit", "1")["results"][0]["path"], "wiki/exact.md")
+        CHUNKS.build(self.vault, self.url, "fixture")
+        self.assertEqual(self.hybrid()["results"][0]["match"], "hybrid")
+
+    def test_new_page_and_partial_coverage_rank_by_their_words(self):
+        self.fill_vault()
+        new = self.vault / "wiki/new.md"
+        new.write_text("# Paraphrase solution paraphrase\nparaphrase solution paraphrase solution\n", encoding="utf-8")
+        for number in range(0, 60, 2):
+            page = self.vault / f"wiki/filler-{number:02}.md"
+            page.write_text(page.read_text(encoding="utf-8") + "edited\n", encoding="utf-8")
+        self.build_index()
+        found = self.hybrid()
+        self.assertEqual((found["semanticCoverage"]["missing"], found["semanticCoverage"]["stale"]), (1, 30))
+        self.assertEqual({item["path"] for item in found["results"][:2]}, {"wiki/new.md", "wiki/exact.md"})
+
+    def test_excluded_pages_gain_nothing_from_the_missing_vector_rule(self):
+        exact = self.fill_vault()
+        text = exact.read_text(encoding="utf-8")
+        for value in ("no-search", "withdrawn", "mistyped"):
+            # The old index still lists the page; its live declaration decides.
+            exact.write_text(f"---\ntype: note\nx-osb-retrieval: {value}\n---\n{text}", encoding="utf-8")
+            found = self.hybrid()
+            self.assertNotIn("exact", json.dumps(found["results"]))
+            self.assertEqual(len(found["results"]), 62)
+
+    def test_complete_cache_order_is_unchanged_past_the_semantic_candidate_cap(self):
+        self.fill_vault(130)
+        module = CLI_MODULE.RETRIEVAL_MODULE
+        fuse, known = module.fuse_ranks, []
+
+        def plain(lexical, semantic, scored=None):
+            known.append((len(semantic), len(scored)))
+            return fuse(lexical, semantic)
+
+        search = lambda: CLI_MODULE.search(self.vault.resolve(), "paraphrase solution", 100, True, self.url, "fixture")["results"]
+        found = search()
+        with patch.object(module, "fuse_ranks", plain):
+            self.assertEqual(found, search())
+        self.assertEqual(known, [(module.MAX_SEMANTIC_CANDIDATES, 133)])
+
+    def test_fusion_treats_only_unscored_pages_as_unknown(self):
+        fuse = CLI_MODULE.RETRIEVAL_MODULE.fuse_ranks
+        lexical = [("a", 9.0), ("b", 8.0), ("c", 7.0)]
+        semantic = [("c", 0.9, 0, {}), ("d", 0.8, 0, {})]
+        self.assertEqual(fuse(lexical, semantic, {"a", "b", "c", "d"}), fuse(lexical, semantic),
+                         "a page past the semantic candidate cap has a current vector and keeps its score")
+        ranked, data = fuse(lexical, semantic, {"b", "c", "d"})
+        self.assertEqual(ranked[0], "a")
+        self.assertEqual(data["a"], (2 / 61, None))
+        self.assertEqual({page: data[page] for page in "bcd"}, {page: fuse(lexical, semantic)[1][page] for page in "bcd"})
 
     def test_installed_model_digest_change_invalidates_cached_vectors_via_localhost(self):
         QueryEmbedding.model_digest = "new-digest"

@@ -1069,7 +1069,12 @@ duration and cache bytes are reported, including local-edit builds.
 
 The derived cache is `.vault-meta/retrieval/chunks.json`; changed, removed, or
 otherwise stale pages are excluded as semantic evidence. Hybrid search fuses
-semantic chunk candidates with page-level BM25. If an embedding request or
+semantic chunk candidates with page-level BM25. A page that matches the words of
+the query but has no current vectors (edited, new or deferred since the last
+semantic build) uses its BM25 rank in place of the missing semantic rank, so an
+edit does not push it below every other page. It is still returned as `bm25`,
+without a `semanticScore`. An uncovered page that shares no words with the query
+is not found until the next semantic build. If an embedding request or
 installed-model identity check is unavailable, hybrid search falls back to
 page-level BM25; cached vectors stay on disk but are not used until the current
 identity can be verified. Compatible unchanged entries can remain on disk during

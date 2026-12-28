@@ -51,6 +51,42 @@ more. A smaller bound never removes items added by an earlier scan, and `list`
 shows all of them, sorted by identity rather than rank. The state format is
 unchanged.
 
+## Ideas and syntheses
+
+The inbox also keeps [proposals](review-ideas.md) of kind `idea` and
+`synthesis`. Scans never create them:
+
+```sh
+obsidian-second-brain review inbox add --proposal /absolute/proposal.json --vault /path/to/vault --json
+obsidian-second-brain review inbox draft --id ID --evidence-hash HASH --vault /path/to/vault
+```
+
+`add` runs `review ideas check` and stores only a `checkable` proposal. `list`,
+`accept`, `dismiss`, `defer` and `comment` work on these items with `--id` and
+`--evidence-hash` as above.
+
+The ID depends on the kind and the title (ignoring case and spacing). Adding a
+proposal with the same kind and title again replaces the stored statements,
+premises and quotes, keeps the history, and gives a new `evidenceHash` if
+anything changed, including the title's spelling. A decision applies only to the
+exact `evidenceHash`. A different title is a new item. Adding such a revision to
+an item that the retrieval policy withholds lists it again with its old history
+and comments.
+
+`list` adds `premises`, the [state](evidence-premises.md#premise-states) of each
+premise page, and `inference` (with `label` for an idea). When any state is not
+`matches` (changed, missing, deprecated, superseded), the item is `stale`, has no
+current decision and refuses new ones: it is open again. Check and add a revised
+proposal. If the pages return to the recorded bytes, the earlier decision applies
+again. Stored quotes from a missing page are not printed. A `no-search` or
+`withdrawn` premise page withholds the item, as below.
+
+Actions on these items answer `status: recorded` (or
+`recorded-durability-unconfirmed`, as for publication below) and `published: false`, with
+the next step: the inbox was written, the wiki was not. `draft` writes nothing.
+An inbox scan never changes or deactivates an idea, and `list` with only ideas
+stored runs no scan.
+
 ## Retrieval policy
 
 A stored item whose evidence or `support` names a page that is now `no-search` or
@@ -76,6 +112,16 @@ must succeed, no lifecycle subpath may be tracked, and the actual inbox and
 staging names must be ignored. Nothing changes ignore rules. External and
 local-only modes do not run Git exclusion checks. No file is written by list.
 
+The file stays at version 2 while no idea or synthesis is stored. Storing the
+first one writes version 3, which only adds those items: `candidate` has `kind`,
+`title`, `statements` (with each premise's `readRef` and `quote`), `id` and
+`evidenceHash`. Package versions without ideas refuse a version 3 file with
+`unsupported or invalid inbox schema; refusing to overwrite` and leave it
+unchanged; their inbox commands stay unavailable. To return to such a version,
+copy the file aside before the first `add` and restore that copy (later decisions
+are lost), or keep a copy, remove every item whose `candidate.kind` is `idea` or
+`synthesis`, and set `version` to 2.
+
 Version 2 has exactly `version`, canonical `vault`, and an `items` object keyed
 by candidate ID. Each item contains `candidate`, boolean `active`, and
 append-only `history`. The candidate has `kind`, fixed advisory `reason`, two
@@ -88,6 +134,8 @@ JSON of an object with `evidence` (sorted references), `reason`, and
 requires reconsideration even if the source references are unchanged. A history entry contains `action`, `evidenceHash`
 and `comment`; a decision is associated with that exact evidence. The inbox
 is capped at 16 MiB. Source rechecks use the maintenance snapshot work limits.
+`list` therefore refuses when the premise pages of all stored ideas exceed
+16 MiB in total.
 
 Version 1 bound only the two references. It is read and converted in memory;
 `list` never writes, and the next successful mutation publishes version 2. Old

@@ -304,11 +304,14 @@ def semantic_candidates(query, vault, endpoint, model, timeout, coverage=None, p
     query_vector = chunk_module.embeddings([status["prompt"]["query"] + query[:MAX_QUERY_CHARS]], url, status["model"], remaining)[0]
     if not any(query_vector):
         raise ValueError("Ollama returned a zero query embedding")
-    return score_semantic_pages(pages, query_vector, vault, page_filter=page_filter)
+    scored = status["scored"] = set()
+    return score_semantic_pages(pages, query_vector, vault, page_filter=page_filter, scored=scored)
 
 
-def score_semantic_pages(pages, query_vector, vault, *, page_filter=None):
-    """Rank validated pages using one query vector (also used by evaluations)."""
+def score_semantic_pages(pages, query_vector, vault, *, page_filter=None, scored=None):
+    """Rank validated pages using one query vector (also used by evaluations).
+
+    A ``scored`` set receives every page that got a similarity, including those past the candidate cap."""
     candidates = []
     for page, chunks in pages.items():
         if page_filter is not None and not page_filter(page):
@@ -328,6 +331,8 @@ def score_semantic_pages(pages, query_vector, vault, *, page_filter=None):
             similarity = _cosine(query_vector, chunk["vector"])
             if similarity is not None:
                 candidates.append((page, similarity, chunk_index, chunk))
+                if scored is not None:
+                    scored.add(page)
     candidates.sort(key=lambda item: (-item[1], item[0], item[2]))
     pages_seen = set()
     grouped = []
@@ -341,8 +346,12 @@ def score_semantic_pages(pages, query_vector, vault, *, page_filter=None):
     return grouped
 
 
-def fuse_ranks(lexical, semantic):
-    """Shared shipped RRF, including its deterministic tie breakers."""
+def fuse_ranks(lexical, semantic, scored=None):
+    """Shared shipped RRF, including its deterministic tie breakers.
+
+    ``scored`` names the pages that have current vectors. A lexical match outside it (edited, new or deferred
+    since the last semantic build) has an unknown semantic rank, not a bad one: its lexical rank stands in for
+    it. None treats every page as scored. No similarity is invented: such a page keeps ``semantic_info`` None."""
     lexical_rank = {page: rank for rank, (page, _) in enumerate(lexical, 1)}
     semantic_rank = {}
     page_chunks = {}
@@ -356,6 +365,8 @@ def fuse_ranks(lexical, semantic):
         fused = (1 / (RRF_K + lexical_rank[page]) if page in lexical_rank else 0.0)
         if semantic_info:
             fused += 1 / (RRF_K + semantic_info[0])
+        elif scored is not None and page not in scored:
+            fused *= 2
         page_chunks[page] = (fused, semantic_info)
     ranked = sorted(page_chunks, key=lambda page: (
         -page_chunks[page][0],
@@ -445,11 +456,14 @@ def semantic_display(query, chunk, answer_window):
     return {"excerpt": prefix}
 
 
-def hybrid_results(query, data, vault, lexical, endpoint, model, timeout, limit, *, semantic=None, answer_window=False):
-    """Rank union of lexical and semantic pages with reciprocal-rank fusion."""
+def hybrid_results(query, data, vault, lexical, endpoint, model, timeout, limit, *, semantic=None, scored=None, answer_window=False):
+    """Rank union of lexical and semantic pages with reciprocal-rank fusion.
+
+    A caller that supplies ``semantic`` also supplies the ``scored`` pages of ``fuse_ranks``."""
+    status = {"scored": scored}
     if semantic is None:
-        semantic = semantic_candidates(query, vault, endpoint, model, timeout)
-    ranked, page_chunks = fuse_ranks(lexical, semantic)
+        semantic = semantic_candidates(query, vault, endpoint, model, timeout, status=status)
+    ranked, page_chunks = fuse_ranks(lexical, semantic, status.get("scored"))
     lexical_rank = {page: rank for rank, (page, _) in enumerate(lexical, 1)}
     output = []
     for page in ranked:

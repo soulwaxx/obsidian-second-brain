@@ -337,6 +337,32 @@ every file under `.vault-meta`, including the history slot that a rebuilt index
 no longer points to. A review inbox item keeps naming the path a page was moved
 from, and the replay does not check that.
 
+## Hybrid ranking of edited pages (#145 A54)
+
+A page edited after the last semantic build has no current vector. Rank fusion
+used to add nothing for it, so every page with a vector outranked it. Now the
+BM25 rank stands in for the missing semantic rank. Pages with current vectors,
+and every ranking on a complete cache, are unchanged.
+
+`python3 tests/experiment_hybrid_edits.py` compares both rules offline;
+`--ollama-model NAME` uses an installed model. The table is one run with
+`embeddinggemma-2:270m` on 69 synthetic pages (macOS 27.3 arm64, Python 3.14.11).
+Each cell is the mean reciprocal rank of the target page, before / after.
+
+| Query | Queries | Complete cache | Target edited | Half of the others edited |
+|---|---:|---:|---:|---:|
+| Page title | 69 | .928 / .928 | .056 / 1.000 | .978 / .978 |
+| First sentence | 69 | .957 / .957 | .018 / 1.000 | .986 / .986 |
+| First sentence of a related page | 86 | .240 / .240 | .015 / .238 | .411 / .225 |
+
+The last cell is not a lost ability. The old rule scored .411 because it hid the
+edited competitors; the new score is close to the complete-cache score of .240.
+Page selection from queries taken out of the pages favors word matches, so this
+is evidence about the ranking rule and not about live search quality. Fusion took
+about 35 microseconds per query with either rule. Until the next semantic build,
+an edited page can rank higher than it would with a fresh vector, and one that
+shares no words with the query is still not found.
+
 ## Run against a prepared disposable snapshot
 
 Use an explicit vault root and gold path. The evaluator never installs models,

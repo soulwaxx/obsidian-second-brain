@@ -149,7 +149,21 @@ record evidence; current page existence/content is not required when reusing a
 reference that was valid when captured.
 Limits are 20 files, 1 MiB per source, 4 MiB total, and 50 linked pages (each
 up to 16 MiB). Only local UTF-8 text is supported: no web fetch, crawl, PDF,
-audio, video, OCR, or media extraction. Source capture does not promote a
+audio, video, OCR, or media extraction.
+
+The output reports each source as `new`, `identical` (already captured from
+this path with these bytes), `changed` (this path was captured with other
+bytes; earlier records stay) or `same-content` (these bytes came from another
+path). Only verified captures count, and earlier hashes have no time order. Only
+when the user selects it, `--adapter eml|chat|structured` converts each named
+file to bounded plain text and stores that text; `structured` needs `--field
+NAME` for every field to keep. Have the user review the exact text with
+`capture-inspect --show-text` before apply, and pass the same options to apply.
+Attachments, HTML, other headers and unnamed fields are left out; secret
+findings warn but do not block. Formats and limits are in the package doc
+`docs/source-adapters.md`.
+
+Source capture does not promote a
 source into wiki claims or replace ordinary write authorization. Invoke the CLI
 through the active package-relative launcher linked above.
 

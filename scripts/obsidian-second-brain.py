@@ -1236,7 +1236,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
             for page, score, _chunk_index, chunk in semantic:
                 if page not in semantic_page_data:
                     semantic_page_data[page] = (score, chunk)
-            ranked_pages, fused_data = RETRIEVAL_MODULE.fuse_ranks(candidates, semantic)
+            ranked_pages, fused_data = RETRIEVAL_MODULE.fuse_ranks(candidates, semantic, status.get("scored"))
             fused = {page: value[0] for page, value in fused_data.items()}
             for page in ranked_pages:
                 if len(safe) >= result_limit:
@@ -1414,6 +1414,9 @@ def main() -> int:
         return load_source("wiki_cli_changes", str(Path(__file__).with_name("wiki_changes.py"))).main(
             sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault,
             load_config=load_config, state_agreement=state_agreement)
+    if sys.argv[1:2] == ["export"]:
+        return load_source("wiki_cli_export", str(Path(__file__).with_name("wiki_export.py"))).main(
+            sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault, load_config=load_config)
     if sys.argv[1:2] == ["evidence"]:
         try:
             module = load_source("wiki_cli_evidence", str(Path(__file__).with_name("wiki_evidence.py")))
@@ -1484,6 +1487,9 @@ def main() -> int:
     parser.add_argument("--authority", choices=("wiki-page", "source-capture", "wiki-ledger"), default="wiki-page")
     parser.add_argument("--source", action="append", default=[], help="explicit absolute local text source; repeat to select multiple")
     parser.add_argument("--page", action="append", default=[], help="existing wiki page to link; repeat as wiki-relative path")
+    parser.add_argument("--adapter", choices=("eml", "chat", "structured"), help="capture: convert every --source to plain text before capture")
+    parser.add_argument("--field", action="append", default=[], help="capture --adapter structured: field to keep; repeat to select multiple")
+    parser.add_argument("--show-text", action="store_true", help="capture-inspect --adapter: include the exact text that would be stored")
     parser.add_argument("--selection", help="strict version-1 source observation or reconciliation selection JSON")
     parser.add_argument("--source-root", help="invocation-only absolute mapping for selected local source root")
     parser.add_argument("--locator", help="source-record: exact portable locator to store (for example local:<root-id>/<percent-encoded path> or an https URL)")
@@ -1507,6 +1513,10 @@ def main() -> int:
         parser.error("--probe-filesystem requires doctor")
     if (args.batch_size is not None or args.batch_timeout is not None) and not args.semantic_chunks:
         parser.error("--batch-size and --batch-timeout require build --semantic-chunks")
+    if (args.adapter or args.field) and args.command not in {"capture-inspect", "capture-apply"}:
+        parser.error("--adapter and --field require capture-inspect or capture-apply")
+    if args.show_text and (args.command != "capture-inspect" or not args.adapter):
+        parser.error("--show-text requires capture-inspect with --adapter")
     if args.command == "connect":
         parser.error("connect must be the first argument: obsidian-second-brain connect [agent...] [--apply --confirm <planHash>]")
     if args.command == "index-adopt":
@@ -1800,9 +1810,11 @@ def main() -> int:
                 parser.error(f"{args.command} requires at least one --source")
             if vault is None:
                 raise capture_module.CaptureError("no vault selected")
-            result = (capture_module.inspect(vault, [Path(item) for item in args.source], config_file, args.page)
+            selected = [Path(item) for item in args.source]
+            adapting = {"adapter": args.adapter, "fields": tuple(args.field)}
+            result = (capture_module.inspect(vault, selected, config_file, args.page, **adapting, show_text=args.show_text)
                       if args.command == "capture-inspect" else
-                      capture_module.apply(vault, [Path(item) for item in args.source], config_file, args.plan_hash or "", args.page))
+                      capture_module.apply(vault, selected, config_file, args.plan_hash or "", args.page, **adapting))
             print(json.dumps(result, ensure_ascii=False, sort_keys=True))
             return 0
         except ModuleNotFoundError as exc:

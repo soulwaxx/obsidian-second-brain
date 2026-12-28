@@ -524,7 +524,8 @@ def evaluate(vault, gold, *, live=False, model=None, endpoint="http://127.0.0.1:
                     semantic_status = "complete" if covered_pages == set(manifest) else "partial"
                     def rendered(lex, sem):
                         output = R.hybrid_results(query, data, vault, lex, endpoint, model, timeout, result_depth,
-                                                  semantic=sem, answer_window=answer_window)
+                                                  semantic=sem, scored={p for p, chunks in compatible.items() if chunks},
+                                                  answer_window=answer_window)
                         return [{**r, "path": r["page"], "charStart": r["start"], "charEnd": r["end"]} for r in output]
                     methods["rrf"] = rendered(full_lexical, semantic)
                     methods["semantic-only"] = rendered([], semantic)
