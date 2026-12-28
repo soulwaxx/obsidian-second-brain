@@ -328,6 +328,8 @@ class CheckTests(Vault):
                      'Use `~~` here, see [rules](b.md) (~~{}~~ thirty days).',
                      'A ~~note\nsee [rules](b.md) (~~{}~~ thirty days).',
                      'A ~~note, see [rules](b.md) ~~{}~~ thirty days.',
+                     'A ~~note (~~{}~~ thirty days).', 'The limit ~~was "~~{}~~" but is thirty.',
+                     '~~a\\~~ {}~~',
                      '- a ~~note\n- word~~({})~~ [x](y.md)',
                      'Load reached 100%% here. <!-- limit 50%% {} -->',
                      '<!-- limit 50%% --> and %%{}%%', 'Write `%%` around it: %%{}%%', '%%{}',

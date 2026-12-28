@@ -73,7 +73,7 @@ _QUALIFIER = re.compile(
     r"\b(?:only|unless|except|not|never|no|none|without|cannot|until|if|when|about|approximately|around|roughly|"
     r"nearly|at least|at most|up to|may|might|should|usually|often|sometimes|typically|by default|currently|"
     r"planned|proposed|estimated|expected)\b|n['’]t\b", re.I)
-_COMMENTS = (re.compile(r'<!--.*?(?:-->|\Z)|<(del|s|strike)\b[^>]*>.*?(?:</\1\s*>|\Z)', re.S | re.I),
+_COMMENTS = (re.compile(r'<!--.*?(?:-->|\Z)|<(del|s|strike)\b[^<>]*>.*?(?:</\1\s*>|\Z)', re.S | re.I),
              re.compile(r'%%.*?(?:%%|\Z)', re.S))
 # Strikethrough ends with its paragraph; the second form also ends it with its line.
 _STRIKE_MARKS = (re.compile(r'(?<!~)~~(?!~)|\r?\n[ \t]*(?=\r?\n)'), re.compile(r'(?<!~)~~(?!~)|\n'))
@@ -211,7 +211,8 @@ def _struck(text, marks):
             opened = None
         elif opened is not None and not before.isspace():
             yield opened, end
-            opened = start if after.strip() and (after.isalnum() or not before.isalnum()) else None
+            opened = (start if before == '\\' or after.strip() and (after.isalnum() or not before.isalnum())
+                      else None)
         elif opened is None and after.strip():
             opened = start
 
@@ -219,13 +220,14 @@ def _struck(text, marks):
 def _visible(source):
     """The current projection without frontmatter, comments or struck text; offsets are kept.
 
-    Each kind of hidden text is found on its own, with and without code examples, and all of them are blanked:
-    a stray marker in one place must not make hidden text elsewhere quotable.
+    Each kind of hidden text is found on its own, in the source and in its projection, with and without code
+    examples, and all of them are blanked: a stray marker must not make hidden text elsewhere quotable.
     """
     end = _body_start(source)
     body = retrieval_projection.current(source)[end:]
     spans = []
-    for text in (body, maintenance_consolidation.mask_examples(body)):
+    raw = source[end:]  # the projection may already have paired a stray marker with a real one
+    for text in (raw, body, *map(maintenance_consolidation.mask_examples, (raw, body))):
         for pattern in _COMMENTS:
             spans += [match.span() for match in pattern.finditer(text)]
         for marks in _STRIKE_MARKS:

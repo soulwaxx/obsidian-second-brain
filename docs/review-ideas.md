@@ -156,6 +156,8 @@ when a premise changes, goes missing or is retired.
 - It reads no meaning. A conclusion that does not follow, a reversed negation,
   a wrong unit (`months` for `years`) or a dropped condition passes.
 - A qualification outside the quoted words is not seen at all.
+- Hidden text is found by its markers, not by rendering the page. Unusual
+  mixtures of strikethrough and code can still leave struck text quotable.
 - A literal `<!--`, `<del>`, `%%` or `~~` in code or running text can hide the
   text after it, so valid quotes from there are refused. A page that starts with
   a `---` rule instead of frontmatter is `unreadable-frontmatter`.
