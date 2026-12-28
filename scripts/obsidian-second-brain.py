@@ -1236,7 +1236,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
             for page, score, _chunk_index, chunk in semantic:
                 if page not in semantic_page_data:
                     semantic_page_data[page] = (score, chunk)
-            ranked_pages, fused_data = RETRIEVAL_MODULE.fuse_ranks(candidates, semantic)
+            ranked_pages, fused_data = RETRIEVAL_MODULE.fuse_ranks(candidates, semantic, status.get("scored"))
             fused = {page: value[0] for page, value in fused_data.items()}
             for page in ranked_pages:
                 if len(safe) >= result_limit:
