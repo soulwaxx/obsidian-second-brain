@@ -9,22 +9,29 @@ review any bypass permissions separately. Roll out the workflow changes through
 a PR that runs the new CI and metadata workflows before merging; the new title
 check will not appear on branches that still use the old workflow files.
 
-- `CI` runs the full Linux source, release, packed-runtime, and isolated
-  install checks on ready PRs and their code changes. Run tests locally while a
+- `CI` runs the full source, release, packed-runtime, and isolated install
+  checks on Linux and macOS, with both Python versions, on ready PRs and their code changes. Run tests locally while a
   PR is a draft: the matrix starts when the PR is marked ready, and converting
   it back to draft cancels an older run. The cheap required gate stays red when
-  the matrix is skipped; a draft produces no release evidence. Merge groups use the same Linux matrix.
-  Manual runs add macOS under a separate `Manual platform checks` gate and
-  concurrency group. They cannot provide PR evidence or cancel PR CI. After installing the agent
+  the matrix is skipped; a draft produces no release evidence. Merge groups and
+  manual runs use the same matrix. Manual runs have a separate
+  `Manual platform checks` gate and concurrency group. They cannot provide PR evidence or cancel PR CI. After installing the agent
   CLIs, CI requires the real Pi
   SDK runtime contract to pass; missing runtime discovery fails rather than
   silently skipping. It does not repeat the full matrix after a merge.
+- Each platform and Python version runs in two parallel shards.
+  `tests/run-shard.mjs` splits the `test` script of `package.json`, plus the
+  packed-runtime checks, so that every entry runs in exactly one shard;
+  `tests/test_release_workflows.py` verifies this. Add a test to the `test`
+  script and it is sharded automatically. Each job log ends with the time per
+  entry. GitHub's free plan runs at most 5 macOS jobs at once. Two shards make
+  4, so one PR never waits for its own jobs, but two PRs can wait for each other.
 - `PR metadata` validates Conventional Commit titles. Title/body edits run only
   this inexpensive workflow, without cancelling or restarting the code checks.
   Titles must not contain CI or release skip markers anywhere in the title, in
   any letter case. The title gate also refuses GitHub's CI skip aliases and the
   release analyzer's reversed word order and variants with extra whitespace.
-- After both OS jobs pass, PR CI records its repository, run/attempt, PR head,
+- After every Linux and macOS job passes, PR CI records its repository, run/attempt, PR head,
   base, tested commit, and Git tree in `verified-source-<attempt>`.
 - On a main push, `Release` requires a merged PR with successful latest PR CI.
   Its recorded tree must match the merged tree and its base must match the
@@ -197,16 +204,41 @@ longer requires the previous `esbuild` postinstall. A transitive
 it visible until the upstream dependency is replaced.
 
 CI tests Node 26 with both Python 3.14 (the supported minimum) and Python 3.15
-on Linux. Release uses the newest Python version in that tested matrix.
+on Linux and macOS. Release uses the newest Python version in that tested matrix.
 
 Before marking a PR ready, run the [local checks](../README.md#verify-the-package)
-and report the OS, versions, results and any untested checks in the PR. For
-macOS-sensitive changes (paths, permissions, signals, shell or installation),
-run them on a Mac. If no Mac is available, push the branch and use
-`gh workflow run test.yml --ref <branch>` in the repository containing it.
-Manual runs test both platforms; check that the run SHA matches the PR head.
-If macOS runners are unavailable, explicitly flag missing coverage for review.
-Revisit required macOS CI when hosted capacity is reliable.
+and report the OS, versions, results and any untested checks in the PR.
+
+### Test on the other platform
+
+**Linux, on any host with Docker or Podman.** Run this before you push:
+
+```sh
+bash tests/container.sh          # every Python version that CI tests, one after the other
+bash tests/container.sh 3.14     # one version
+```
+
+It copies tracked and new files into a container and runs the checks there as an
+ordinary user. It never changes the checkout. Node, npm, agent CLI and Python
+versions come from the CI workflow. `CONTAINER_ENGINE=podman` selects Podman.
+The container uses the host's processor type, so on an Apple silicon Mac it
+tests ARM Linux, while CI tests x86-64. It leaves out the workflow lint and the
+dependency audit, which stay in CI. A local pass is not release evidence:
+publishing accepts only a successful PR run on GitHub.
+
+**macOS, without a Mac.** macOS cannot run in a container: containers share the
+Linux kernel, and Apple licenses macOS only for Apple hardware. Use the hosted
+runners instead. Push the branch, then run:
+
+```sh
+gh workflow run test.yml --ref <branch>
+gh run list --workflow test.yml --branch <branch> --event workflow_dispatch
+gh run watch <run-id> --exit-status
+```
+
+This works before a PR exists or while it is a draft. Check that the run SHA is
+your commit. A ready PR runs the same macOS jobs as a required check. If hosted
+macOS runners are unavailable, the merge waits; do not bypass the check.
 
 The workflow guards preserve minimum-version coverage and require the release
 runtime to match the newest matrix entry, rather than rejecting every Python

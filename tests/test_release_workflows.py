@@ -45,10 +45,10 @@ assert set(checks['jobs']) == {'test', 'ci'}
 job = checks['jobs']['test']
 assert job['if'] == "github.event_name != 'pull_request' || !github.event.pull_request.draft"
 matrix = job['strategy']['matrix']
-assert set(matrix) == {'os', 'python-version'}
-# Only an independent manual run can wait for macOS capacity.
+assert set(matrix) == {'os', 'python-version', 'shard'}
+# A manual run must not cancel or replace PR evidence.
 assert "${{ github.event_name }}" in checks['concurrency']['group']
-assert matrix['os'] == """${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}"""
+assert matrix['os'] == ['ubuntu-latest', 'macos-latest'], 'Linux and macOS run the same required checks'
 assert job['runs-on'] == '${{ matrix.os }}'
 python_versions = matrix['python-version']
 assert len(python_versions) == len(set(python_versions)) == 2
@@ -58,7 +58,40 @@ ci_python = next(step for step in job['steps'] if step.get('uses', '').startswit
 assert ci_python['with']['python-version'] == '${{ matrix.python-version }}'
 assert job['steps'][0]['with']['ref'] == '${{ github.sha }}'
 commands = '\n'.join(step.get('run', '') for step in job['steps'])
-for command in ('npm run release:check', 'npm test', 'npm run test:release', 'npm run test:package',
+total = len(matrix['shard'])
+assert matrix['shard'] == [str(index + 1) for index in range(total)]
+assert len(matrix['os'][1:]) * len(python_versions) * total <= 5, 'the free plan runs 5 macOS jobs at once'
+shard_command = f'node tests/run-shard.mjs ${{{{ matrix.shard }}}}/{total}'
+assert shard_command in commands
+# The test steps have no condition, so no platform or shard can skip them silently.
+assert 'if' not in next(step for step in job['steps'] if step.get('run') == shard_command)
+# Every entry of `npm test` and the packed-runtime checks run in exactly one shard.
+shards = json.loads(subprocess.run(['node', '--input-type=module', '-e', f'''
+import {{ entries, shard }} from "./tests/run-shard.mjs";
+console.log(JSON.stringify(Array.from({{ length: {total} }}, (_, i) => shard(entries(), i + 1, {total}))));
+'''], cwd=root, check=True, capture_output=True, text=True).stdout)
+scripts = json.loads((root / 'package.json').read_text())['scripts']
+expected = ['npm run test:package', *scripts['test'].split(' && ')]
+assert len(expected) == len(set(expected)), 'a required test is listed twice'
+assert not re.search(r'[;|\n]|(?<!&)&(?!&)', scripts['test']), 'npm test must stay a plain && list'
+assert sorted(entry for part in shards for entry in part) == sorted(expected)
+for arguments in ([], ['0/2'], ['3/2'], ['1/0'], ['1/2', 'extra']):
+    refused = subprocess.run(['node', 'tests/run-shard.mjs', *arguments], cwd=root, capture_output=True)
+    assert refused.returncode == 2
+# The local container runs the same checks with the tool versions of this workflow.
+container = (root / 'tests/container.sh').read_text()
+for command in ('npm run release:check', 'npm run test:release', 'npm test', 'npm run test:package',
+                'npm run test:pi-runtime -- --require-runtime', 'node tests/claude-effort-contract.mjs',
+                'claude plugin validate .', 'bash tests/install-smoke.sh', 'shellcheck tests/install-smoke.sh'):
+    assert command in container, command
+versions = subprocess.run(['bash', 'tests/container.sh', '--versions'], cwd=root, check=True,
+                          capture_output=True, text=True).stdout.split()
+step_env = {key: value for step in job['steps'] for key, value in step.get('env', {}).items()}
+ci_node = next(step for step in job['steps'] if step.get('uses', '').startswith('actions/setup-node@'))
+assert versions == [f"NODE_VERSION={ci_node['with']['node-version']}",
+                    *(f'{name}={step_env[name]}' for name in ('NPM_VERSION', 'PI_VERSION', 'CLAUDE_VERSION')),
+                    *(f'PYTHON_VERSION={version}' for version in python_versions)]
+for command in ('npm run release:check', 'npm run test:release',
                 'claude plugin validate .', 'bash tests/install-smoke.sh',
                 'shellcheck tests/install-smoke.sh', 'sha256sum --check --ignore-missing'):
     assert command in commands

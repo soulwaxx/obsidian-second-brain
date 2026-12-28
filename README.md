@@ -538,8 +538,8 @@ limitations and commands; the large scale run is opt-in, not part of CI.
 
 Before marking a PR ready, run these checks locally from the repository checkout.
 Report your OS, Node and Python versions, results and any untested checks in the PR.
-For macOS-sensitive changes, test on a Mac or use the [manual cross-platform
-workflow](docs/ci-cd.md).
+Without a Mac, or to test Linux from a Mac, see
+[local container and hosted checks](docs/ci-cd.md#test-on-the-other-platform).
 
 On a clean checkout, install the TypeBox test dependency as CI does: `npm install --ignore-scripts --no-package-lock --no-fund`.
 
@@ -556,8 +556,8 @@ shellcheck tests/install-smoke.sh
 ```
 
 Installation tests use temporary agent settings and a disposable vault, not the
-real profile, and do not send a model prompt. Required CI checks Linux with Node 26
-and Python 3.14/3.15; manual runs also check macOS. Use Conventional Commit PR titles: `feat:` releases a minor
+real profile, and do not send a model prompt. Required CI checks Linux and macOS with
+Node 26 and Python 3.14/3.15. Use Conventional Commit PR titles: `feat:` releases a minor
 version, a breaking change a major version, and other types a patch. Full code
 checks run before merge; title/body edits run only metadata validation. After a
 squash merge, publishing verifies that the merged tree passed PR CI, smoke-tests
