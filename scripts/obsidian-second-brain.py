@@ -1414,6 +1414,9 @@ def main() -> int:
         return load_source("wiki_cli_changes", str(Path(__file__).with_name("wiki_changes.py"))).main(
             sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault,
             load_config=load_config, state_agreement=state_agreement)
+    if sys.argv[1:2] == ["export"]:
+        return load_source("wiki_cli_export", str(Path(__file__).with_name("wiki_export.py"))).main(
+            sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault, load_config=load_config)
     if sys.argv[1:2] == ["evidence"]:
         try:
             module = load_source("wiki_cli_evidence", str(Path(__file__).with_name("wiki_evidence.py")))
