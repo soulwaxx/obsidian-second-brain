@@ -299,6 +299,8 @@ CLI-only `evidence identity|impact|trace|explain|neighbors|premises` reports ins
 
 `obsidian-second-brain changes create --name before-review --vault "$VAULT" --json` records content hashes of the wiki pages, and `changes since --name before-review` later lists added, modified, deleted and moved pages, however they were edited. It is CLI-only, needs no Git repository and stores no page text. See [checkpoints and changes](docs/changes.md).
 
+`obsidian-second-brain export` copies selected pages into a new directory outside the vault. It shows a preview with dependency and retrieval-policy warnings first, and writes only the plan you confirm. See [export selected pages](docs/export.md).
+
 To keep a page out of retrieval, add `x-osb-retrieval: no-recall`, `no-search` or `withdrawn` to its frontmatter. This controls what the package returns; it is not access control and does not erase anything. See [retrieval policy](docs/retrieval-policy.md).
 
 For a read-only advisory structural report, run `obsidian-second-brain maintenance --vault "$VAULT" --json` through the CLI; it is not an MCP or Pi tool. Review findings rather than treating them as automatic edits. Prefer consolidating current knowledge in canonical pages over appending unbounded dated updates. Explicit, reviewed opt-in frontmatter corrections are part of the existing `okf-upgrade` workflow, never automatic. See [maintenance](docs/maintenance.md) and [frontmatter corrections](docs/maintenance-autofix.md).

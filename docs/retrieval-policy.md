@@ -27,6 +27,9 @@ select it. The wiki lint and the Obsidian compatibility report leave out both.
 visible page declares a dependency on an excluded page, the report repeats the
 declared path and names the policy. It does not say that a conclusion is wrong.
 `review verify` refuses withdrawn sources and drafts.
+[`export`](export.md) copies a `no-search` page only when you name it with
+`--page`, leaves withdrawn pages out of a folder selection, and refuses a
+withdrawn page that you name.
 
 A reviewed batch can still change a withdrawn page if the caller already knows
 its hash, but the MCP review summary hides the difference (`withdrawn: true`)
