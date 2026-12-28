@@ -61,7 +61,8 @@ client's name, or your model's identity:
   writes, and neither changes the class.
 - **Locator absent.** Treat yourself as MCP-only, whatever model you run on and
   whatever client you are. The one exception is the general `wiki` skill (a
-  focused skill cannot write then: say so), loaded from the package itself (its directory is `<package>/skills/<name>` and
+  focused skill stays MCP-only: it writes with batch tools if they are listed,
+  otherwise it says that it cannot write), loaded from the package itself (its directory is `<package>/skills/<name>` and
   `<package>/scripts/obsidian-second-brain.mjs` exists beside it) while no
   vault is configured yet, as in setup or init, or hooks are disabled: that
   package session is never read-only; follow the manual guard, validate, and
