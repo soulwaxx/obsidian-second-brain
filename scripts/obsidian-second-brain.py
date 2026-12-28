@@ -116,8 +116,14 @@ def exclusion_status(vault: Path, sync_owner: str = SYNC_OWNER_DEFAULT) -> dict[
 
 
 def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str | None, vault: Path | None,
-           okf_upgrade: bool = True, client: str = "cli") -> dict[str, Any]:
+           okf_upgrade: bool = True, client: str = "cli", quick: bool = False) -> dict[str, Any]:
+    """The full report by default. ``quick`` (`doctor --quick`) opens only pages whose file fingerprint changed since
+    the index build and leaves out the checks that read every page; `depth` names what was left out."""
+    okf_upgrade = okf_upgrade and not quick
     checks: dict[str, Any] = {
+        "depth": {"level": "quick" if quick else "full", "freshness": "file-fingerprint" if quick else "content-hash",
+                  "skipped": [name for name, left_out in (("okfUpgrade", not okf_upgrade), ("retrievalPolicy", quick),
+                                                          ("semanticCoverage", quick)) if left_out]},
         "config": {"path": str(config_file), "valid": config_error is None, "exists": config_file.exists(), "error": config_error},
         "dependencies": {"python": sys.version.split()[0], "pythonMinimum": "3.14",
                          "pythonSupported": sys.version_info >= (3, 14),
@@ -186,12 +192,12 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
     retrieval = {"ready": index_valid, "indexExists": index.is_file() and not index.is_symlink(),
                  "index": str(index), "reason": reason}
     if index_valid:
-        retrieval["freshness"] = freshness(data, vault, deep=True)
+        retrieval["freshness"] = freshness(data, vault, deep=not quick)
         if not INDEX_MODULE.history_available(index, data):
             retrieval.update({"ready": False, "reason": "historical index missing or invalid; rebuild with build"})
         elif retrieval["freshness"] in {"stale", "stale-projection", "pending-content", "pending-refresh", "unknown"}:
             retrieval.update({"ready": False, "reason": "index is stale; use the reviewed index-build workflow"})
-    if checks["vaultExists"] and checks["wikiExists"]:
+    if checks["vaultExists"] and checks["wikiExists"] and not quick:
         checks["retrievalPolicy"] = retrieval_policy_report(vault)
     retry = LIFECYCLE_MODULE.retrieval_status(vault)
     retrieval["retry"] = retry
@@ -332,9 +338,11 @@ def semantic_report(config: dict[str, Any] | None, vault: Path | None) -> dict[s
 
 
 OKF_UPGRADE_TARGET = "0.3"
-OKF_UPGRADE_LABELS = {"statusOutOfVocabulary": "status outside draft/stable/deprecated", "legacySources": "legacy string sources",
-                      "sourcesWithoutResource": "sources without resource", "naiveTimestamps": "timestamps without an offset",
-                      "verifiedMissingByAt": "verified entries missing by/at", "fallbackOnlyPaths": "fallback-only paths"}
+
+
+def okf_lint() -> Any:
+    """lint.py, which owns the readiness counts and their wording; loaded only when a scan or its summary needs it."""
+    return sys.modules.get("wiki_cli_okf_lint") or load_source("wiki_cli_okf_lint", str(PACKAGE_ROOT / "skills/wiki/scripts/okf_mw/lint.py"))
 
 
 def add_okf_upgrade(checks: dict[str, Any], vault: Path | None, scan: bool = True) -> dict[str, Any]:
@@ -352,8 +360,7 @@ def add_okf_upgrade(checks: dict[str, Any], vault: Path | None, scan: bool = Tru
         state["reason"] = "wiki-unavailable"
     elif scan:
         try:
-            lint = load_source("wiki_cli_okf_lint", str(PACKAGE_ROOT / "skills/wiki/scripts/okf_mw/lint.py"))
-            state.update(lint.okf_upgrade_readiness(vault))
+            state.update(okf_lint().okf_upgrade_readiness(vault))
         except (ImportError, OSError, ValueError) as exc:
             state["reason"] = f"scan-failed: {exc}"
     if state["counts"] is not None and not (state["ready"] and state["declared"] == OKF_UPGRADE_TARGET):
@@ -379,7 +386,7 @@ def okf_upgrade_line(state: dict[str, Any]) -> str | None:
     unresolved = 0 if state["declared"] == state["target"] else state["informational"]["unresolvedPaths"]
     if state["ready"] and not unresolved:
         return None
-    blocking = ", ".join(f"{state['counts'][key]} {label}" for key, label in OKF_UPGRADE_LABELS.items() if state["counts"][key])
+    blocking = ", ".join(f"{state['counts'][key]} {label}" for key, label in okf_lint().UPGRADE_BLOCKING_LABELS.items() if state["counts"][key])
     parts = []
     if not state["complete"]:  # the scan stopped early: counts are lower bounds and there is no verdict
         parts.append(f"partial scan, complete: false, {state['pagesScanned']} pages scanned" + (f"; counts so far: {blocking}" if blocking else ""))
@@ -406,6 +413,7 @@ CAPABILITY_COMMANDS = {
 }
 COVERAGE_UNKNOWN_DETAIL = ("coverage unknown: the cache predates the coverage header; "
                            "rebuild with `build --semantic-chunks` to report it")
+COVERAGE_SKIPPED_DETAIL = "coverage not measured by --quick"
 OBSIDIAN_GIT_CODES = ("obsidian-git-missing", "obsidian-git-invalid", "obsidian-git-incompatible", "obsidian-git-disabled")
 
 
@@ -746,8 +754,9 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
     elif not cache_path.is_file():
         semantic = _capability("unavailable", "semantic-cache-missing", "optional; BM25 search is unaffected", "semanticRerank")
     else:
+        measured = "semanticCoverage" not in checks["depth"]["skipped"]
         try:
-            coverage = RETRIEVAL_MODULE.semantic_cache_coverage(vault)
+            coverage = RETRIEVAL_MODULE.semantic_cache_coverage(vault) if measured else None
         except (OSError, ValueError):
             coverage = None
         if coverage and coverage["indexed"] < coverage["total"]:
@@ -758,7 +767,7 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
         else:
             detail = "cache present; the loopback embedding service is not probed; --hybrid keeps BM25 results on failure"
             semantic = _capability("supported", "service-not-probed",
-                                   detail if coverage else f"{COVERAGE_UNKNOWN_DETAIL}; {detail}",
+                                   detail if coverage else f"{COVERAGE_UNKNOWN_DETAIL if measured else COVERAGE_SKIPPED_DETAIL}; {detail}",
                                    "semanticRerank", coverage=coverage)
     checks["schemaVersion"] = DOCTOR_SCHEMA_VERSION
     checks["capabilities"] = {
@@ -1501,6 +1510,7 @@ def main() -> int:
     parser.add_argument("--apply", action="store_true", help="setup: apply the plan confirmed by --confirm")
     parser.add_argument("--confirm", help="setup: exact plan hash shown by the reviewed preview")
     parser.add_argument("--sync-owner", choices=SYNC_OWNERS, help="setup: who syncs the vault. external or none keep all package state outside the vault (apply probes its filesystem first); required when --configure creates a new config, otherwise an existing config keeps its value")
+    parser.add_argument("--quick", action="store_true", help="doctor: check freshness by file fingerprint and skip the checks that read every page (depth.skipped names them)")
     parser.add_argument("--skip-okf-upgrade", action="store_true", help="doctor: skip the OKF 0.3 readiness scan (okfUpgrade.skipped is true)")
     args = parser.parse_args()
     if (args.prefix is not None or args.expected_snapshot is not None) and args.command != "catalog":
@@ -1854,13 +1864,15 @@ def main() -> int:
         parser.error("--semantic-chunks requires build")
     if args.hybrid is not None and args.command != "search":
         parser.error("--hybrid and --no-hybrid require search")
+    if args.quick and args.command != "doctor":
+        parser.error("--quick requires doctor")
     if args.skip_okf_upgrade and args.command != "doctor":
         parser.error("--skip-okf-upgrade requires doctor")
     semantic = semantic_profiles.resolve(
         semantic_settings(None if error else config), url=args.ollama_url, model=args.ollama_model, timeout=args.timeout,
         profile=args.prompt_profile, batch_size=args.batch_size, batch_timeout=args.batch_timeout)
     if args.command == "doctor":
-        output = doctor(config_file, config, error, vault, okf_upgrade=not args.skip_okf_upgrade)
+        output = doctor(config_file, config, error, vault, okf_upgrade=not args.skip_okf_upgrade, quick=args.quick)
         if args.probe_semantic:
             add_semantic_probe(output, semantic["url"], semantic["model"], semantic["timeout"])
         if args.probe_filesystem is not None:
@@ -1903,6 +1915,8 @@ def main() -> int:
     else:
         if args.command == "doctor":
             print(f"Vault: {output['vault'] or 'not selected'}")
+            if output["depth"]["level"] == "quick":
+                print("Depth: quick; not checked: page content hashes, OKF upgrade readiness, retrieval policies, semantic coverage")
             print(f"Config: {'valid' if output['config']['valid'] else 'invalid'} ({output['config']['path']})")
             print(f"Retrieval: {'ready' if output['readiness']['diagnostics']['retrieval']['ready'] else output['readiness']['diagnostics']['retrieval']['reason']}")
             print(f"Lifecycle: {output['readiness']['diagnostics']['lifecycle']['state']}")
@@ -1949,7 +1963,8 @@ def main() -> int:
                     coverage = capability["coverage"]
                     print(f"  Semantic coverage: {coverage['indexed']}/{coverage['total']} pages ({coverage['stale']} stale, {coverage['missing']} not indexed)")
                 elif "coverage" in capability:
-                    print("  Semantic coverage: unknown (rebuild with build --semantic-chunks to report it)")
+                    print("  Semantic coverage: " + ("not measured by --quick" if output["depth"]["level"] == "quick"
+                                                     else "unknown (rebuild with build --semantic-chunks to report it)"))
                 if "probe" in capability:
                     probe = capability["probe"]
                     print(f"  Semantic probe: {probe['model']} " + (f"loads (dimension {probe['dimension']})" if probe["loads"] else

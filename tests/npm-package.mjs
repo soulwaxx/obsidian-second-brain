@@ -43,7 +43,7 @@ try {
     assert.ok(files.has(resource), `missing npm resource: ${resource}`);
   }
   for (const resource of [
-    "scripts/provision-retrieval.py", "scripts/retrieve.py", "scripts/contextual-prefix.py",
+    "scripts/benchmark-semantic-retrieval.py", "scripts/provision-retrieval.py", "scripts/retrieve.py", "scripts/contextual-prefix.py",
     "scripts/wiki_migrate.py", "scripts/wiki_history.py", "scripts/connect_adapters/copilot_vscode.py",
     "docs/link-migration.md",
   ]) {

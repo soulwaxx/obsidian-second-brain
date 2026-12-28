@@ -3,9 +3,13 @@
 import argparse
 import json
 from pathlib import Path
-from module_loading import load_source
+import sys
 
-CHUNKS = load_source("benchmark_semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+from module_loading import load_source  # noqa: E402
+
+CHUNKS = load_source("benchmark_semantic_chunks", str(SCRIPTS / "semantic-chunks.py"))
 
 # These fixture vectors encode the expected topic labels by hand. They exercise
 # chunk boundaries, evidence locations, and update freshness, not an embedding model.

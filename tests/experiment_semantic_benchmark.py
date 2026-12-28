@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-BENCHMARK = ROOT / "scripts/benchmark-semantic-retrieval.py"
+BENCHMARK = ROOT / "tests/bench_semantic_boundaries.py"
 sys.path.insert(0, str(ROOT / "scripts"))
 from module_loading import load_source
 chunks = load_source("benchmark_heading_chunks", str(ROOT / "scripts/semantic-chunks.py"))

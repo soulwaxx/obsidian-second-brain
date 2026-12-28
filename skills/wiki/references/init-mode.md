@@ -38,10 +38,8 @@ Other optional Obsidian plugins are described in
    scale to 3-4 areas.
 
 2. **Plan.** List intended pages, evidence sources, relationship edges, and
-   open questions. Use a temporary `wiki/_plan.md` when it helps track a large
-   pass (see Planning Discipline in
-   [authoring-standards.md](authoring-standards.md)); an MCP-only agent keeps
-   the plan in working context because batch writes refuse `_plan.md`.
+   open questions in working context (see Planning Discipline in
+   [authoring-standards.md](authoring-standards.md)).
 
 3. **Entry point.** Follow the existing vault's entry-point convention. For a
    new vault, `wiki/quickstart.md` gives an overview, links, and a `## Backlog`.
@@ -61,7 +59,7 @@ Other optional Obsidian plugins are described in
    instead. Repair invalid changed pages
    before publishing their batch. The vault's sync owner (Obsidian Git by default) owns version control.
 
-6. **Cleanup.** Delete any temporary `_plan.md`. Run the Coverage Self-Check in
+6. **Finish.** Run the Coverage Self-Check in
    [authoring-standards.md](authoring-standards.md). Leave backlog in
    quickstart.md.
 

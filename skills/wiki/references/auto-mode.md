@@ -15,9 +15,9 @@ provide web search, web fetching, or source capture.
    canonical page; a new source or synthesis page is an ordinary curated wiki
    page, not an immutable source capture.
 
-Plan in proportion to the task. A temporary `wiki/_plan.md` can help with a
-multi-page investigation in a hook-guarded client; delete it before finishing. MCP-only agents cannot create or delete `_plan.md`; plan outside the vault. Follow the existing vault
-contract, [authoring standards](authoring-standards.md), and
+Plan in proportion to the task, in working context and never in the vault (see
+Planning Discipline in [authoring standards](authoring-standards.md)). Follow the
+existing vault contract, [authoring standards](authoring-standards.md), and
 [research discipline](research-discipline.md). Preserve contradictory evidence
 and cite only sources actually inspected. Ask before expanding the topic or
 making destructive changes.

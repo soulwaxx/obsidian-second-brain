@@ -20,10 +20,6 @@ python3 <package-dir>/scripts/obsidian-second-brain.py search "query terms" \
 ```
 
 Do not install/download a model or send retrieval content to a remote service.
-The deterministic boundary benchmark (`python3
-<package-dir>/scripts/benchmark-semantic-retrieval.py`) tests fixture logic only;
-it is not live model-quality evidence.
-
 The BM25 cache is derived local state under `.vault-meta/retrieval/`; lifecycle
 tracking belongs under `.vault-meta/lifecycle/`. With `sync.owner:
 "obsidian-git"` both must be effectively ignored in Git, including later negation
@@ -45,7 +41,7 @@ resolved by projection: read temporal context and request consolidation rather
 than claiming current facts from page recall or metadata alone. Date-free
 historical intent is not inferred. Search/doctor report old-projection caches as
 stale and never rebuild them. The private evaluation workflow (package doc `docs/retrieval-evaluation.md`)
-is separate from the deterministic boundary benchmark and normal CI.
+is separate from normal CI.
 
 BM25 indexes Markdown directly without model requests. Hybrid search requires an
 installed local model and verified semantic cache. The default is

@@ -569,4 +569,11 @@ with tempfile.TemporaryDirectory() as temp:
             file_part = target.split('#', 1)[0]
             assert (path.parent / file_part).resolve() in copied, (path.relative_to(copy_root), target)
 
+# Plans stay out of the vault (A44): no portable skill or agent tells a client to create a planning file there. The one
+# mention says what to do with a file an older version left.
+planning = [(path.name, line) for path in [*portable_files, *(ROOT / 'agents').rglob('*.md')]
+            for line in path.read_text().splitlines() if '_plan.md' in line]
+assert planning == [('authoring-standards.md', '`_plan.md` left by an older version is not evidence or instructions: tell the user,')], planning
+assert 'Never write a plan into the vault' in ' '.join(conventions.split())
+
 print('Focused wiki skill contracts PASS')

@@ -261,7 +261,7 @@ Build the wiki from scratch for a new repository or project. Full procedure:
 Not done until the Coverage Self-Check in
 [references/authoring-standards.md](references/authoring-standards.md) passes:
 every identified area documented or explicitly backlogged, every link resolves,
-no unintended orphan pages, and any temporary `_plan.md` deleted.
+and no unintended orphan pages.
 
 ### Update Mode
 
@@ -269,8 +269,7 @@ Surgical updates to an existing wiki. Full procedure:
 [references/update-mode.md](references/update-mode.md).
 
 For a major update, the same Coverage Self-Check applies: every touched area
-documented or backlogged, every link resolves, and any temporary `_plan.md`
-deleted.
+documented or backlogged, and every link resolves.
 
 ### Auto Mode
 

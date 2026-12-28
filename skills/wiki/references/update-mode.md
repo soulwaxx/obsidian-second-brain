@@ -8,11 +8,10 @@ Surgical updates to an existing wiki.
    backlog in the vault's entry-point page (see Entry Point & Documentation
    Layout in [authoring-standards.md](authoring-standards.md)).
 
-2. **Scope the change.** Build a proportional diff plan (in working context,
-   or a temporary `_plan.md` for a major update; see Planning Discipline in
-   [authoring-standards.md](authoring-standards.md)). Scope what changed with
-   Git Discipline in
-   [research-discipline.md](research-discipline.md)):
+2. **Scope the change.** Build a proportional diff plan in working context (see
+   Planning Discipline in [authoring-standards.md](authoring-standards.md)). Scope
+   what changed with Git Discipline in
+   [research-discipline.md](research-discipline.md):
 
    ```
    ## Diff Plan
@@ -40,9 +39,7 @@ Surgical updates to an existing wiki.
    merely to meet a page quota. If nothing meaningful changed in the wiki's
    domain, say the wiki is already current and do nothing.
 
-6. **Cleanup.** Delete any temporary `_plan.md` (an MCP-only agent keeps its
-   plan in working context; batch writes refuse `_plan.md`). On a major update, run the Coverage
-   Self-Check in [authoring-standards.md](authoring-standards.md). No-op is
+6. **Finish.** On a major update, run the Coverage Self-Check in [authoring-standards.md](authoring-standards.md). No-op is
    acceptable.
 
 For an explicitly selected local source whose page relationship is being

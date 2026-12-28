@@ -34,11 +34,7 @@ STEPS_BY_TARGET = {"0.3": ("status", "sources", "timestamps", "x-keys", "legacy-
 # Key renames and the version bump are always explicit; the default migration steps stay unchanged.
 DEFAULT_STEPS = {"0.3": ("status", "sources", "timestamps")}
 SCAN_DEADLINE = 600.0
-LABELS = {"statusOutOfVocabulary": "status outside draft/stable/deprecated", "legacySources": "legacy string sources",
-          "sourcesWithoutResource": "sources without resource", "naiveTimestamps": "timestamps without an offset",
-          "verifiedMissingByAt": "verified entries missing by/at", "fallbackOnlyPaths": "fallback-only paths",
-          "unprefixedExtensionKeys": "unprefixed extension keys", "nonConceptMarkdown": "non-concept .md files",
-          "unresolvedPaths": "unresolved path fields"}
+LABELS = {**LINT.UPGRADE_BLOCKING_LABELS, **LINT.UPGRADE_INFORMATIONAL_LABELS}
 
 
 class UpgradeError(Exception):
