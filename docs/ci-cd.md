@@ -14,6 +14,10 @@ check will not appear on branches that still use the old workflow files.
   PR is a draft: the matrix starts when the PR is marked ready, and converting
   it back to draft cancels an older run. The cheap required gate stays red when
   the matrix is skipped; a draft produces no release evidence. Merge groups use the same Linux matrix.
+  Each Python version runs as two parallel jobs: `core` runs the release, workflow and shell checks and
+  `npm run test:core`; `clients` runs `npm run test:clients`, the packed-runtime tests and the isolated
+  install. `npm test` runs both parts. Add a new test file to exactly one part, the one with more time left;
+  `tests/test_release_workflows.py` refuses a test in both parts or in no npm script. `CI passed` needs every job.
   Manual runs add macOS under a separate `Manual platform checks` gate and
   concurrency group. They cannot provide PR evidence or cancel PR CI. After installing the agent
   CLIs, CI requires the real Pi
@@ -24,7 +28,7 @@ check will not appear on branches that still use the old workflow files.
   Titles must not contain CI or release skip markers anywhere in the title, in
   any letter case. The title gate also refuses GitHub's CI skip aliases and the
   release analyzer's reversed word order and variants with extra whitespace.
-- After both OS jobs pass, PR CI records its repository, run/attempt, PR head,
+- After every matrix job passes, PR CI records its repository, run/attempt, PR head,
   base, tested commit, and Git tree in `verified-source-<attempt>`.
 - On a main push, `Release` requires a merged PR with successful latest PR CI.
   Its recorded tree must match the merged tree and its base must match the

@@ -45,7 +45,7 @@ assert set(checks['jobs']) == {'test', 'ci'}
 job = checks['jobs']['test']
 assert job['if'] == "github.event_name != 'pull_request' || !github.event.pull_request.draft"
 matrix = job['strategy']['matrix']
-assert set(matrix) == {'os', 'python-version'}
+assert set(matrix) == {'os', 'python-version', 'part'}
 # Only an independent manual run can wait for macOS capacity.
 assert "${{ github.event_name }}" in checks['concurrency']['group']
 assert matrix['os'] == """${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}"""
@@ -58,10 +58,36 @@ ci_python = next(step for step in job['steps'] if step.get('uses', '').startswit
 assert ci_python['with']['python-version'] == '${{ matrix.python-version }}'
 assert job['steps'][0]['with']['ref'] == '${{ github.sha }}'
 commands = '\n'.join(step.get('run', '') for step in job['steps'])
-for command in ('npm run release:check', 'npm test', 'npm run test:release', 'npm run test:package',
+for command in ('npm run release:check', 'npm run "test:$TEST_PART"', 'npm run test:release', 'npm run test:package',
                 'claude plugin validate .', 'bash tests/install-smoke.sh',
                 'shellcheck tests/install-smoke.sh', 'sha256sum --check --ignore-missing'):
     assert command in commands
+
+# The parts split the suite between parallel jobs: every test in exactly one part, every other check in one job.
+scripts = json.loads((root / 'package.json').read_text())['scripts']
+assert matrix['part'] == ['core', 'clients']
+assert scripts['test'] == ' && '.join(f'npm run test:{part}' for part in matrix['part'])
+suite = [command for part in matrix['part'] for command in scripts[f'test:{part}'].split(' && ')]
+assert len(suite) == len(set(suite)), 'A test runs in both parts'
+named = {name for script in scripts.values() for name in re.findall(r'tests/([\w.-]+)', script)}
+unlisted = {file.name for file in (root / 'tests').iterdir()
+            if re.fullmatch(r'test_.+\.py|.+[.-](?:test|contract)\.mjs', file.name)
+            and not re.match(r'release', file.name)} - named
+assert not unlisted, f'No npm script runs {sorted(unlisted)}'
+for step in job['steps']:
+    condition, run = step.get('if', ''), step.get('run', '')
+    if '$TEST_PART' in run:
+        assert not condition and step['env'] == {'TEST_PART': '${{ matrix.part }}'}
+    owner = re.match(r"matrix\.part == '(\w+)'(?: && runner\.os == 'Linux')?$", condition)
+    checks_source = any(text in run for text in ('npm run release:check', 'test:release', 'test:package', 'test:pi-runtime',
+                                                 'shellcheck tests', 'actionlint', 'npm audit', 'claude plugin validate'))
+    assert not checks_source or owner and owner[1] in matrix['part'], step.get('name')
+
+# A signing key in the user's Git config must never make a fixture repository wait for a prompt.
+for file in (root / 'tests').glob('release*.test.mjs'):
+    text = file.read_text()
+    for key in ('commit.gpgsign', 'tag.gpgsign'):
+        assert text.count('git("init"') == text.count(f'git("config", "{key}", "false")'), (file.name, key)
 
 mac_prerequisites = next(step for step in checks['jobs']['test']['steps']
                          if step.get('name') == 'Install system prerequisites (macOS)')

@@ -20,6 +20,7 @@ test("record and verify CLI checks a real squash tree through paginated APIs and
   git("config", "user.name", "CI test");
   git("config", "user.email", "ci@example.invalid");
   git("config", "commit.gpgsign", "false");
+  git("config", "tag.gpgsign", "false");
   fs.writeFileSync(path.join(work, "page.txt"), "base\n");
   git("add", ".");
   git("commit", "-m", "fix: base");

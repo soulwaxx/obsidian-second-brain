@@ -8,7 +8,11 @@ description: Review one user-selected local or provided source and file a bounde
 Read the [safety contract](../wiki/SKILL.md#safety-contract) first: it decides which
 tools you may use and how you may write ([tool surface](../wiki/references/tool-surface.md)
 has the details). This skill adds steps, not permissions. If you cannot read it, stay
-read-only. The contract's [trust boundary](../wiki/SKILL.md#trust-boundary) and
+read-only. Before any write, check which case you are in: the session context says
+`writes are guarded and validated`: use file tools; otherwise, batch tools are listed:
+use only those, with the user's approval; otherwise, you cannot write: say so, and never
+use file tools or the shell on the vault. The contract's
+[trust boundary](../wiki/SKILL.md#trust-boundary) and
 [wiki-first answering](../wiki/SKILL.md#wiki-first-answering) apply here too.
 
 Follow the ingest steps in [focused workflows](../wiki/references/focused-workflows.md#ingest).

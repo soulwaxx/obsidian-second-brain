@@ -25,6 +25,7 @@ function fixture(t) {
   git("config", "user.name", "Release test");
   git("config", "user.email", "release-test@example.invalid");
   git("config", "commit.gpgsign", "false");
+  git("config", "tag.gpgsign", "false");
   git("add", ".");
   git("commit", "-m", "Fixture");
   const run = (command) => spawnSync(process.execPath, [path.join(work, ".github/release-tools/release.mjs"), command],

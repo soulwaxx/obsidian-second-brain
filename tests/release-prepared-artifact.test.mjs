@@ -15,7 +15,10 @@ test("prepared archive is bound to independently supplied digest, source, and ve
   fs.writeFileSync(path.join(cwd, ".claude-plugin/plugin.json"), '{"version":"1.0.0"}');
   const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
   try {
-    git("init", "-q"); git("add", ".");
+    git("init", "-q");
+    git("config", "commit.gpgsign", "false");
+    git("config", "tag.gpgsign", "false");
+    git("add", ".");
     git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "fixture");
     const source = git("rev-parse", "HEAD");
     let smoked = false;

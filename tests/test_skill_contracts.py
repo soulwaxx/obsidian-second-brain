@@ -540,6 +540,9 @@ for name in SKILLS:
     flat = ' '.join(pointer.split())
     assert flat.startswith('Read the [safety contract](../wiki/SKILL.md#safety-contract) first'), name
     for clause in ('tool-surface.md', 'adds steps, not permissions', 'If you cannot read it, stay read-only.',
+                   'Before any write, check which case you are in: the session context says `writes are guarded and validated`: '
+                   'use file tools; otherwise, batch tools are listed: use only those, with the user\'s approval; otherwise, '
+                   'you cannot write: say so, and never use file tools or the shell on the vault.',
                    '../wiki/SKILL.md#trust-boundary', '../wiki/SKILL.md#wiki-first-answering'):
         assert clause in flat, (name, clause)
     for rule in ('MCP-only', 'hook-guarded', 'wiki_batch', 'omp', '`PATH`', 'log.md', 'Obsidian Git-owned', 'planHash', 'file or shell tools'):
