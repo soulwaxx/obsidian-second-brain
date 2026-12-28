@@ -22,15 +22,22 @@ if [ "${1:-}" = --versions ]; then
   for python in $pythons; do echo "PYTHON_VERSION=$python"; done
   exit
 fi
-[ "$#" -eq 0 ] || pythons=$*
+if [ "$#" -gt 0 ]; then
+  for python in "$@"; do
+    [[ "$python" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "container: not a Python version: '$python'" >&2; exit 2; }
+  done
+  pythons=$*
+fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/image"
 cp tests/container.Dockerfile "$work/image/Dockerfile"
 cp .github/requirements-ci.txt "$work/image/"
-# A deleted but still tracked file is listed by Git and must not stop the copy.
+# A deleted but still tracked file is listed by Git and must not stop the copy. A name ending in "/" is a
+# nested repository or worktree: copying it would include files that its own rules ignore.
 git ls-files -z --cached --others --exclude-standard | while IFS= read -r -d '' file; do
+  case $file in */) echo "container: skipping nested repository $file" >&2; continue ;; esac
   if [ -e "$file" ] || [ -L "$file" ]; then printf '%s\0' "$file"; fi
 done > "$work/files"
 COPYFILE_DISABLE=1 tar --null -T "$work/files" -cf "$work/source.tar"
@@ -38,7 +45,7 @@ COPYFILE_DISABLE=1 tar --null -T "$work/files" -cf "$work/source.tar"
 for python in $pythons; do
   echo "== Linux container, Python $python"
   image=obsidian-second-brain-checks:$python
-  "$engine" build --tag "$image" --build-arg "NODE_VERSION=$node" --build-arg "PYTHON_VERSION=$python" \
+  "$engine" build --pull --tag "$image" --build-arg "NODE_VERSION=$node" --build-arg "PYTHON_VERSION=$python" \
     --build-arg "NPM_VERSION=$npm" --build-arg "PI_VERSION=$pi" --build-arg "CLAUDE_VERSION=$claude" "$work/image"
   "$engine" run --rm --interactive --init "$image" bash -euo pipefail -c '
     tar -xf -

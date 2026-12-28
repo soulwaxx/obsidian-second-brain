@@ -84,6 +84,10 @@ for command in ('npm run release:check', 'npm run test:release', 'npm test', 'np
                 'npm run test:pi-runtime -- --require-runtime', 'node tests/claude-effort-contract.mjs',
                 'claude plugin validate .', 'bash tests/install-smoke.sh', 'shellcheck tests/install-smoke.sh'):
     assert command in container, command
+for arguments in ([''], ['3.14', ''], ['--help']):
+    refused = subprocess.run(['bash', 'tests/container.sh', *arguments], cwd=root, capture_output=True,
+                             env={**os.environ, 'CONTAINER_ENGINE': 'true'})
+    assert refused.returncode == 2, 'a run without a valid Python version must not report success'
 versions = subprocess.run(['bash', 'tests/container.sh', '--versions'], cwd=root, check=True,
                           capture_output=True, text=True).stdout.split()
 step_env = {key: value for step in job['steps'] for key, value in step.get('env', {}).items()}

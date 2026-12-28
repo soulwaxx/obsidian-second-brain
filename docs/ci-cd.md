@@ -23,8 +23,8 @@ check will not appear on branches that still use the old workflow files.
   `tests/run-shard.mjs` splits the `test` script of `package.json`, plus the
   packed-runtime checks, so that every entry runs in exactly one shard;
   `tests/test_release_workflows.py` verifies this. Add a test to the `test`
-  script and it is sharded automatically. Each job log ends with the time per
-  entry. GitHub's free plan runs at most 5 macOS jobs at once. Two shards make
+  script and it is sharded automatically. After a shard passes, the test step
+  prints the time per entry. GitHub's free plan runs at most 5 macOS jobs at once. Two shards make
   4, so one PR never waits for its own jobs, but two PRs can wait for each other.
 - `PR metadata` validates Conventional Commit titles. Title/body edits run only
   this inexpensive workflow, without cancelling or restarting the code checks.
@@ -222,7 +222,8 @@ It copies tracked and new files into a container and runs the checks there as an
 ordinary user. It never changes the checkout. Node, npm, agent CLI and Python
 versions come from the CI workflow. `CONTAINER_ENGINE=podman` selects Podman.
 The container uses the host's processor type, so on an Apple silicon Mac it
-tests ARM Linux, while CI tests x86-64. It leaves out the workflow lint and the
+tests ARM Linux, while CI tests x86-64. It uses Debian instead of Ubuntu and
+installs the agent CLIs before the tests, not after them. It leaves out the workflow lint and the
 dependency audit, which stay in CI. A local pass is not release evidence:
 publishing accepts only a successful PR run on GitHub.
 

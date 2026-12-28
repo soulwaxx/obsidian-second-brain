@@ -17,7 +17,7 @@ export function shard(list, index, total) {
   return list.filter((_, position) => position % total === index - 1);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(process.argv[2] ?? "");
   const [index, total] = match ? [Number(match[1]), Number(match[2])] : [];
   if (!match || index > total || process.argv.length !== 3) {

@@ -16,6 +16,7 @@ test("prepared archive is bound to independently supplied digest, source, and ve
   const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
   try {
     git("init", "-q"); git("add", ".");
+    git("config", "commit.gpgsign", "false");
     git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "fixture");
     const source = git("rev-parse", "HEAD");
     let smoked = false;

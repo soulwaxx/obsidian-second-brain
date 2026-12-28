@@ -87,7 +87,7 @@ jobs:
       - name: Shell checks
         run: |
           bash -n hooks/wiki-session.sh tests/install-smoke.sh
-          shellcheck tests/install-smoke.sh
+          shellcheck tests/install-smoke.sh tests/container.sh
       # Static manifest/lockfile guards run first so drift fails with a readable message.
       - name: Release configuration checks
         run: npm run release:check && npm run test:release

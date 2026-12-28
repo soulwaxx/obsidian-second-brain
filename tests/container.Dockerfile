@@ -19,6 +19,6 @@ RUN npm install --global "npm@${NPM_VERSION}" --ignore-scripts --no-fund \
 COPY requirements-ci.txt /tmp/requirements-ci.txt
 RUN python -m pip install --no-cache-dir --requirement /tmp/requirements-ci.txt
 # Permission tests need an ordinary user: root ignores file modes.
-RUN useradd --create-home tester
+RUN useradd --create-home tester && install -d -o tester -g tester /home/tester/repo
 USER tester
 WORKDIR /home/tester/repo
