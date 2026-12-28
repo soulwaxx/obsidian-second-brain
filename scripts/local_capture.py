@@ -13,11 +13,13 @@ from typing import Any
 from urllib.parse import quote
 
 BATCH = load_source("local_capture_batch", str(Path(__file__).with_name("wiki_batch.py")))
+ADAPTERS = load_source("local_capture_adapters", str(Path(__file__).with_name("source_adapters.py")))
 MAX_SOURCES = 20
 MAX_SOURCE_BYTES = 1_048_576
 MAX_TOTAL_BYTES = 4_194_304
 MAX_LINKED_PAGES = 50
 MAX_LINKED_PAGE_BYTES = 16_777_216
+MAX_LISTED_EARLIER = 20
 SOURCE_ROOT = PurePosixPath(".raw/agent-captures")
 SAFE_HASH = re.compile(r"[a-f0-9]{64}\Z")
 
@@ -43,7 +45,7 @@ def _selected_source(path: Path) -> tuple[Path, bytes]:
             if current.is_symlink():
                 raise CaptureError("source selection traverses a symlink")
         except OSError as exc:
-            raise CaptureError(f"cannot inspect source selection: {exc}") from exc
+            raise CaptureError(f"cannot inspect source selection: {exc.strerror}") from exc
     try:
         info = absolute.lstat()
         if not stat.S_ISREG(info.st_mode):
@@ -55,13 +57,10 @@ def _selected_source(path: Path) -> tuple[Path, bytes]:
         if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
             raise CaptureError("source changed while it was being captured")
     except OSError as exc:
-        raise CaptureError(f"cannot read selected source: {exc}") from exc
+        # strerror only: the full message would repeat the private source path.
+        raise CaptureError(f"cannot read selected source: {exc.strerror}") from exc
     if b"\x00" in data:
         raise CaptureError("binary/NUL-containing sources are not supported")
-    try:
-        data.decode("utf-8", errors="strict")
-    except UnicodeDecodeError as exc:
-        raise CaptureError("source must be valid UTF-8 text") from exc
     return absolute, data
 
 
@@ -152,9 +151,14 @@ def _record(source: Path, data: bytes, page_hashes: list[tuple[str, str]]) -> tu
     return payload_path, data, record_path, _render_record(identity, content_hash, pages)
 
 
-def prepare(vault: Path, sources: list[Path], pages: list[str] | None = None) -> dict[str, Any]:
+def prepare(vault: Path, sources: list[Path], pages: list[str] | None = None,
+            adapter: str | None = None, fields: tuple[str, ...] = ()) -> dict[str, Any]:
     """Create a deterministic batch plan input without disclosing source paths."""
     vault = Path(vault).resolve(strict=True)
+    if adapter is not None and adapter not in ADAPTERS.ADAPTERS:
+        raise CaptureError("unknown source adapter")
+    if fields and adapter != "structured":
+        raise CaptureError("--field requires the structured adapter")
     if not sources or len(sources) > MAX_SOURCES:
         raise CaptureError(f"select between 1 and {MAX_SOURCES} local text sources")
     if len(set(map(str, sources))) != len(sources):
@@ -163,6 +167,24 @@ def prepare(vault: Path, sources: list[Path], pages: list[str] | None = None) ->
     total = sum(len(data) for _, data in selected)
     if total > MAX_TOTAL_BYTES:
         raise CaptureError(f"selected sources exceed the {MAX_TOTAL_BYTES}-byte total limit")
+    captured = []
+    for number, (source, data) in enumerate(selected, 1):
+        report = None
+        if adapter is None:
+            try:
+                data.decode("utf-8", errors="strict")
+            except UnicodeDecodeError as exc:
+                raise CaptureError("source must be valid UTF-8 text") from exc
+        else:
+            try:
+                data, report = ADAPTERS.convert(adapter, data, suffix=source.suffix, fields=tuple(fields),
+                                                limit=MAX_SOURCE_BYTES)
+            except ADAPTERS.AdapterError as exc:
+                raise CaptureError(f"selected source {number}: {exc}") from None
+        captured.append((source, data, report))
+    total = sum(len(data) for _, data, _ in captured)
+    if total > MAX_TOTAL_BYTES:
+        raise CaptureError(f"converted sources exceed the {MAX_TOTAL_BYTES}-byte total limit")
     selected_pages = sorted(set(pages or []))
     if len(selected_pages) > MAX_LINKED_PAGES:
         raise CaptureError(f"select no more than {MAX_LINKED_PAGES} linked wiki pages")
@@ -170,7 +192,7 @@ def prepare(vault: Path, sources: list[Path], pages: list[str] | None = None) ->
     operations = []
     identities = []
     pairs = []
-    for source, data in selected:
+    for source, data, report in captured:
         payload_path, payload, record_path, record = _record(source, data, page_hashes)
         identity = {"identityHash": sha(str(source).encode("utf-8")), "contentHash": sha(data), "size": len(data)}
         pair_operations = [
@@ -178,7 +200,7 @@ def prepare(vault: Path, sources: list[Path], pages: list[str] | None = None) ->
             {"path": record_path, "expectedHash": None, "content": record.decode("utf-8")},
         ]
         identities.append(identity)
-        pairs.append({"source": identity, "operations": pair_operations})
+        pairs.append({"source": identity, "operations": pair_operations, "adapter": report})
         operations.extend(pair_operations)
     unique_operations = {}
     folded_paths = set()
@@ -246,6 +268,26 @@ def _parse_completed_reference(record: bytes, candidate_name: str, content_hash:
         return False
 
 
+def _completed_record(root: Path, name: str, content_hash: str, history: list[dict[str, Any]]) -> bool:
+    """True when this record and its payload are intact and both have completed publication history."""
+    record_path = f"{SOURCE_ROOT.as_posix()}/{name}"
+    try:
+        record = _read_target(root, record_path)
+        if record is None or not _parse_completed_reference(record, name, content_hash):
+            return False
+        payload_path = f"{SOURCE_ROOT.as_posix()}/{content_hash}.txt"
+        payload = _read_target(root, payload_path)
+    except (CaptureError, OSError):
+        return False
+    if payload is None or BATCH.sha(payload) != content_hash:
+        return False
+    record_hash = BATCH.sha(record)
+    return (any(journal["phase"] == "complete" and journal["targets"].get(record_path) == record_hash
+                for journal in history)
+            and any(journal["phase"] == "complete" and journal["targets"].get(payload_path) == content_hash
+                    for journal in history))
+
+
 def _has_completed_payload_reference(root: Path, content_hash: str,
                                      history: list[dict[str, Any]] | None = None) -> bool:
     capture_root = root / SOURCE_ROOT.as_posix()
@@ -255,30 +297,27 @@ def _has_completed_payload_reference(root: Path, content_hash: str,
         if (capture_root.parent.is_symlink() or capture_root.is_symlink()
                 or not capture_root.is_dir()):
             return False
-        for candidate in sorted(capture_root.glob("*.md")):
-            try:
-                record = _read_target(root, f"{SOURCE_ROOT.as_posix()}/{candidate.name}")
-            except (CaptureError, OSError):
-                continue
-            if record is None or not _parse_completed_reference(record, candidate.name, content_hash):
-                continue
-            record_path = f"{SOURCE_ROOT.as_posix()}/{candidate.name}"
-            record_hash = BATCH.sha(record)
-            payload_path = f"{SOURCE_ROOT.as_posix()}/{content_hash}.txt"
-            payload = _read_target(root, payload_path)
-            if payload is None or BATCH.sha(payload) != content_hash:
-                continue
-            record_published = any(journal["phase"] == "complete"
-                                   and journal["targets"].get(record_path) == record_hash
-                                   for journal in history)
-            payload_published = any(journal["phase"] == "complete"
-                                    and journal["targets"].get(payload_path) == content_hash
-                                    for journal in history)
-            if record_published and payload_published:
-                return True
+        return any(_completed_record(root, candidate.name, content_hash, history)
+                   for candidate in sorted(capture_root.glob("*.md")))
     except (OSError, BATCH.BatchError):
         return False
-    return False
+
+
+def _earlier_contents(root: Path, identity: str, content_hash: str,
+                      history: list[dict[str, Any]]) -> list[str]:
+    """Other content hashes with a verified completed record for this source identity (no order implied)."""
+    published = {path for journal in history if journal["phase"] == "complete" for path in journal["targets"]}
+    found = []
+    # A record's name is derived from identity and content, so only published payloads can name one:
+    # no other source's record is opened.
+    for path in published:
+        other = PurePosixPath(path).stem
+        if not path.endswith(".txt") or other == content_hash or not SAFE_HASH.fullmatch(other):
+            continue
+        name = sha((identity + ":" + other).encode("ascii")) + ".md"
+        if f"{SOURCE_ROOT.as_posix()}/{name}" in published and _completed_record(root, name, other, history):
+            found.append(other)
+    return sorted(found)
 
 
 def _read_target(root: Path, path: str) -> bytes | None:
@@ -317,9 +356,12 @@ def _identity_history(root: Path, record_path: str, expected_record_hash: str,
     return matches
 
 
-def _review(vault: Path, sources: list[Path], config: Path, pages: list[str] | None = None) -> dict[str, Any]:
+def _review(vault: Path, sources: list[Path], config: Path, pages: list[str] | None = None,
+            adapter: str | None = None, fields: tuple[str, ...] = (), show_text: bool = False) -> dict[str, Any]:
     BATCH.require_valid_config(config)
-    prepared = prepare(vault, sources, pages)
+    if show_text and adapter is None:
+        raise CaptureError("showing the stored text requires an adapter")
+    prepared = prepare(vault, sources, pages, adapter, fields)
     root = Path(vault).resolve(strict=True)
     try:
         history = BATCH.source_capture_history(root)
@@ -327,6 +369,7 @@ def _review(vault: Path, sources: list[Path], config: Path, pages: list[str] | N
         raise CaptureError(f"cannot verify source-capture publication history: {exc}") from exc
     missing = []
     pair_states = []
+    summaries = []
     for pair in prepared["pairs"]:
         operations = pair["operations"]
         payload_op, record_op = operations
@@ -353,6 +396,18 @@ def _review(vault: Path, sources: list[Path], config: Path, pages: list[str] | N
             state = "reused"
         else:
             raise CaptureError("unverified immutable payload without completed source reference")
+        earlier = _earlier_contents(root, pair["source"]["identityHash"], pair["source"]["contentHash"], history)
+        # Every branch above has verified publication: an existing record is this exact capture, and an
+        # existing payload without it is referenced by another source's completed record.
+        summary = {**pair["source"],
+                   "submission": ("identical" if record_actual is not None else "changed" if earlier
+                                  else "same-content" if payload_actual is not None else "new"),
+                   "earlierContentCount": len(earlier), "earlierContentHashes": earlier[:MAX_LISTED_EARLIER]}
+        if pair["adapter"]:
+            summary["adapter"] = pair["adapter"]
+        if show_text:
+            summary["text"] = payload_op["content"]
+        summaries.append(summary)
         pair_states.append({
             "identityHash": pair["source"]["identityHash"],
             "contentHash": pair["source"]["contentHash"],
@@ -389,7 +444,7 @@ def _review(vault: Path, sources: list[Path], config: Path, pages: list[str] | N
         "targets": targets,
         "sourceCount": len(prepared["sources"]),
         "sourceBytes": prepared["totalBytes"],
-        "sources": prepared["sources"],
+        "sources": summaries,
         "linkedPageCount": prepared["pageCount"],
         "linkedPageHashes": [digest for _, digest in prepared["pageHashes"]],
     }
@@ -398,19 +453,21 @@ def _review(vault: Path, sources: list[Path], config: Path, pages: list[str] | N
     return {"result": result, "bundle": missing_bundle, "batchPlan": batch_plan}
 
 
-def inspect(vault: Path, sources: list[Path], config: Path, pages: list[str] | None = None) -> dict[str, Any]:
-    return _review(vault, sources, config, pages)["result"]
+def inspect(vault: Path, sources: list[Path], config: Path, pages: list[str] | None = None,
+            *, adapter: str | None = None, fields: tuple[str, ...] = (), show_text: bool = False) -> dict[str, Any]:
+    return _review(vault, sources, config, pages, adapter, fields, show_text)["result"]
 
 
-def apply(vault: Path, sources: list[Path], config: Path, plan_hash: str, pages: list[str] | None = None) -> dict[str, Any]:
+def apply(vault: Path, sources: list[Path], config: Path, plan_hash: str, pages: list[str] | None = None,
+          *, adapter: str | None = None, fields: tuple[str, ...] = ()) -> dict[str, Any]:
     BATCH.require_valid_config(config)
-    reviewed = _review(vault, sources, config, pages)
+    reviewed = _review(vault, sources, config, pages, adapter, fields)
     result = reviewed["result"]
     if result["planHash"] != plan_hash:
         raise CaptureError("capture approval hash does not match current sources, links, targets, or config")
     if result["noop"]:
-        return {"noop": True, "planHash": plan_hash, "targets": result["targets"]}
+        return {"noop": True, "planHash": plan_hash, "targets": result["targets"], "sources": result["sources"]}
     batch_plan = reviewed["batchPlan"]
     applied = BATCH.apply(vault, reviewed["bundle"], config, batch_plan["planHash"], "source-capture")
     return {**applied, "planHash": plan_hash, "sourceCount": result["sourceCount"],
-            "sourceBytes": result["sourceBytes"], "targets": result["targets"]}
+            "sourceBytes": result["sourceBytes"], "targets": result["targets"], "sources": result["sources"]}

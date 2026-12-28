@@ -301,6 +301,8 @@ CLI-only `evidence identity|impact|trace|explain|neighbors|premises` reports ins
 
 `obsidian-second-brain export` copies selected pages into a new directory outside the vault. It shows a preview with dependency and retrieval-policy warnings first, and writes only the plan you confirm. See [export selected pages](docs/export.md).
 
+`capture-inspect` says whether a selected source is new, already captured, or changed since the last capture. `--adapter eml|chat|structured` stores a selected email, chat JSON or CSV/JSON file as bounded plain text. See [source capture and adapters](docs/source-adapters.md).
+
 To keep a page out of retrieval, add `x-osb-retrieval: no-recall`, `no-search` or `withdrawn` to its frontmatter. This controls what the package returns; it is not access control and does not erase anything. See [retrieval policy](docs/retrieval-policy.md).
 
 For a read-only advisory structural report, run `obsidian-second-brain maintenance --vault "$VAULT" --json` through the CLI; it is not an MCP or Pi tool. Review findings rather than treating them as automatic edits. Prefer consolidating current knowledge in canonical pages over appending unbounded dated updates. Explicit, reviewed opt-in frontmatter corrections are part of the existing `okf-upgrade` workflow, never automatic. See [maintenance](docs/maintenance.md) and [frontmatter corrections](docs/maintenance-autofix.md).

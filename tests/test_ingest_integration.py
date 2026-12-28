@@ -95,6 +95,37 @@ class IngestIntegrationTests(unittest.TestCase):
         self.assertNotEqual(denied.returncode, 0)
         self.assertFalse((self.vault / ".raw/agent-captures/not-authorized.txt").exists())
 
+    def test_adapter_capture_cli_previews_applies_and_reports_resubmission(self):
+        self.source = self.root / "people.csv"
+        self.source.write_bytes(b"name,email\nAnn,ann@example.test\n")
+        selected = ("--source", self.source, "--adapter", "structured", "--field", "name")
+        preview = self.cli("capture-inspect", *selected, "--show-text", "--json")
+        self.assertEqual(preview.returncode, 0, preview.stderr + preview.stdout)
+        self.assertNotIn("ann@example.test", preview.stdout)
+        self.assertNotIn(str(self.source), preview.stdout)
+        plan = json.loads(preview.stdout)
+        self.assertEqual(plan["sources"][0]["submission"], "new")
+        self.assertTrue(plan["sources"][0]["text"].endswith("\n\nrecord 1\n  name: Ann\n"))
+        self.assertFalse((self.vault / ".raw").exists())
+        applied = self.cli("capture-apply", *selected, "--plan-hash", plan["planHash"], "--json")
+        self.assertEqual(applied.returncode, 0, applied.stderr + applied.stdout)
+        self.assertEqual((self.vault / plan["targets"][0]).read_text(encoding="utf-8"), plan["sources"][0]["text"])
+        again = self.cli("capture-inspect", *selected, "--json")
+        self.assertEqual(json.loads(again.stdout)["sources"][0]["submission"], "identical")
+        self.assertNotIn("text", json.loads(again.stdout)["sources"][0])
+        self.source.write_bytes(b"name,email\nAnn,other@example.test\n")
+        changed = self.cli("capture-inspect", *selected, "--json")
+        self.assertEqual(json.loads(changed.stdout)["sources"][0]["submission"], "changed")
+        refused = self.cli("capture-inspect", "--source", self.source, "--adapter", "eml", "--json")
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("not an email", json.loads(refused.stdout)["error"])
+        for misuse in (("capture-inspect", "--source", self.source, "--show-text"),
+                       ("capture-apply", *selected, "--show-text"),
+                       ("search", "term", "--adapter", "eml"),
+                       ("doctor", "--field", "name")):
+            with self.subTest(command=misuse[0]):
+                self.assertEqual(self.cli(*misuse, "--json").returncode, 2)
+
     def test_observation_cli_inspects_and_publishes_selected_source_records(self):
         selection = self.root / "selection.json"
         selection.write_text(json.dumps({"version": 1, "rootId": "research", "assetId": "asset-notes",

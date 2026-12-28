@@ -499,6 +499,144 @@ class LocalCaptureTests(unittest.TestCase):
         self.assertIn(r"wiki/Name \[draft\]#part|alias^.md", rendered)
         self.assertIn("Name%20%5Bdraft%5D%23part%7Calias%5E.md", rendered)
 
+    def capture(self, source):
+        review = MODULE.inspect(self.vault, [source], self.config)
+        return MODULE.apply(self.vault, [source], self.config, review["planHash"])
+
+    def submission(self, source):
+        item = MODULE.inspect(self.vault, [source], self.config)["sources"][0]
+        return item["submission"], item["earlierContentCount"], item["earlierContentHashes"]
+
+    def interrupt(self, source):
+        review = MODULE.inspect(self.vault, [source], self.config)
+        with mock.patch.object(MODULE.BATCH, "_publish", side_effect=MODULE.BATCH.BatchError("interrupted")):
+            with self.assertRaises(MODULE.BATCH.BatchError):
+                MODULE.apply(self.vault, [source], self.config, review["planHash"])
+
+    def test_submission_new_identical_changed_and_a_revert(self):
+        first = self.source.read_bytes()
+        review = MODULE.inspect(self.vault, [self.source], self.config)
+        self.assertEqual(self.submission(self.source), ("new", 0, []))
+        applied = MODULE.apply(self.vault, [self.source], self.config, review["planHash"])
+        self.assertEqual(applied["sources"][0]["submission"], "new")
+        self.assertEqual(self.submission(self.source), ("identical", 0, []))
+        # The classification is not part of the plan hash, so the first approval still replays as a no-op.
+        replay = MODULE.apply(self.vault, [self.source], self.config, review["planHash"])
+        self.assertEqual((replay["noop"], replay["sources"][0]["submission"]), (True, "identical"))
+        capture_root = self.vault / ".raw/agent-captures"
+        kept = {path: path.read_bytes() for path in capture_root.iterdir()}
+        self.source.write_bytes(b"second revision\n")
+        self.assertEqual(self.submission(self.source), ("changed", 1, [MODULE.sha(first)]))
+        self.assertEqual(self.capture(self.source)["sources"][0]["submission"], "changed")
+        self.assertEqual({path: path.read_bytes() for path in kept}, kept)
+        self.assertEqual(self.submission(self.source), ("identical", 1, [MODULE.sha(first)]))
+        self.source.write_bytes(first)
+        result = MODULE.inspect(self.vault, [self.source], self.config)
+        self.assertTrue(result["noop"])
+        self.assertEqual(self.submission(self.source), ("identical", 1, [MODULE.sha(b"second revision\n")]))
+        self.assertNotIn(str(self.source), json.dumps(result))
+
+    def test_submission_same_content_from_another_path_and_changed_takes_precedence(self):
+        second = self.root / "second.txt"
+        second.write_bytes(self.source.read_bytes())
+        # Two new paths in one selection: neither has been captured yet.
+        both = MODULE.inspect(self.vault, [self.source, second], self.config)
+        self.assertEqual([item["submission"] for item in both["sources"]], ["new", "new"])
+        self.capture(self.source)
+        self.assertEqual(self.submission(second), ("same-content", 0, []))
+        second.write_bytes(b"own earlier revision\n")
+        self.capture(second)
+        second.write_bytes(self.source.read_bytes())
+        self.assertEqual(self.submission(second), ("changed", 1, [MODULE.sha(b"own earlier revision\n")]))
+
+    def test_only_verified_completed_captures_count_as_earlier_revisions(self):
+        first = self.source.read_bytes()
+        self.capture(self.source)
+        capture_root = self.vault / ".raw/agent-captures"
+        record = next(capture_root.glob("*.md"))
+        payload = capture_root / f"{MODULE.sha(first)}.txt"
+        history = MODULE.BATCH.source_capture_history(self.vault)
+        self.source.write_bytes(b"later revision\n")
+        self.assertEqual(self.submission(self.source)[0], "changed")
+        for target in (record, payload):
+            original = target.read_bytes()
+            target.write_bytes(original + b"edited\n")
+            with self.subTest(drifted=target.suffix):
+                self.assertEqual(self.submission(self.source), ("new", 0, []))
+            target.write_bytes(original)
+        payload_name = f".raw/agent-captures/{payload.name}"
+        record_name = f".raw/agent-captures/{record.name}"
+        for name, broken in (
+            ("unfinished", [{**history[0], "phase": "finalizing"}]),
+            ("record not published", [{**history[0], "targets": {payload_name: history[0]["targets"][payload_name]}}]),
+            ("payload not published", [{**history[0], "targets": {record_name: history[0]["targets"][record_name]}}]),
+            ("other record bytes published", [{**history[0], "targets": {**history[0]["targets"], record_name: "0" * 64}}]),
+        ):
+            with self.subTest(name), mock.patch.object(MODULE.BATCH, "source_capture_history", return_value=broken):
+                self.assertEqual(self.submission(self.source), ("new", 0, []))
+        unfinished_record = {**history[0], "phase": "finalizing",
+                             "targets": {record_name: history[0]["targets"][record_name]}}
+        published_payload = {**history[0], "targets": {payload_name: history[0]["targets"][payload_name]}}
+        with mock.patch.object(MODULE.BATCH, "source_capture_history", return_value=[unfinished_record, published_payload]):
+            self.assertEqual(self.submission(self.source), ("new", 0, []))
+            other = self.root / "other.txt"
+            other.write_bytes(first)
+            with self.assertRaisesRegex(MODULE.CaptureError, "unverified"):
+                self.submission(other)
+        # A record that is not in canonical form does not count, whatever the journals say.
+        original = record.read_bytes()
+        record.write_bytes(original + b"edited\n")
+        rewritten = [{**history[0], "targets": {**history[0]["targets"], record_name: MODULE.sha(record.read_bytes())}}]
+        with mock.patch.object(MODULE.BATCH, "source_capture_history", return_value=rewritten):
+            self.assertEqual(self.submission(self.source), ("new", 0, []))
+        record.write_bytes(original)
+        # Files without any journal are not evidence of an earlier submission.
+        for journal in (self.vault / ".vault-meta/lifecycle/batches").glob("*.json"):
+            journal.unlink()
+        self.assertEqual(self.submission(self.source), ("new", 0, []))
+
+    def test_failed_and_rolled_back_revisions_do_not_count_and_corrupt_history_refuses(self):
+        first = self.source.read_bytes()
+        self.capture(self.source)
+        self.source.write_bytes(b"failed revision\n")
+        self.interrupt(self.source)
+        with self.assertRaisesRegex(MODULE.CaptureError, "unfinished"):
+            self.submission(self.source)
+        self.source.write_bytes(b"third revision\n")
+        self.assertEqual(self.submission(self.source), ("changed", 1, [MODULE.sha(first)]))
+        failed = next(item for item in MODULE.BATCH.source_capture_history(self.vault) if item["phase"] != "complete")
+        MODULE.BATCH.rollback(self.vault, failed["batchId"], self.config)
+        self.assertEqual(self.submission(self.source), ("changed", 1, [MODULE.sha(first)]))
+        self.source.write_bytes(b"failed revision\n")
+        self.assertEqual(self.submission(self.source), ("changed", 1, [MODULE.sha(first)]))
+        next((self.vault / ".vault-meta/lifecycle/batches").glob("*.json")).write_text("{corrupt", encoding="utf-8")
+        with self.assertRaisesRegex(MODULE.CaptureError, "history"):
+            self.submission(self.source)
+
+    def test_earlier_content_list_is_bounded_and_counted(self):
+        digests = []
+        for number in range(3):
+            self.source.write_bytes(f"revision {number}\n".encode())
+            digests.append(MODULE.sha(self.source.read_bytes()))
+            self.capture(self.source)
+        self.source.write_bytes(b"newest\n")
+        with mock.patch.object(MODULE, "MAX_LISTED_EARLIER", 2):
+            self.assertEqual(self.submission(self.source), ("changed", 3, sorted(digests)[:2]))
+
+    def test_plan_hash_without_an_adapter_covers_only_what_it_did_before(self):
+        review = MODULE.inspect(self.vault, [self.source], self.config, ["wiki/topic.md"])
+        prepared = MODULE.prepare(self.vault, [self.source], ["wiki/topic.md"])
+        self.assertEqual(set(prepared["sources"][0]), {"identityHash", "contentHash", "size"})
+        expected = {
+            "version": 1, "vault": str(self.vault), "config": MODULE.BATCH.config_identity(self.config),
+            "sources": prepared["sources"],
+            "pageHashes": [{"path": "wiki/topic.md", "sha256": MODULE.sha(self.page.read_bytes())}],
+            "pairs": [{**{key: prepared["sources"][0][key] for key in ("identityHash", "contentHash")},
+                       "targets": [{"path": op["path"], "contentHash": MODULE.sha(op["content"].encode())}
+                                   for op in prepared["operations"]]}],
+        }
+        self.assertEqual(review["planHash"], MODULE.BATCH.sha(MODULE.BATCH.canonical_json(expected)))
+
     def test_cli_capture_inspect_and_apply_use_explicit_source_and_exact_approval(self):
         env = {"PATH": __import__("os").environ["PATH"], "HOME": str(self.root), "OBSIDIAN_AGENT_CONFIG": str(self.config)}
         inspected = subprocess.run([sys.executable, str(CLI), "capture-inspect", "--source", str(self.source),
