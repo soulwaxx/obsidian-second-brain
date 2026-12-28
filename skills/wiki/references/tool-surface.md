@@ -60,8 +60,8 @@ client's name, or your model's identity:
   older release quotes `OKF v0.2`, the hook line names the version the package
   writes, and neither changes the class.
 - **Locator absent.** Treat yourself as MCP-only, whatever model you run on and
-  whatever client you are. The one exception is a skill loaded from the package
-  itself (its directory is `<package>/skills/<name>` and
+  whatever client you are. The one exception is the general `wiki` skill (a
+  focused skill cannot write then: say so), loaded from the package itself (its directory is `<package>/skills/<name>` and
   `<package>/scripts/obsidian-second-brain.mjs` exists beside it) while no
   vault is configured yet, as in setup or init, or hooks are disabled: that
   package session is never read-only; follow the manual guard, validate, and

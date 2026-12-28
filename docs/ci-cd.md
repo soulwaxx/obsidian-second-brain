@@ -17,7 +17,7 @@ check will not appear on branches that still use the old workflow files.
   Each Python version runs as two parallel jobs: `core` runs the release, workflow and shell checks and
   `npm run test:core`; `clients` runs `npm run test:clients`, the packed-runtime tests and the isolated
   install. `npm test` runs both parts. Add a new test file to exactly one part, the one with more time left;
-  `tests/test_release_workflows.py` refuses a test in both parts or in no npm script. `CI passed` needs every job.
+  `tests/test_release_workflows.py` refuses a file that runs twice in the parts or that CI does not run. `CI passed` needs every job.
   Manual runs add macOS under a separate `Manual platform checks` gate and
   concurrency group. They cannot provide PR evidence or cancel PR CI. After installing the agent
   CLIs, CI requires the real Pi
