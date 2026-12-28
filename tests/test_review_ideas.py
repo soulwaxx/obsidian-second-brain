@@ -321,7 +321,23 @@ class CheckTests(Vault):
                 proposal = self.proposal(('A claim.', [self.premise('lending', quote),
                                                        self.premise('storage', 'kept in the cellar')]))
                 self.assertEqual(self.problems(proposal), [expected], hidden)
-        self.assertEqual(review_ideas._unstruck('a ~~ b ~~c\n\nd~~ e'), 'a ~~ b ~~c\n\nd~~ e')
+
+    def test_a_stray_marker_never_exposes_hidden_text(self):
+        secret = 'loans last ninety days'
+        for text in ('Use `~~` to strike text.\nSee [rules](b.md) (~~{}~~ thirty days).',
+                     'Use `~~` here, see [rules](b.md) (~~{}~~ thirty days).',
+                     'A ~~note\nsee [rules](b.md) (~~{}~~ thirty days).',
+                     'A ~~note, see [rules](b.md) ~~{}~~ thirty days.',
+                     '- a ~~note\n- word~~({})~~ [x](y.md)',
+                     'Load reached 100%% here. <!-- limit 50%% {} -->',
+                     '<!-- limit 50%% --> and %%{}%%', 'Write `%%` around it: %%{}%%', '%%{}',
+                     '```\n# %%\n```\n\n%%{}%%'):
+            self.assertNotIn(secret, review_ideas._visible(text.format(secret)), text)
+        for text in ('(~~old~~) {} (~~old~~).', '~~old~~, {}, ~~old~~', 'a ~~ b {} ~~ c', 'open ~~a\n\n{} b~~',
+                     '%%old%% {} %%old%%', 'a `{}` b', '```\n{}\n```'):
+            visible = review_ideas._visible(text.format(secret))
+            self.assertIn(secret, visible, text)
+            self.assertEqual(len(visible), len(text.format(secret)))
 
     def test_quote_cannot_cut_a_number(self):
         self.write('lending', 'The cellar holds 1500 bundles of prunings.\n')

@@ -156,8 +156,9 @@ when a premise changes, goes missing or is retired.
 - It reads no meaning. A conclusion that does not follow, a reversed negation,
   a wrong unit (`months` for `years`) or a dropped condition passes.
 - A qualification outside the quoted words is not seen at all.
-- A literal `<!--` or `<del>` inside code hides the text after it, so quotes from
-  there are refused.
+- A literal `<!--`, `<del>`, `%%` or `~~` in code or running text can hide the
+  text after it, so valid quotes from there are refused. A page that starts with
+  a `---` rule instead of frontmatter is `unreadable-frontmatter`.
 - Numbers are compared as written. "A fortnight" or "five dozen" against "14"
   or "60" is not recognised. Number words are read in English only, and "two
   pages say" counts as the number 2.

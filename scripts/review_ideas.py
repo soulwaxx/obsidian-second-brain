@@ -19,6 +19,7 @@ from urllib.parse import quote as url_quote, unquote
 import evidence_dependencies
 import evidence_premises
 import maintenance
+import maintenance_consolidation
 import obsidian_compat
 import page_identity
 import retrieval_policy
@@ -72,10 +73,10 @@ _QUALIFIER = re.compile(
     r"\b(?:only|unless|except|not|never|no|none|without|cannot|until|if|when|about|approximately|around|roughly|"
     r"nearly|at least|at most|up to|may|might|should|usually|often|sometimes|typically|by default|currently|"
     r"planned|proposed|estimated|expected)\b|n['’]t\b", re.I)
-_HIDDEN_SPANS = re.compile(r'<!--.*?(?:-->|\Z)|%%.*?%%|<(del|s|strike)\b[^>]*>.*?(?:</\1\s*>|\Z)', re.S | re.I)
-# The projection leaves strikethrough that spans lines, or is on lines with links or HTML; a quote must not
-# come from there either.
-_STRIKE_MARK = re.compile(r'(?<!~)~~(?!~)|\r?\n[ \t]*(?=\r?\n)')
+_COMMENTS = (re.compile(r'<!--.*?(?:-->|\Z)|<(del|s|strike)\b[^>]*>.*?(?:</\1\s*>|\Z)', re.S | re.I),
+             re.compile(r'%%.*?(?:%%|\Z)', re.S))
+# Strikethrough ends with its paragraph; the second form also ends it with its line.
+_STRIKE_MARKS = (re.compile(r'(?<!~)~~(?!~)|\r?\n[ \t]*(?=\r?\n)'), re.compile(r'(?<!~)~~(?!~)|\n'))
 
 
 class _Parser(argparse.ArgumentParser):
@@ -197,32 +198,45 @@ def _body_start(text):
         return 0
 
 
-_BLANKED = re.compile(r'[^\r\n]')
+def _struck(text, marks):
+    """Spans of strikethrough, in one pass so that unclosed markers stay cheap.
 
-
-def _blank(match):
-    return _BLANKED.sub(' ', match.group())
-
-
-def _unstruck(text):
-    """Blank strikethrough within a paragraph, in one pass so that unclosed markers stay cheap."""
-    output, done, opened = [], 0, None
-    for mark in _STRIKE_MARK.finditer(text):
+    A marker that closes one span also opens the next when it could: a stray marker then hides more, never less.
+    """
+    opened = None
+    for mark in marks.finditer(text):
+        start, end = mark.span()
+        before, after = text[start - 1:start], text[end:end + 1]
         if mark.group() != '~~':
             opened = None
-        elif opened is not None and not text[mark.start() - 1].isspace():
-            output += [text[done:opened], _BLANKED.sub(' ', text[opened:mark.end()])]
-            done, opened = mark.end(), None
-        elif opened is None and not text[mark.end():mark.end() + 1].isspace():
-            opened = mark.start()
-    return ''.join(output) + text[done:]
+        elif opened is not None and not before.isspace():
+            yield opened, end
+            opened = start if after.strip() and (after.isalnum() or not before.isalnum()) else None
+        elif opened is None and after.strip():
+            opened = start
 
 
 def _visible(source):
-    """The current projection without frontmatter, comments or struck text; offsets are kept."""
+    """The current projection without frontmatter, comments or struck text; offsets are kept.
+
+    Each kind of hidden text is found on its own, with and without code examples, and all of them are blanked:
+    a stray marker in one place must not make hidden text elsewhere quotable.
+    """
     end = _body_start(source)
     body = retrieval_projection.current(source)[end:]
-    return '\0' * end + _unstruck(_HIDDEN_SPANS.sub(_blank, body))
+    spans = []
+    for text in (body, maintenance_consolidation.mask_examples(body)):
+        for pattern in _COMMENTS:
+            spans += [match.span() for match in pattern.finditer(text)]
+        for marks in _STRIKE_MARKS:
+            spans += _struck(text, marks)
+    output, done = [], 0
+    for start, stop in sorted(spans):
+        if stop > done:
+            start = max(start, done)
+            output += [body[done:start], re.sub(r'[^\r\n]', ' ', body[start:stop])]
+            done = stop
+    return '\0' * end + ''.join(output) + body[done:]
 
 
 def _quoted(quote, span):

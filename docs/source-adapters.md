@@ -69,7 +69,7 @@ One email message. `From` and `Date` are required.
   attachments and named parts, inline images, HTML parts, nested or external messages, other parts.
   MIME preamble and epilogue text is left out and not counted.
 - Refused: HTML-only messages (HTML is not converted), no plain-text body, malformed MIME or encoding, an
-  invalid `Content-Type`,
+  invalid `Content-Type` (also one with a comment after the type),
   unknown charsets, repeated kept headers, headers that decode to line breaks or control characters, mbox
   files.
 
