@@ -599,6 +599,11 @@ with tempfile.TemporaryDirectory() as temp:
                 slugs = {re.sub(r'[^\w\- ]', '', heading.lower()).strip().replace(' ', '-') for heading in headings}
                 assert anchor in slugs, (path.relative_to(copy_root), target)
 
+# A reference names a section of the wiki skill only as a link, so that the anchor check above covers it.
+for path in portable_files:
+    flat = ' '.join(path.read_text().split())
+    assert not re.search(r'\b(?:in|see) `(?:\.\./)?SKILL\.md`|SKILL\.md, [A-Z]', flat), path
+
 # Plans stay out of the vault (A44): no portable skill or agent tells a client to create a planning file there. The one
 # mention says what to do with a file an older version left.
 planning = [(path.name, line) for path in [*portable_files, *(ROOT / 'agents').rglob('*.md')]

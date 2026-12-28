@@ -18,7 +18,7 @@ or `none` (local only); an existing config keeps its stored owner. With
 `external` and `none` keep package state outside the vault and need neither Git
 nor Obsidian. Preserve unrelated existing configuration. If the active integration reports a config
 diagnostic, stop wiki writes and use the exact, explicitly approved repair
-workflow in `SKILL.md`; do not guess the target vault or reset its config.
+workflow in [setup workflow](setup-workflow.md); do not guess the target vault or reset its config.
 With `sync.owner: "obsidian-git"`, Obsidian Git is the version-control
 prerequisite: follow [git-setup.md](git-setup.md) and review ignore rules before
 enabling backups. For the other owners see the package doc `docs/setup.md`,

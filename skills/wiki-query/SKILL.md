@@ -13,7 +13,9 @@ read-only. The contract's [trust boundary](../wiki/SKILL.md#trust-boundary) and
 
 The [focused workflows](../wiki/references/focused-workflows.md) and tool surface are on demand, not required for a normal query.
 
-1. Search with `wiki_search`. For exact metadata, use the search filters in the tool surface.
+For an existing-knowledge question:
+
+1. Use the read-only `wiki_*` tools, starting with `wiki_search`. If Pi does not list them, discover them through `codemode` or `tool_search`. For exact metadata, use the search filters in the tool surface.
 2. If search fails or misses, use `wiki_catalog` for paths independent of indexes: narrow its directory `prefix` and follow its snapshot continuation. A catalog failure is not proof of absence.
 3. Read the best candidates with `wiki_outline` and `wiki_read`, or pass a result's `readRef` unchanged. Read sections, not whole pages. If a read returns `page-withdrawn`, report that and do not open the page another way.
 4. Answer with the wiki paths you used, and separate facts from inference.

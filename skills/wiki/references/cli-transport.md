@@ -12,7 +12,7 @@ resolved link graphs, alias-aware lookups, and Bases views.
 
 Use it for **reads and graph queries only**. Keep **writes on the filesystem
 tools** (Read/Write/Edit) so `validate.py` and `guard.py` stay in the path —
-see Middleware Invocation in `SKILL.md`. CLI mutations bypass the file-tool
+see Writes in the [safety contract](../SKILL.md#writes). CLI mutations bypass the file-tool
 pre-write checks and post-write lifecycle, so this skill does not use them
 for wiki pages.
 

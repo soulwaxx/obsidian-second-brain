@@ -68,7 +68,7 @@ postpone a debounced backup. Obsidian Git may pull while an agent is working;
 keep one wiki writer and review conflicts instead of discarding changes.
 
 The agent integration never performs Git writes. Configuration repair remains
-explicit and narrow as described in `SKILL.md`.
+explicit and narrow as described in [setup workflow](setup-workflow.md).
 
 ## Remote and Privacy
 

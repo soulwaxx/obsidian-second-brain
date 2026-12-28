@@ -65,7 +65,7 @@ client's name, or your model's identity:
   `<package>/scripts/obsidian-second-brain.mjs` exists beside it) while no
   vault is configured yet, as in setup or init, or hooks are disabled: that
   package session is never read-only; follow the manual guard, validate, and
-  sync order in the wiki skill, and use setup, the CLI, and the package scripts.
+  sync order in the [middleware workflow](middleware-workflow.md), and use setup, the CLI, and the package scripts.
 
 The MCP server's `initialize` instructions also begin
 `Configured Obsidian wiki: "<vault>/wiki"` and Copilot, Cursor, and other

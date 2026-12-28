@@ -13,16 +13,18 @@ import os
 from pathlib import Path
 import shlex
 import sys
+import unicodedata
 from typing import Any
 
 from module_loading import load_source
 import retrieval_policy
 
-BASELINES = load_source("source_review_baselines", str(Path(__file__).with_name("source_baselines.py")))
 BATCH = load_source("source_review_batch", str(Path(__file__).with_name("wiki_batch.py")))
-CAPTURE = load_source("source_review_capture", str(Path(__file__).with_name("local_capture.py")))
 DRIFT = load_source("source_review_drift", str(Path(__file__).with_name("source_drift.py")))
-LEDGER, READS = DRIFT.LEDGER, DRIFT.READS
+# The same module instances as source-check, so that its reason codes recognize their errors.
+BASELINES, LEDGER, READS = DRIFT.BASELINES, DRIFT.LEDGER, DRIFT.READS
+# source_baselines loads its own wiki_batch, whose BatchError is another class; both are RuntimeError.
+REFUSALS = (OSError, ValueError, RuntimeError)
 
 CLI = Path(__file__).with_name("obsidian-second-brain.py")
 MAX_LISTED = 10
@@ -81,22 +83,13 @@ def _page_hash(vault: Path, page: str) -> str | None:
     return digest
 
 
-def _capture_step(vault: Path, config: Path, source: Path, page: str | None, argv: list[str]) -> dict[str, Any]:
-    """Optional: what an exact-byte capture would report. It is never required and never the next step."""
-    extra = {"optional": True, "writes": ".raw/agent-captures/", "argv": argv}
-    try:
-        submission = CAPTURE.inspect(vault, [source], config, [page] if page else [])["sources"][0]["submission"]
-    except (OSError, ValueError, RuntimeError, ModuleNotFoundError):
-        # Not UTF-8 text, too large, or no verified capture history. The review does not need a capture.
-        return _step("capture", "unavailable", "source-or-history-not-capturable", **{**extra, "argv": None})
-    return _step("capture", "done" if submission == "identical" else "available", submission, **extra)
-
-
-def guide(vault: Path, config: Path, root_id: str, root: Path, asset_id: str, locator: str, page: str) -> dict[str, Any]:
+def guide(vault: Path, config: Path, root_id: str, root: Path, asset_id: str, locator: str, page: str,
+          page_batch: str | None = None) -> dict[str, Any]:
     vault = Path(vault).resolve(strict=True)
     LEDGER.make_asset(asset_id, root_id, locator)  # refuses invalid identities before anything is read
-    if not LEDGER._validate_page_path(page):
-        raise ReviewError("invalid-page", "--page must be a canonical path of a page under wiki/")
+    if (not LEDGER._validate_page_path(page) or unicodedata.normalize("NFC", page) != page
+            or page.casefold().startswith("wiki/meta/evidence/")):
+        raise ReviewError("invalid-page", "--page must be the canonical, NFC path of a page under wiki/, outside wiki/meta/evidence/")
 
     def command(name: str, *arguments: str) -> list[str]:
         return [sys.executable, str(CLI), name, *arguments, "--vault", str(vault), "--config", str(config), "--json"]
@@ -112,31 +105,27 @@ def guide(vault: Path, config: Path, root_id: str, root: Path, asset_id: str, lo
         steps.append(_step("source", "blocked", reason if reason != "inspection-failed" else "source-refused"))
         return {**result, "next": "source"}
 
-    # 1. Nothing else may proceed while a batch for this page or this source is unfinished.
+    # 1. The write commands refuse an unusable ledger or history, and other work while a batch is unfinished.
     try:
         records = {key: value for key, (value, _raw) in BASELINES._ledger_records(vault).items()}
-    except (OSError, ValueError, BATCH.BatchError):
-        steps.append(_step("ledger", "blocked", "evidence-ledger-invalid", argv=command(
-            "source-check", "--root-id", root_id, "--source-root", str(root))))
+    except REFUSALS as exc:
+        steps.append(_step("ledger", "blocked", "evidence-ledger-invalid", detail=str(exc)))
         return {**result, "next": "ledger"}
-    source_id = LEDGER.source_identity(BASELINES._portable_source_locator(root_id, locator), content_hash)
     try:
         journals = _journals(vault)
-        unfinished = [item for item in journals if item["phase"] not in {"complete", "rolled-back"} and (
-            any(entry["path"] == page for entry in item["entries"]) if item["authority"] == "wiki-page" else
-            item["authority"] == "wiki-ledger"
-            and {asset_id, source_id} & BATCH._ledger_dependency_ids(vault, item["bundle"]["operations"]))]
-    except (OSError, ValueError, TypeError, BATCH.BatchError):
-        steps.append(_step("recover", "blocked", "batch-history-unreadable"))
+    except REFUSALS as exc:
+        steps.append(_step("recover", "blocked", "batch-history-unreadable", detail=str(exc)))
         return {**result, "next": "recover"}
-    if unfinished:
+    if unfinished := [item for item in journals if item["phase"] not in {"complete", "rolled-back"}]:
         steps.append(_step("recover", "blocked", "unfinished-batch", batches=[
-            {"batchId": item["batchId"], "authority": item["authority"],
-             "argv": command("batch-recover", "--batch-id", item["batchId"])} for item in unfinished[:MAX_LISTED]]))
+            {"batchId": item["batchId"], "authority": item["authority"], "phase": item["phase"],
+             # Recovery refuses a batch whose rollback has started; that one can only be rolled back.
+             "argv": command("batch-rollback" if item["phase"] == "rollback-conflict" else "batch-recover", "--batch-id", item["batchId"])}
+            for item in unfinished[:MAX_LISTED]]))
         return {**result, "next": "recover"}
 
-    steps.append(_capture_step(vault, config, root / locator, page if page_hash else None, command(
-        "capture-inspect", "--source", str(root / locator), *(["--page", page] if page_hash else []))))
+    steps.append(_step("capture", "available", None, optional=True, writes=".raw/agent-captures/",
+                       argv=command("capture-inspect", "--source", str(root / locator), *(["--page", page] if page_hash else []))))
 
     # 2. Observe these exact bytes.
     asset = records.get(asset_id)
@@ -161,43 +150,51 @@ def guide(vault: Path, config: Path, root_id: str, root: Path, asset_id: str, lo
             argv=command("observe-inspect", "--selection", "SELECTION_FILE", "--source-root", str(root),
                          *(["--allow-move"] if moved else []))))
 
-    # 3. A completed page batch is the receipt that the page was reviewed. Journals have no time, so the guide
-    # can only offer the batches that published the current bytes; the reviewer confirms which one it was.
+    # 3. A completed page batch is the receipt that the page was reviewed. A journal records neither its time nor its
+    # reason, so the guide never decides that a batch belongs to this source: the reviewer names it with --page-batch.
+    # An already recorded batch stays selectable, because republishing unchanged text returns that same batch.
     baseline = records.get(LEDGER._identity_id("baseline-", [page, asset_id]))
-    history = baseline["history"] if baseline else []
-    latest = history[-1] if history else None
-    current_page = "sha256:" + page_hash if page_hash else None
-    reconciled = bool(observed and latest and latest["contentHash"] == content_hash and latest["pageHash"] == current_page)
-    used = {entry["pageBatchId"] for entry in history}
-    receipts = [{"pageBatchId": item["batchId"], "outcome": "no-change" if entry["beforeHash"] == entry["afterHash"] else "updated"}
-                for item in journals if item["phase"] == "complete" and item["authority"] == "wiki-page" and item["batchId"] not in used
+    latest = baseline["history"][-1] if baseline else None
+    reconciled = bool(observed and latest and page_hash and latest["contentHash"] == content_hash
+                      and latest["pageHash"] == "sha256:" + page_hash)
+    recorded: dict[str, set[str]] = {}
+    for record in records.values():
+        if record["kind"] == "baseline" and record["page"] == page:
+            for entry in record["history"]:
+                recorded.setdefault(entry["pageBatchId"], set()).add(entry["observationId"])
+    receipts = [{"pageBatchId": item["batchId"], "outcome": "no-change" if entry["beforeHash"] == entry["afterHash"] else "updated",
+                 "recordedFor": sorted(recorded.get(item["batchId"], ()))}
+                for item in journals if item["phase"] == "complete" and item["authority"] == "wiki-page"
                 for entry in item["entries"] if entry["path"] == page and page_hash and entry["afterHash"] == page_hash]
-    review_page = {
-        "writes": page, "approval": "batch-apply with the planHash of this inspect, authority wiki-page",
-        "bundle": {"version": 1, "operations": [{"path": page, "expectedHash": page_hash, "content": None}]},
-        "fill": {"content": "the full page text after your review; the unchanged text if no edit is needed"},
-        "argv": command("batch-inspect", "--bundle", "BUNDLE_FILE", "--authority", "wiki-page")}
+    receipts.sort(key=lambda item: (bool(item["recordedFor"]), item["pageBatchId"]))
+    confirmed = next((item for item in receipts if item["pageBatchId"] == page_batch), None)
+    if page_batch is not None and confirmed is None:
+        raise ReviewError("page-batch-not-usable", "--page-batch is not a completed batch that published the current text of this page")
     if reconciled:
-        steps.append(_step("page", "done", None, pageBatchId=latest["pageBatchId"], outcome=latest["outcome"]))
-        steps.append(_step("baseline", "done", None, reconciledAt=latest["reconciledAt"]))
+        steps += [_step("page", "done", None, pageBatchId=latest["pageBatchId"], outcome=latest["outcome"]),
+                  _step("baseline", "done", None, reconciledAt=latest["reconciledAt"])]
     elif observed is None:
         steps += [_step("page", "waiting", "needs-observation"), _step("baseline", "waiting", "needs-observation")]
-    elif not receipts:
-        reason = ("page-missing" if page_hash is None else "page-changed-since-review" if latest and latest["contentHash"] == content_hash
-                  else "source-changed-since-review" if latest else "not-reviewed")
-        steps += [_step("page", "next", reason, **review_page), _step("baseline", "waiting", "needs-page-batch")]
+    elif confirmed is not None:
+        steps += [_step("page", "done", "confirmed-by-reviewer", pageBatchId=confirmed["pageBatchId"], outcome=confirmed["outcome"]),
+                  _step("baseline", "next", "not-reconciled", writes="wiki/meta/evidence/",
+                        approval="baseline-apply with the planHash of this inspect",
+                        selection={"version": 1, "reconciliations": [{
+                            "page": page, "observationId": observed["id"], "pageBatchId": confirmed["pageBatchId"],
+                            "outcome": confirmed["outcome"], "reconciledAt": None}]},
+                        fill={"reconciledAt": "the time of your review, with a time zone"},
+                        argv=command("baseline-inspect", "--selection", "SELECTION_FILE"))]
     else:
-        steps.append(_step("page", "confirm", "page-batch-not-yet-used", candidates=receipts[:MAX_LISTED], candidateCount=len(receipts),
-                           confirm="Use one of these batches only if it was made after comparing the page with this source. "
-                                   "Otherwise review the page and publish a new batch.", **review_page))
-        only = receipts[0] if len(receipts) == 1 else {"pageBatchId": None, "outcome": None}
-        steps.append(_step(
-            "baseline", "next", "not-reconciled", writes="wiki/meta/evidence/",
-            approval="baseline-apply with the planHash of this inspect",
-            selection={"version": 1, "reconciliations": [{"page": page, "observationId": observed["id"], **only, "reconciledAt": None}]},
-            fill={"reconciledAt": "the time of your review, with a time zone",
-                  **({} if len(receipts) == 1 else {"pageBatchId": "the confirmed candidate", "outcome": "the outcome of that candidate"})},
-            argv=command("baseline-inspect", "--selection", "SELECTION_FILE")))
+        reason = ("page-missing" if page_hash is None else "not-reviewed" if latest is None else
+                  "page-changed-since-review" if latest["contentHash"] == content_hash else "source-changed-since-review")
+        steps += [_step("page", "next", reason, writes=page, approval="batch-apply with the planHash of this inspect, authority wiki-page",
+                        bundle={"version": 1, "operations": [{"path": page, "expectedHash": page_hash, "content": None}]},
+                        fill={"content": "the full page text after your review; the unchanged text if no edit is needed"},
+                        argv=command("batch-inspect", "--bundle", "BUNDLE_FILE", "--authority", "wiki-page"),
+                        candidates=receipts[:MAX_LISTED], candidateCount=len(receipts),
+                        confirm="Compare the page with the current source first. Then run this guide again with --page-batch and the batchId "
+                                "that batch-apply returned, or a listed batch only if it was made after that comparison."),
+                  _step("baseline", "waiting", "needs-page-batch")]
 
     # 4. Read-only reports, for after the review.
     if observed is None:
@@ -218,13 +215,16 @@ def _print(result: dict[str, Any]) -> None:
         print(f"  {step['state']:11} {step['name']}" + (f" ({step['reason']})" if step["reason"] else "")
               + (" optional" if step.get("optional") else ""))
     for step in result["steps"]:
-        if step["state"] not in {"next", "confirm", "blocked"}:
+        if step["state"] not in {"next", "blocked"}:
             continue
         print(f"\n{step['name']}:")
+        if "detail" in step:
+            print(f"  {step['detail']}")
         if "confirm" in step:
             print(f"  Confirm: {step['confirm']}")
         for item in step.get("candidates", []):
-            print(f"    {item['pageBatchId']} ({item['outcome']})")
+            print(f"    {item['pageBatchId']} ({item['outcome']}"
+                  + (", already recorded for an earlier comparison" if item["recordedFor"] else "") + ")")
         for name in ("selection", "bundle"):
             if name in step:
                 print(f"  {name.upper()}_FILE: {json.dumps(step[name], ensure_ascii=False)}")
@@ -248,6 +248,7 @@ def main(argv: list[str], *, config_path: Any, resolve_vault: Any, load_config: 
     parser.add_argument("--asset-id", required=True, help="portable ID of the source, starting with asset-")
     parser.add_argument("--locator", required=True, help="path of the source file relative to the root")
     parser.add_argument("--page", required=True, help="wiki page to review, for example wiki/topic.md")
+    parser.add_argument("--page-batch", help="ID of the completed page batch in which you compared the page with the current source")
     try:
         args = parser.parse_args(argv)
         config_file = config_path(args.config)
@@ -262,13 +263,13 @@ def main(argv: list[str], *, config_path: Any, resolve_vault: Any, load_config: 
         root = Path(args.source_root)
         if not root.is_absolute():
             raise ReviewError("invalid-arguments", "--source-root must be an absolute path")
-        result = guide(vault, config_file, args.root_id, root, args.asset_id, args.locator, args.page)
+        result = guide(vault, config_file, args.root_id, root, args.asset_id, args.locator, args.page, args.page_batch)
         if args.json:
             print(json.dumps(result, ensure_ascii=False, sort_keys=True))
         else:
             _print(result)
         return 0
-    except (OSError, ValueError, BATCH.BatchError) as exc:
+    except REFUSALS as exc:
         code = getattr(exc, "code", None) or "source-review-error"
         if "--json" in argv:
             print(json.dumps({"code": code, "error": str(exc)}, ensure_ascii=False, sort_keys=True))

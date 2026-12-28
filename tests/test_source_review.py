@@ -60,7 +60,7 @@ class SourceReviewTests(unittest.TestCase):
             for argv in [step.get("argv"), *(item["argv"] for item in step.get("batches", []))]:
                 if argv:  # it names inspect, recovery and read-only commands, never an apply or an approval
                     self.assertIn(argv[2], {"capture-inspect", "observe-inspect", "batch-inspect", "baseline-inspect", "batch-recover",
-                                            "source-check", "source-history", "evidence-report"})
+                                            "source-check", "source-history", "evidence-report", "batch-rollback"})
                     self.assertNotIn("--plan-hash", argv)
         return report
 
@@ -93,8 +93,22 @@ class SourceReviewTests(unittest.TestCase):
         text = content if content is not None else self.page.read_text(encoding="utf-8")
         return self.run_step(self.step(self.guide(), "page"), content=text)
 
-    def reconcile(self, when="2026-01-02T11:00:00Z"):
-        return self.run_step(self.step(self.guide(), "baseline"), reconciledAt=when)
+    def reconcile(self, batch, when="2026-01-02T11:00:00Z"):
+        """The reviewer names the batch in which they compared the page with this source."""
+        return self.run_step(self.step(self.guide("--page-batch", batch), "baseline"), reconciledAt=when)
+
+    def interrupt(self, bundle, authority):
+        """Apply a batch in process and stop after its first published file."""
+        plan = BATCH.inspect(self.vault, bundle, self.config, authority)["planHash"]
+        save = BATCH._save_journal
+
+        def stop(vault, journal):
+            save(vault, journal)
+            if any(entry["state"] == "published" for entry in journal["entries"]):
+                raise RuntimeError("interrupted")
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(BATCH, "_save_journal", stop), \
+                self.assertRaisesRegex(RuntimeError, "interrupted"):
+            BATCH.apply(self.vault, bundle, self.config, plan, authority)
 
     # -- the whole review ------------------------------------------------------
     def test_its_own_commands_complete_a_review_and_a_new_source_version_reopens_it(self):
@@ -106,13 +120,14 @@ class SourceReviewTests(unittest.TestCase):
         self.observe()
         report = self.guide()
         self.assertEqual((report["next"], self.step(report, "page")["reason"]), ("page", "not-reviewed"))
-        self.review()  # unchanged text: a no-change receipt
-        report = self.guide()
-        page, baseline = self.step(report, "page"), self.step(report, "baseline")
-        self.assertEqual((report["next"], page["state"], page["candidateCount"], page["candidates"][0]["outcome"]),
-                         ("baseline", "confirm", 1, "no-change"))
-        self.assertEqual(baseline["selection"]["reconciliations"][0]["pageBatchId"], page["candidates"][0]["pageBatchId"])
-        self.reconcile()
+        first = self.review()["batchId"]  # unchanged text: a no-change receipt
+        report = self.guide()  # a batch alone does not say that the page was compared with this source
+        self.assertEqual((report["next"], self.states(report)["baseline"]), ("page", "waiting"))
+        self.assertEqual(self.step(report, "page")["candidates"], [{"pageBatchId": first, "outcome": "no-change", "recordedFor": []}])
+        report = self.guide("--page-batch", first)
+        self.assertEqual((report["next"], self.states(report)["page"]), ("baseline", "done"))
+        self.assertEqual(self.step(report, "baseline")["selection"]["reconciliations"][0]["pageBatchId"], first)
+        self.reconcile(first)
         done = self.guide()
         self.assertEqual((done["status"], done["next"]), ("reconciled", None))
         self.assertIn("does not show that the page is true", done["notice"])
@@ -124,63 +139,81 @@ class SourceReviewTests(unittest.TestCase):
         changed = self.guide()
         self.assertEqual((changed["next"], self.step(changed, "observe")["reason"]), ("observe", "source-changed"))
         self.observe("2026-02-02T10:00:00Z")
-        report = self.guide()  # the earlier batch reviewed the earlier bytes, so it is not offered again
+        report = self.guide()  # the earlier batch is shown as recorded for the earlier comparison
         self.assertEqual((report["next"], self.step(report, "page")["reason"]), ("page", "source-changed-since-review"))
-        self.review(PAGE.replace("10", "20"))
-        self.assertEqual(self.step(self.guide(), "page")["candidates"][0]["outcome"], "updated")
-        self.reconcile("2026-02-02T11:00:00Z")
+        self.assertEqual(len(self.step(report, "page")["candidates"][0]["recordedFor"]), 1)
+        second = self.review(PAGE.replace("10", "20"))["batchId"]
+        self.assertEqual(self.guide("--page-batch", first, ok=False)["code"], "page-batch-not-usable")  # not the current text
+        self.reconcile(second, "2026-02-02T11:00:00Z")
         self.assertEqual(self.guide()["status"], "reconciled")
+
+        # Later versions that need no edit: publishing the same text returns the same batch, which still completes.
+        for number in (3, 4):
+            self.source.write_text(f"Limit: 20 (edition {number})\n", encoding="utf-8")
+            self.observe(f"2026-0{number}-02T10:00:00Z")
+            again = self.review()
+            self.reconcile(again["batchId"], f"2026-0{number}-02T11:00:00Z")
+            self.assertEqual(self.guide()["status"], "reconciled")
 
         self.page.write_text(PAGE.replace("10", "30"), encoding="utf-8")
         edited = self.guide()
         self.assertEqual((edited["next"], self.step(edited, "page")["reason"]), ("page", "page-changed-since-review"))
 
     def test_each_step_keeps_its_own_approval(self):
-        hashes = []
+        hashes, extra = [], []
         for step, filled in (("observe", {"observedAt": "2026-01-02T10:00:00Z"}), ("page", {"content": PAGE}),
                              ("baseline", {"reconciledAt": "2026-01-02T11:00:00Z"})):
-            plan = self.run_step(self.step(self.guide(), step), approve=False, **filled)
+            plan = self.run_step(self.step(self.guide(*extra), step), approve=False, **filled)
             for earlier in hashes:  # an approval of another step never opens this one
                 kind = "--bundle" if step == "page" else "--selection"
                 command = {"page": "batch-apply"}.get(step, step + "-apply")
-                extra = ["--source-root", str(self.sources)] if step == "observe" else []
                 before = self.tree()
-                self.cli(command, kind, str(self.root / f"{step}.json"), *extra, "--plan-hash", earlier, "--json", ok=False)
+                self.cli(command, kind, str(self.root / f"{step}.json"), "--plan-hash", earlier, "--json", ok=False)
                 self.assertEqual({key: value for key, value in self.tree().items() if key.endswith((".md", ".json"))},
                                  {key: value for key, value in before.items() if key.endswith((".md", ".json"))})
             hashes.append(plan["planHash"])
-            self.run_step(self.step(self.guide(), step), **filled)
+            applied = self.run_step(self.step(self.guide(*extra), step), **filled)
+            extra = ["--page-batch", applied["batchId"]] if step == "page" else []
         self.assertEqual(len(set(hashes)), 3)
 
     # -- rejected and incomplete steps -------------------------------------------
     def test_a_rejected_step_stays_open_and_leaves_nothing(self):
+        extra = []
         for name, filled, prepare in (("observe", {"observedAt": "2026-01-02T10:00:00Z"}, self.observe),
                                       ("page", {"content": PAGE + "More.\n"}, self.review),
-                                      ("baseline", {"reconciledAt": "2026-01-02T11:00:00Z"}, self.reconcile)):
-            before = self.guide()
+                                      ("baseline", {"reconciledAt": "2026-01-02T11:00:00Z"}, None)):
+            before = self.guide(*extra)
             self.assertEqual(before["next"], name)
             self.run_step(self.step(before, name), approve=False, **filled)  # inspected, then rejected
-            self.assertEqual(self.guide(), before)
-            prepare()
+            self.assertEqual(self.guide(*extra), before)
+            if prepare:
+                applied = prepare()
+                extra = ["--page-batch", applied["batchId"]] if name == "page" else []
 
     def test_an_interrupted_step_must_be_recovered_first(self):
         bundle = BASELINES.observation_bundle(self.vault, self.sources, {
             "version": 1, "rootId": "notes", "assetId": "asset-report", "locator": "report.txt", "observedAt": "2026-01-02T10:00:00Z"})
-        plan = BATCH.inspect(self.vault, bundle, self.config, "wiki-ledger")["planHash"]
-        save = BATCH._save_journal
-
-        def stop(vault, journal):
-            save(vault, journal)
-            if any(entry["state"] == "published" for entry in journal["entries"]):
-                raise RuntimeError("interrupted")
-        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(BATCH, "_save_journal", stop), \
-                self.assertRaisesRegex(RuntimeError, "interrupted"):
-            BATCH.apply(self.vault, bundle, self.config, plan, "wiki-ledger")
+        self.interrupt(bundle, "wiki-ledger")
         report = self.guide()
         self.assertEqual((report["status"], report["next"], self.step(report, "recover")["reason"]),
                          ("blocked", "recover", "unfinished-batch"))
         self.assertEqual(self.states(report), {"recover": "blocked"})  # no later step is offered
         self.cli(*self.step(report, "recover")["batches"][0]["argv"][2:])
+        self.assertEqual(self.guide()["next"], "page")
+
+    def test_any_unfinished_page_batch_blocks_and_a_conflicting_rollback_is_named(self):
+        self.observe()
+        other = self.vault / "wiki/other.md"
+        self.interrupt({"version": 1, "operations": [{"path": "wiki/other.md", "expectedHash": None, "content": PAGE}]}, "wiki-page")
+        batch = self.step(self.guide(), "recover")["batches"][0]
+        self.assertEqual(batch["argv"][2], "batch-recover")
+        other.write_text(PAGE + "Edited since.\n", encoding="utf-8")
+        self.cli("batch-rollback", "--batch-id", batch["batchId"], "--json", ok=False)
+        report = self.guide()
+        batch = self.step(report, "recover")["batches"][0]
+        self.assertEqual((self.states(report), batch["phase"], batch["argv"][2]), ({"recover": "blocked"}, "rollback-conflict", "batch-rollback"))
+        other.write_text(PAGE, encoding="utf-8")  # the user resolves the conflict
+        self.cli(*batch["argv"][2:])
         self.assertEqual(self.guide()["next"], "page")
 
     def test_unreadable_history_or_ledger_stops_the_review(self):
@@ -195,6 +228,18 @@ class SourceReviewTests(unittest.TestCase):
         record.write_text("{}", encoding="utf-8")
         self.assertEqual(self.states(self.guide()), {"ledger": "blocked"})
         record.write_text(saved, encoding="utf-8")
+        for name in (".DS_Store", "stray.md"):  # refused by the write commands too; a report, never a traceback
+            stray = record.with_name(name)
+            stray.write_text("x", encoding="utf-8")
+            step = self.guide()["steps"][0]
+            self.assertEqual((step["name"], step["state"]), ("ledger", "blocked"))
+            self.assertIn(name, step["detail"])
+            stray.unlink()
+        record.rename(self.root / "moved.json")
+        record.symlink_to(self.root / "moved.json")
+        self.assertEqual(self.states(self.guide()), {"ledger": "blocked"})
+        record.unlink()
+        (self.root / "moved.json").rename(record)
         self.assertEqual(self.guide()["next"], "page")
 
     def test_several_unused_batches_are_never_chosen_for_the_user(self):
@@ -205,9 +250,17 @@ class SourceReviewTests(unittest.TestCase):
         report = self.guide()
         self.assertEqual({item["pageBatchId"]: item["outcome"] for item in self.step(report, "page")["candidates"]},
                          {first["batchId"]: "updated", second["batchId"]: "no-change"})
-        baseline = self.step(report, "baseline")
-        self.assertIsNone(baseline["selection"]["reconciliations"][0]["pageBatchId"])
-        self.assertEqual(set(baseline["fill"]), {"reconciledAt", "pageBatchId", "outcome"})
+        self.assertEqual((report["next"], self.states(report)["baseline"]), ("page", "waiting"))
+        self.assertEqual(self.guide("--page-batch", "00000000-0000-4000-8000-000000000000", ok=False)["code"], "page-batch-not-usable")
+
+    def test_a_batch_made_for_an_earlier_version_or_another_source_is_never_assumed(self):
+        self.observe()
+        self.review()  # compared with the first version; its baseline is skipped
+        self.source.write_text("Limit: 20\n", encoding="utf-8")
+        self.observe("2026-02-02T10:00:00Z")
+        report = self.guide()
+        self.assertEqual((report["next"], self.states(report)["baseline"]), ("page", "waiting"))
+        self.assertIn("Compare the page with the current source first", self.step(report, "page")["confirm"])
 
     # -- identity, safety and policy -------------------------------------------
     def test_a_moved_source_needs_an_explicit_decision(self):
@@ -224,25 +277,26 @@ class SourceReviewTests(unittest.TestCase):
     def test_unsafe_sources_and_binary_files(self):
         self.source.write_bytes(b"\x00\xff" * 10)
         report = self.guide()  # a binary source can be observed but not captured
-        self.assertEqual((self.states(report)["capture"], report["next"]), ("unavailable", "observe"))
+        self.assertEqual((self.states(report)["capture"], report["next"]), ("available", "observe"))
         self.source.unlink()
         self.source.symlink_to(self.config)
-        self.assertEqual(self.states(self.guide()), {"source": "blocked"})
+        self.assertEqual(self.guide()["steps"], [{"name": "source", "state": "blocked", "reason": "unsafe-path"}])
 
     def test_a_new_page_and_refused_input(self):
         self.page.unlink()
         self.observe()
         step = self.step(self.guide(), "page")
         self.assertEqual((step["reason"], step["bundle"]["operations"][0]["expectedHash"]), ("page-missing", None))
-        self.review(PAGE)
-        self.assertEqual(self.guide()["next"], "baseline")
+        batch = self.review(PAGE)["batchId"]
+        self.assertEqual(self.guide("--page-batch", batch)["next"], "baseline")
         self.page.write_text(PAGE.replace("type: note", "type: note\nx-osb-retrieval: withdrawn"), encoding="utf-8")
         refused = self.guide(ok=False)
         self.assertEqual(refused["code"], "page-withdrawn")
         self.assertNotIn("limit is", json.dumps(refused))
         base = ["source-review", "--root-id", "notes", "--source-root", str(self.sources), "--asset-id", "asset-report", "--json"]
         for bad in (["--locator", "../x", "--page", "wiki/topic.md"], ["--locator", "report.txt", "--page", "wiki/index.md"],
-                    ["--locator", "report.txt", "--page", "../topic.md"], ["--locator", "report.txt"]):
+                    ["--locator", "report.txt", "--page", "../topic.md"], ["--locator", "report.txt", "--page", "wiki/meta/evidence/x.md"],
+                    ["--locator", "report.txt", "--page", "wiki/cafe\u0301.md"], ["--locator", "report.txt"]):
             result = self.cli(*base, *bad, ok=False)
             self.assertEqual(result.returncode, 1)
             self.assertIn("error", json.loads(result.stdout))

@@ -163,8 +163,9 @@ Do not infer a historic reconciliation or automatically backfill candidates.
 --locator <relative-path> --page <wiki-page> --json` is a read-only guide through
 capture, observation, page batch, baseline and reports for one source and one page. It
 names the next step and prints its inspect command; you still show each plan to the
-user and get a separate approval for each. Fill in only what it lists under `fill`,
-and never confirm a `confirm` step for the user. See the package doc
+user and get a separate approval for each. Fill in only what it lists under `fill`.
+Pass `--page-batch <batchId>` only for a batch made after the page was compared with
+the current source; ask the user when you did not make it in this task. See the package doc
 `docs/source-review.md`.
 
 ## Optional evidence ledgers and read-only reports

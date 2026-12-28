@@ -117,7 +117,7 @@ tree. This `index.md` hierarchy is what Wiki-First Answering falls back to when
 local search is unavailable.
 
 `index.md` and `log.md` are the only reserved filenames (OKF v0.2 and v0.3). `log.md` is
-hook-owned — you never write it. See Changelog & Logging in `SKILL.md`.
+hook-owned — you never write it. See [writing standards](writing-standards.md#changelog--logging).
 
 ---
 

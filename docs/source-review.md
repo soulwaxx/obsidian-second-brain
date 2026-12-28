@@ -18,7 +18,7 @@ for a program. This is a command-line tool only, not an MCP or Pi tool.
 
 | Step | Command it prints | What it means |
 | --- | --- | --- |
-| `capture` (optional) | `capture-inspect` | Keeps an exact copy of a text source. The review does not need it. |
+| `capture` (optional) | `capture-inspect` | Keeps an exact copy of a text source. The review does not need it, and the guide does not check whether one exists. |
 | `observe` | `observe-inspect` | Records the hash of the source bytes you look at. |
 | `page` | `batch-inspect` | Publishes the page after you compared it with the source. Use the unchanged text when no edit is needed. |
 | `baseline` | `baseline-inspect` | Records that this page version was compared with these source bytes. |
@@ -28,20 +28,25 @@ Each writing step keeps its own inspect, its own plan hash and its own approval.
 approval of one step never opens another. The guide prints only the inspect command;
 you apply with the plan hash that inspect returns, after reading it.
 
-The printed input is complete except for the values listed under "Fill in": times,
-the page text and, when there is a choice, the page batch. The guide does not guess
-them.
+The printed input is complete except for the values listed under "Fill in": times and
+the page text. The guide does not guess them.
+
+A batch journal does not record when or why the batch was made, so the guide cannot
+know that you compared the page with this version of the source. You say so: after the
+`page` step, run the guide again with `--page-batch` and the `batchId` that
+`batch-apply` returned. Only then does it offer the `baseline` step. It lists other
+batches that published the current text; name one only if you made it after comparing
+the page with the current source. When the text did not change, `batch-apply` can
+return an earlier batch again. That is expected, and you can name it.
 
 Step states:
 
 - `done`: the vault already records it for the current bytes.
 - `next`: do this now. `next` at the top of the JSON names it.
-- `confirm`: a completed batch already published the current page text, but nothing
-  records why. Use it only if it was made after comparing the page with this source.
 - `waiting`: an earlier step comes first.
 - `available`: optional, or a report you can run.
 - `blocked`: nothing else is offered until this is solved.
-- `unavailable`: does not apply, for example a capture of a binary file.
+- `unavailable`: does not apply, for example Git history for a source outside Git.
 
 The whole review is `needs-action`, `blocked` or `reconciled`. `reconciled` means
 that the comparison is recorded. It does not mean that the page is true.
@@ -53,10 +58,12 @@ ledger, the batch journals and the current files:
 
 - **Rejected step:** if you do not apply an inspected plan, nothing changed, and the
   same step is still next.
-- **Interrupted step:** the guide stops and prints `batch-recover` for the unfinished
-  batch. You can also roll it back while that is still allowed.
-- **Changed source:** the review starts again at `observe`. Earlier batches for this
-  page and source are not offered again.
+- **Interrupted step:** the guide stops while any batch in the vault is unfinished and
+  prints `batch-recover` for it. You can also roll it back while that is still allowed.
+  If a rollback found a page that was edited since, it prints `batch-rollback`; restore
+  the page text first.
+- **Changed source:** the review starts again at `observe`. A batch that was already
+  used is marked as recorded for an earlier comparison.
 - **Changed page:** the review returns to `page`.
 - **Moved source:** give the new `--locator`. The guide prints `--allow-move`, which
   you should keep only if it is the same source.
@@ -67,7 +74,7 @@ once with the printed `batch-inspect` to get one.
 ## Limits
 
 - One source and one page per run. The source must be a regular file under the given
-  root, without symlinks.
+  root, without symlinks. The page cannot be in `wiki/meta/evidence/`.
 - A withdrawn page is refused. Page text and source text are never printed.
 - Web pages and other remote sources have no local file to observe. Use
   `source-record` and the [evidence ledger](source-baselines.md#source-record-identity).
