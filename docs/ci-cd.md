@@ -238,8 +238,18 @@ gh run watch <run-id> --exit-status
 ```
 
 This works before a PR exists or while it is a draft. Check that the run SHA is
-your commit. A ready PR runs the same macOS jobs as a required check. If hosted
-macOS runners are unavailable, the merge waits; do not bypass the check.
+your commit. A ready PR runs the same macOS jobs as a required check.
+
+When GitHub has no free macOS runner, it cancels a job after 15 minutes in the
+queue with "The job was not acquired by Runner of type hosted", and the gate
+fails. No test ran and nothing is wrong with the change. Repeat only those jobs;
+the passed ones keep their result:
+
+```sh
+gh run rerun <run-id> --failed
+```
+
+The merge waits until they pass. Do not bypass the check.
 
 The workflow guards preserve minimum-version coverage and require the release
 runtime to match the newest matrix entry, rather than rejecting every Python
