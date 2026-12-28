@@ -52,12 +52,8 @@ Other optional Obsidian plugins are described in
    repository, business, personal, research, or book/course — see
    [ingest-recipes.md](ingest-recipes.md).
 
-5. **Middleware.** Follow pre-write authorization, post-write validation, and
-   batch finalization in `SKILL.md`. Supported file tools use the lifecycle;
-   without it, run the manual middleware checks. An MCP-only agent writes
-   through the reviewed batch flow in [tool-surface.md](tool-surface.md)
-   instead. Repair invalid changed pages
-   before publishing their batch. The vault's sync owner (Obsidian Git by default) owns version control.
+5. **Write.** Follow the [safety contract](../SKILL.md#safety-contract). Repair
+   invalid changed pages before publishing their batch.
 
 6. **Finish.** Run the Coverage Self-Check in
    [authoring-standards.md](authoring-standards.md). Leave backlog in

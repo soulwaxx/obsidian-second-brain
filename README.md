@@ -303,6 +303,8 @@ CLI-only `evidence identity|impact|trace|explain|neighbors|premises` reports ins
 
 `capture-inspect` says whether a selected source is new, already captured, or changed since the last capture. `--adapter eml|chat|structured` stores a selected email, chat JSON or CSV/JSON file as bounded plain text. See [source capture and adapters](docs/source-adapters.md).
 
+`source-review` shows the next step when you compare a wiki page with a local source file, and prints its inspect command. It applies nothing; each step keeps its own approval. See [guided source review](docs/source-review.md).
+
 To keep a page out of retrieval, add `x-osb-retrieval: no-recall`, `no-search` or `withdrawn` to its frontmatter. This controls what the package returns; it is not access control and does not erase anything. See [retrieval policy](docs/retrieval-policy.md).
 
 For a read-only advisory structural report, run `obsidian-second-brain maintenance --vault "$VAULT" --json` through the CLI; it is not an MCP or Pi tool. Review findings rather than treating them as automatic edits. Prefer consolidating current knowledge in canonical pages over appending unbounded dated updates. Explicit, reviewed opt-in frontmatter corrections are part of the existing `okf-upgrade` workflow, never automatic. See [maintenance](docs/maintenance.md) and [frontmatter corrections](docs/maintenance-autofix.md).
@@ -332,7 +334,7 @@ for read-only structured search and doctor commands from any folder:
 
 ```sh
 obsidian-second-brain search "query terms" --json
-obsidian-second-brain doctor --json
+obsidian-second-brain doctor --json          # add --quick to skip the checks that read every page
 obsidian-second-brain evidence-report --json
 obsidian-second-brain source-check --root-id research-notes --source-root "/absolute/path/to/selected sources" --json
 obsidian-second-brain source-record --locator https://example.test/report --source /absolute/path/to/report.pdf

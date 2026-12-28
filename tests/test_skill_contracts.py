@@ -36,7 +36,7 @@ def read_skill(name):
 for skill, required in SKILLS.items():
     body = read_skill(skill).lower()
     assert 'focused workflows' in body
-    assert 'wiki skill' in body
+    assert 'safety contract' in body
     for phrase in required:
         assert phrase in body, (skill, phrase)
 
@@ -59,7 +59,7 @@ for workflow in ('wiki-research', 'wiki-ingest', 'wiki-save'):
     assert 'evidence' in focused
 assert 'leave freshness `unknown`' in common
 save = (ROOT / 'skills/wiki-save/SKILL.md').read_text().lower()
-assert 'conversation is not an independent external source' in save
+assert 'the conversation is not an independent external source' in save
 
 transport = (ROOT / 'skills/wiki/references/cli-launcher.md').read_text()
 for boundary in ('SKILL_DIR', 'SKILL_FILE', 'scripts/obsidian-second-brain.mjs', 'different installed', 'not a variable in the Bash environment'):
@@ -79,8 +79,8 @@ for path in [*ROOT.glob('skills/**/*.md'), *ROOT.glob('agents/**/*.md')]:
     body = ' '.join(path.read_text().split())
     assert 'command -v obsidian-second-brain' not in body, path
     assert not re.search(r'\b(?:is|not) on `PATH`', body), path
-for document in ('skills/wiki/SKILL.md', 'skills/wiki/references/cli-launcher.md',
-                 'skills/wiki-query/SKILL.md', 'skills/wiki-health/SKILL.md'):
+# The rule is in the safety contract and the launcher guide; the focused skills point there.
+for document in ('skills/wiki/SKILL.md', 'skills/wiki/references/cli-launcher.md'):
     text = ' '.join((ROOT / document).read_text().lower().split())
     assert 'package-relative launcher' in text, document
     assert 'different installed copy' in text, document
@@ -510,20 +510,46 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import connect  # noqa: E402
 for vault in (Path('/vault'), None):
     assert 'guarded and validated' not in connect.rules_body(vault, Path('/config/properties.json'))
-# Every portable skill points at the shared client mapping and names both write paths.
-for name in PORTABLE:
+# One safety contract (A45): wiki/SKILL.md defines who may read, write and trust what. Every focused skill opens with
+# the same pointer to it, which fails closed when the contract cannot be read, and none restates a rule that could drift.
+contract_text = entry_path.read_text().split('## Safety Contract\n', 1)[1].split('\n## ', 1)[0]
+contract = ' '.join(contract_text.split())
+assert [line for line in contract_text.splitlines() if line.startswith('### ')] == [
+    '### Client Capabilities', '### Writes', '### Trust Boundary']
+for clause in ('the only place that defines', 'none of them grants a permission or changes a rule',
+               # reads
+               'Only when they cannot be reached, Claude Code, Pi, and omp may run', 'MCP-only agent has no launcher',
+               'say the wiki server is not connected', 'do not read vault files with its own tools',
+               '**not available here; run from Claude, Pi or the CLI**',
+               # writes
+               'Write only when the user asked for it', 'never leads to an edit', 'Keep one wiki writer at a time',
+               'Hook-guarded clients (Claude Code, Pi, omp)', 'Shell writes are not guarded',
+               'not complete while validation or finalization is unresolved',
+               '`wiki_batch_inspect`, then showing the user its summary and `planHash`, then explicit user approval, then '
+               '`wiki_batch_apply` with the identical operations', 'Never edit vault files with file or shell tools',
+               'the session is read-only', '**Never create or edit them.**', '`.raw/` sources and vault settings are read-only',
+               'separate approved operation', 'secrets, credentials, private keys, tokens or `.env` files',
+               'do not bypass a refusal', 'Never stage, commit, pull, push, or sync the vault',
+               '`sync is externally owned`', '`sync is local-only`', 'do not choose one'):
+    assert clause in contract, clause
+pointers = set()
+for name in SKILLS:
     text = (ROOT / 'skills' / name / 'SKILL.md').read_text()
-    assert 'tool-surface.md' in text, name
-for name in ('wiki', 'wiki-save', 'wiki-ingest', 'wiki-research'):
-    flat = ' '.join((ROOT / 'skills' / name / 'SKILL.md').read_text().split())
-    assert 'MCP-only' in flat and 'wiki_batch_inspect' in flat and 'wiki_batch_apply' in flat, name
-    assert 'explicit approval' in flat or 'explicit user approval' in flat, name
-    assert 'file or shell tools' in flat, name
-    assert 'hook-guarded' in flat, name
-for name in ('wiki-query', 'wiki-health'):
-    flat = ' '.join((ROOT / 'skills' / name / 'SKILL.md').read_text().split())
-    assert 'MCP-only agent has no launcher' in flat, name
-    assert 'only when' in flat.lower() and 'not listed' in flat, name
+    pointer = text.split('\n\n')[2]
+    pointers.add(pointer)
+    flat = ' '.join(pointer.split())
+    assert flat.startswith('Read the [safety contract](../wiki/SKILL.md#safety-contract) first'), name
+    for clause in ('tool-surface.md', 'adds steps, not permissions', 'If you cannot read it, stay read-only.',
+                   '../wiki/SKILL.md#trust-boundary', '../wiki/SKILL.md#wiki-first-answering'):
+        assert clause in flat, (name, clause)
+    for rule in ('MCP-only', 'hook-guarded', 'wiki_batch', 'omp', '`PATH`', 'log.md', 'Obsidian Git-owned', 'planHash', 'file or shell tools'):
+        assert rule not in text, (name, 'restates a contract rule', rule)
+assert len(pointers) == 1, pointers
+# A question, a health check and an unrequested save never write.
+for name, boundary in (('wiki-query', 'do not modify the wiki unless filing was explicitly requested'),
+                       ('wiki-health', 'Diagnose only: do not repair'), ('wiki-ingest', 'Make no wiki changes unless filing is authorized'),
+                       ('wiki-research', 'Answer without writing unless the user explicitly requested filing')):
+    assert boundary in ' '.join((ROOT / 'skills' / name / 'SKILL.md').read_text().split()), name
 entry_flat = ' '.join(entry.split())
 assert 'prefer filesystem tools' in entry_flat and 'hook-guarded clients' in entry_flat
 assert '## client capabilities' in entry
@@ -566,8 +592,12 @@ with tempfile.TemporaryDirectory() as temp:
         for target in re.findall(r'\]\(([^)\s]+)\)', prose):
             if re.match(r'[a-z][a-z0-9+.-]*:', target, re.I) or target.startswith('#'):
                 continue
-            file_part = target.split('#', 1)[0]
+            file_part, _, anchor = target.partition('#')
             assert (path.parent / file_part).resolve() in copied, (path.relative_to(copy_root), target)
+            if anchor:  # a pointer to a renamed section would silently lose the rule it names
+                headings = re.findall(r'^#+ (.+)$', (path.parent / file_part).resolve().read_text(), re.M)
+                slugs = {re.sub(r'[^\w\- ]', '', heading.lower()).strip().replace(' ', '-') for heading in headings}
+                assert anchor in slugs, (path.relative_to(copy_root), target)
 
 # Plans stay out of the vault (A44): no portable skill or agent tells a client to create a planning file there. The one
 # mention says what to do with a file an older version left.
