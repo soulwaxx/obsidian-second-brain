@@ -216,6 +216,26 @@ class SourceReviewTests(unittest.TestCase):
         self.cli(*batch["argv"][2:])
         self.assertEqual(self.guide()["next"], "page")
 
+    def test_an_interrupted_rollback_is_finished_by_rollback(self):
+        original = self.page.read_bytes()
+        self.interrupt({"version": 1, "operations": [{"path": "wiki/topic.md", "expectedHash": hashlib.sha256(original).hexdigest(),
+                                                      "content": PAGE + "More.\n"}]}, "wiki-page")
+        batch = self.step(self.guide(), "recover")["batches"][0]["batchId"]
+        save = BATCH._save_journal
+
+        def stop(vault, journal):
+            if journal["phase"] == "rolled-back":
+                raise RuntimeError("interrupted")
+            save(vault, journal)
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(BATCH, "_save_journal", stop), \
+                self.assertRaisesRegex(RuntimeError, "interrupted"):
+            BATCH.rollback(self.vault, batch, self.config)
+        argv = self.step(self.guide(), "recover")["batches"][0]["argv"]
+        self.assertEqual(argv[2], "batch-rollback")
+        self.cli(*argv[2:])
+        self.assertEqual(self.page.read_bytes(), original)
+        self.assertEqual(self.guide()["next"], "observe")
+
     def test_unreadable_history_or_ledger_stops_the_review(self):
         self.observe()
         journals = self.vault / ".vault-meta/lifecycle/batches"
@@ -300,6 +320,13 @@ class SourceReviewTests(unittest.TestCase):
             result = self.cli(*base, *bad, ok=False)
             self.assertEqual(result.returncode, 1)
             self.assertIn("error", json.loads(result.stdout))
+
+    def test_an_existing_page_with_a_decomposed_name_can_be_reviewed(self):
+        name = "wiki/cafe\u0301.md"
+        (self.vault / name).write_text(PAGE, encoding="utf-8")
+        report = json.loads(self.cli("source-review", "--root-id", "notes", "--source-root", str(self.sources), "--asset-id", "asset-report",
+                                     "--locator", "report.txt", "--page", name, "--json").stdout)
+        self.assertEqual((report["page"], report["next"]), (name, "observe"))
 
     def test_a_state_layout_disagreement_is_named_instead_of_steps_that_would_refuse(self):
         self.config.write_text(json.dumps({"vaultPath": str(self.vault), "sync": {"owner": "external"}}), encoding="utf-8")

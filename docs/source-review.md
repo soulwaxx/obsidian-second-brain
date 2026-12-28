@@ -41,7 +41,8 @@ return an earlier batch again. That is expected, and you can name it.
 
 Step states:
 
-- `done`: the vault already records it for the current bytes.
+- `done`: the vault already records it for the current bytes, or you named the page batch
+  with `--page-batch`.
 - `next`: do this now. `next` at the top of the JSON names it.
 - `waiting`: an earlier step comes first.
 - `available`: optional, or a report you can run.
@@ -60,8 +61,8 @@ ledger, the batch journals and the current files:
   same step is still next.
 - **Interrupted step:** the guide stops while any batch in the vault is unfinished and
   prints `batch-recover` for it. You can also roll it back while that is still allowed.
-  If a rollback found a page that was edited since, it prints `batch-rollback`; restore
-  the page text first.
+  If a rollback was started, it prints `batch-rollback` instead. When that rollback
+  found a page that was edited since, restore the page text first.
 - **Changed source:** the review starts again at `observe`. A batch that was already
   used is marked as recorded for an earlier comparison.
 - **Changed page:** the review returns to `page`.

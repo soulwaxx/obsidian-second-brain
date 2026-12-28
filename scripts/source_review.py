@@ -87,14 +87,15 @@ def guide(vault: Path, config: Path, root_id: str, root: Path, asset_id: str, lo
           page_batch: str | None = None) -> dict[str, Any]:
     vault = Path(vault).resolve(strict=True)
     LEDGER.make_asset(asset_id, root_id, locator)  # refuses invalid identities before anything is read
-    if (not LEDGER._validate_page_path(page) or unicodedata.normalize("NFC", page) != page
-            or page.casefold().startswith("wiki/meta/evidence/")):
-        raise ReviewError("invalid-page", "--page must be the canonical, NFC path of a page under wiki/, outside wiki/meta/evidence/")
+    if not LEDGER._validate_page_path(page) or page.casefold().startswith("wiki/meta/evidence/"):
+        raise ReviewError("invalid-page", "--page must be the canonical path of a page under wiki/, outside wiki/meta/evidence/")
 
     def command(name: str, *arguments: str) -> list[str]:
         return [sys.executable, str(CLI), name, *arguments, "--vault", str(vault), "--config", str(config), "--json"]
 
     page_hash = _page_hash(vault, page)
+    if page_hash is None and unicodedata.normalize("NFC", page) != page:
+        raise ReviewError("invalid-page", "the name of a new page must be in NFC form")
     result: dict[str, Any] = {"operation": "source-review", "schemaVersion": 1, "rootId": root_id, "assetId": asset_id,
                               "locator": locator, "page": page, "status": "blocked", "next": None, "steps": [], "notice": NOTICE}
     steps = result["steps"]
@@ -120,7 +121,9 @@ def guide(vault: Path, config: Path, root_id: str, root: Path, asset_id: str, lo
         steps.append(_step("recover", "blocked", "unfinished-batch", batches=[
             {"batchId": item["batchId"], "authority": item["authority"], "phase": item["phase"],
              # Recovery refuses a batch whose rollback has started; that one can only be rolled back.
-             "argv": command("batch-rollback" if item["phase"] == "rollback-conflict" else "batch-recover", "--batch-id", item["batchId"])}
+             "argv": command("batch-rollback" if item["phase"] == "rollback-conflict"
+                             or any(entry["state"] == "rolled-back" for entry in item["entries"]) else "batch-recover",
+                             "--batch-id", item["batchId"])}
             for item in unfinished[:MAX_LISTED]]))
         return {**result, "next": "recover"}
 
