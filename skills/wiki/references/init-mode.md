@@ -18,7 +18,7 @@ or `none` (local only); an existing config keeps its stored owner. With
 `external` and `none` keep package state outside the vault and need neither Git
 nor Obsidian. Preserve unrelated existing configuration. If the active integration reports a config
 diagnostic, stop wiki writes and use the exact, explicitly approved repair
-workflow in `SKILL.md`; do not guess the target vault or reset its config.
+workflow in [setup workflow](setup-workflow.md); do not guess the target vault or reset its config.
 With `sync.owner: "obsidian-git"`, Obsidian Git is the version-control
 prerequisite: follow [git-setup.md](git-setup.md) and review ignore rules before
 enabling backups. For the other owners see the package doc `docs/setup.md`,
@@ -38,10 +38,8 @@ Other optional Obsidian plugins are described in
    scale to 3-4 areas.
 
 2. **Plan.** List intended pages, evidence sources, relationship edges, and
-   open questions. Use a temporary `wiki/_plan.md` when it helps track a large
-   pass (see Planning Discipline in
-   [authoring-standards.md](authoring-standards.md)); an MCP-only agent keeps
-   the plan in working context because batch writes refuse `_plan.md`.
+   open questions in working context (see Planning Discipline in
+   [authoring-standards.md](authoring-standards.md)).
 
 3. **Entry point.** Follow the existing vault's entry-point convention. For a
    new vault, `wiki/quickstart.md` gives an overview, links, and a `## Backlog`.
@@ -54,14 +52,10 @@ Other optional Obsidian plugins are described in
    repository, business, personal, research, or book/course — see
    [ingest-recipes.md](ingest-recipes.md).
 
-5. **Middleware.** Follow pre-write authorization, post-write validation, and
-   batch finalization in `SKILL.md`. Supported file tools use the lifecycle;
-   without it, run the manual middleware checks. An MCP-only agent writes
-   through the reviewed batch flow in [tool-surface.md](tool-surface.md)
-   instead. Repair invalid changed pages
-   before publishing their batch. The vault's sync owner (Obsidian Git by default) owns version control.
+5. **Write.** Follow the [safety contract](../SKILL.md#safety-contract). Repair
+   invalid changed pages before publishing their batch.
 
-6. **Cleanup.** Delete any temporary `_plan.md`. Run the Coverage Self-Check in
+6. **Finish.** Run the Coverage Self-Check in
    [authoring-standards.md](authoring-standards.md). Leave backlog in
    quickstart.md.
 

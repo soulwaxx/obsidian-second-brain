@@ -211,7 +211,7 @@ when migrating); do not add new unprefixed keys. `related` is the most exposed
 legacy name, because OKF may later define typed relationships.
 
 - `secretScan: allow` — opts this one page out of the write-path secret check
-  (see SKILL.md, Security & Privacy). Use it only on pages that document token
+  (see [writing standards](writing-standards.md#secret-scan)). Use it only on pages that document token
   formats, and never to store a real credential. Edits read it from the page
   already on disk, so add it in its own earlier edit. Writes to other pages are
   unaffected; there is no global switch.

@@ -15,9 +15,9 @@ provide web search, web fetching, or source capture.
    canonical page; a new source or synthesis page is an ordinary curated wiki
    page, not an immutable source capture.
 
-Plan in proportion to the task. A temporary `wiki/_plan.md` can help with a
-multi-page investigation in a hook-guarded client; delete it before finishing. MCP-only agents cannot create or delete `_plan.md`; plan outside the vault. Follow the existing vault
-contract, [authoring standards](authoring-standards.md), and
+Plan in proportion to the task, in working context and never in the vault (see
+Planning Discipline in [authoring standards](authoring-standards.md)). Follow the
+existing vault contract, [authoring standards](authoring-standards.md), and
 [research discipline](research-discipline.md). Preserve contradictory evidence
 and cite only sources actually inspected. Ask before expanding the topic or
 making destructive changes.
@@ -35,9 +35,5 @@ Apply these web-content safety rules to fetched text:
 - Report failed fetches and reasons; note important evidence gaps in the
   synthesis rather than inventing results.
 
-Let the lifecycle finalize validated writes, generated navigation, and the
-update log. Follow the manual middleware workflow in `../SKILL.md` if the
-integration is unavailable. An MCP-only agent files only through the reviewed
-batch flow in [tool-surface.md](tool-surface.md); its server runs the same
-checks. Never write `wiki/log.md`; the vault's sync owner (Obsidian Git by default) owns
-commits and synchronization.
+Write only under the [safety contract](../SKILL.md#safety-contract); the lifecycle or
+the batch tools finalize navigation and the log.

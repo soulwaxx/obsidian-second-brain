@@ -224,11 +224,12 @@ start_semantic_refresh() {
 
 # With features.autoRecall on and recall not ready, say why and print the reviewed
 # next action that `doctor` reports. Reads only; prints nothing when ready or off.
-# --skip-okf-upgrade keeps the OKF readiness scan (seconds on large vaults) out of the start budget.
+# --quick keeps the checks that read every page (seconds on large vaults) out of the start budget and
+# judges freshness by file fingerprint, exactly as recall itself does.
 recall_not_ready_notice() {
   [ -z "$config_error" ] || return 0
   [ "$recall_enabled" = true ] || return 0
-  "$python" "$script_root/scripts/obsidian-second-brain.py" doctor --vault "$vault" --config "$properties" --json --skip-okf-upgrade 2>/dev/null \
+  "$python" "$script_root/scripts/obsidian-second-brain.py" doctor --vault "$vault" --config "$properties" --json --quick 2>/dev/null \
     | hook_json recall-notice 2>/dev/null || true
 }
 

@@ -8,6 +8,9 @@ a page was reconciled, that its claims are true, or that a human review occurred
 
 ## Selected workflow
 
+[`source-review`](source-review.md) shows which of these steps is next for one source
+and one page, and prints its inspect command. The steps and approvals stay the same.
+
 Use an absolute local source-root mapping only for the invocation. The persisted
 root ID and asset ID are explicit portable identities; locators are relative
 POSIX paths under that root. The mapping itself is not persisted as an absolute

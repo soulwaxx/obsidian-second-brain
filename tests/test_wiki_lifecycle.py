@@ -1033,6 +1033,30 @@ with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-busy-merge-") as tmp:
     assert merged == {} and busy_report.get("busy") is True, (merged, busy_report)
     assert (vault / ".vault-meta/lifecycle" / wiki_lifecycle.snapshot_name(owner)).exists(), "busy merge keeps the snapshot"
 
+# A plan file left in the wiki by an interrupted session (older skills allowed one) is never knowledge: a later
+# session's finalize, index, log, search, catalog and read all leave it out, and nothing deletes it.
+with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-left-plan-") as tmp:
+    vault, caller = setup(Path(tmp))
+    plan, topic = vault / "wiki/_plan.md", vault / "wiki/topic"
+    capture(vault, caller, plan)
+    plan.write_text(page("Plan", "Unverified zebrafish claim."))
+    record(vault, caller, plan)  # interrupted here: no finalize ran
+    capture(vault, caller, topic / "kept.md")
+    topic.mkdir()
+    (topic / "kept.md").write_text(page("Kept", "Reviewed fact."))
+    record(vault, caller, topic / "kept.md")
+    finalize(vault, retrieve=True)
+    assert "kept" in (vault / "wiki/log.md").read_text()
+    for path in vault.rglob("*"):
+        if path.is_file() and path != plan and ".git" not in path.parts:
+            assert "zebrafish" not in path.read_text() and "_plan" not in path.read_text(), path
+    found = json.loads(run(RETRIEVE, "search", "zebrafish", "--vault", vault, "--json").stdout)
+    assert not found["results"], found
+    listed = json.loads(run(RETRIEVE, "catalog", "--vault", vault, "--json").stdout)
+    assert listed["paths"] == ["wiki/base.md", "wiki/topic/kept.md"], listed
+    run(RETRIEVE, "outline", "--vault", vault, "--page", "wiki/_plan.md", "--json", ok=False)
+    assert plan.read_text() == page("Plan", "Unverified zebrafish claim.")
+
 # Obsolete pre-ownership pending records fail closed without modifying state.
 with tempfile.TemporaryDirectory(prefix="wiki-lifecycle-obsolete-capture-") as tmp:
     vault, _ = setup(Path(tmp))

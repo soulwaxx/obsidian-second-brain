@@ -3,9 +3,9 @@
 The wiki skills work in Claude Code, Pi, omp, and MCP-only agents (for example
 Codex CLI, GitHub Copilot, Cursor, OpenCode). What a client can read, write, and
 run differs, so choose the route by the capabilities you actually have, not by
-assumption. This guide is the one place that maps clients to tools; the other
-skills and references defer to it. Trust, OKF, selection, and safety rules do not
-change with the client: follow [the wiki skill](../SKILL.md) in every case.
+assumption. This guide maps clients to tools and holds the details of the batch
+flow and the search filters. The rules are the same for every client and are in the
+[safety contract](../SKILL.md#safety-contract).
 
 The skills are installed either from the package (Claude plugin or Pi package)
 or as a self-contained copy of the six skill folders (`wiki`, `wiki-query`,
@@ -65,7 +65,7 @@ client's name, or your model's identity:
   `<package>/scripts/obsidian-second-brain.mjs` exists beside it) while no
   vault is configured yet, as in setup or init, or hooks are disabled: that
   package session is never read-only; follow the manual guard, validate, and
-  sync order in the wiki skill, and use setup, the CLI, and the package scripts.
+  sync order in the [middleware workflow](middleware-workflow.md), and use setup, the CLI, and the package scripts.
 
 The MCP server's `initialize` instructions also begin
 `Configured Obsidian wiki: "<vault>/wiki"` and Copilot, Cursor, and other
@@ -85,18 +85,15 @@ Do not set the
 `vault` input unless the user selected a different vault; the server or
 extension already uses the configured one.
 
-- Pi, omp, and Claude Code may run the package CLI through the package-relative
-  launcher procedure in [focused workflows](cli-launcher.md#run-the-package-cli)
-  only when the read tools cannot be reached (for example the server is disabled).
-- An MCP-only agent has no CLI fallback and no package path. If the read tools
-  are not listed, say the wiki server is not connected and stop; do not read or
-  search vault files with the client's own tools.
+Without reachable read tools (for example the server is disabled), Pi, omp, and
+Claude Code use the [package-relative launcher](cli-launcher.md#run-the-package-cli);
+an MCP-only agent says that the wiki server is not connected and stops.
 
 When search misses or its index is unavailable, use `wiki_catalog` to discover
 paths independently of indexes, then `wiki_outline` and `wiki_read` to inspect
 promising pages. Narrow by directory prefix and follow the snapshot continuation;
 a scan limit or error is not proof of absence. Reserved `index.md` pages are not
-readable through `wiki_read`. MCP-only agents have no CLI fallback.
+readable through `wiki_read`.
 
 A page can exclude itself with `x-osb-retrieval` (see `frontmatter.md`), so a miss
 can also mean that the user excluded it. If a read returns `page-withdrawn`, stop:
@@ -121,11 +118,8 @@ matches.
 ## Writing
 
 **Hook-guarded clients (Claude Code, Pi, omp).** Write with the client's file
-tools; the hook authorizes the destination, validates the page, and finalizes
-navigation and logging. Shell writes are not guarded and follow the guard,
-validate, and sync order in the wiki skill; without an active hook, that
-order applies to file-tool writes too. A reviewed batch is optional for a
-larger coordinated change, through the package CLI.
+tools, as the contract describes. A reviewed batch for a larger coordinated change
+goes through the package CLI; see [reviewed batches](focused-workflows.md#reviewed-batches).
 
 **MCP-only agents.** Change the wiki only through the batch tools:
 
@@ -147,13 +141,11 @@ larger coordinated change, through the package CLI.
    tool.
 
 Never create, edit, move, or delete vault files with the client's own file or
-shell tools, and never write `index.md` or `log.md`; the server generates the
-indexes and owns the log. Never put secrets in page content; the write-path
-secret check refuses them. Keep one wiki writer at a time. If `wiki_batch_*`
-are not listed, the session is read-only: say that writing needs the server's
-`--tools all` profile and do not look for another write path. Save, ingest,
-research filing, and every other write in the focused skills use this flow for
-an MCP-only agent.
+shell tools. The server generates the indexes, owns the log and runs the secret
+check. If `wiki_batch_*` are not listed, the session is read-only: say that writing
+needs the server's `--tools all` profile and do not look for another write path.
+Save, ingest, research filing, and every other write use this flow for an MCP-only
+agent.
 
 ## Not available to MCP-only agents
 
@@ -173,6 +165,3 @@ clients, and continue with the parts of the task the tools do cover.
 - Pi and omp keep their native tools and do not use MCP.
 - Claude's plugin runs the MCP server with the `read` profile only; its write
   path is the hook-guarded file tools. It never lists `wiki_batch_*`.
-- Preference when several routes exist: native or MCP read tools first, then the
-  package-relative CLI for Claude and Pi. Never use an `obsidian-second-brain`
-  bin on `PATH`; it may be a different installed copy or version.

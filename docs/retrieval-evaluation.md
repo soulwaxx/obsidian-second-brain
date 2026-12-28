@@ -2,7 +2,7 @@
 
 `scripts/evaluate-retrieval.py` measures prepared retrieval caches against an
 explicit, versioned gold file. It is separate from the deterministic
-`benchmark-semantic-retrieval.py` boundary fixture, and is not a CI model-quality
+source-checkout `tests/bench_semantic_boundaries.py` boundary fixture, and is not a CI model-quality
 gate. Keep private corpus content, gold, queries and reports outside the source
 repository and published package. Commit only synthetic public-safe fixtures.
 

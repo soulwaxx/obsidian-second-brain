@@ -26,7 +26,7 @@ try {
     "scripts/module_loading.py", "scripts/config_contract.py", "scripts/hook_json.py", "scripts/semantic_profiles.py", "scripts/loopback_url.py", "scripts/semantic_refresh.py", "scripts/semantic-chunks.py", "scripts/auto_recall.py", "scripts/wiki_lifecycle.py", "scripts/bash_wiki_warning.py", "scripts/bootstrap-vault.py",
     "scripts/bm25-index.py", "scripts/bm25_history.py", "scripts/bm25_postings.py", "scripts/bm25_sources.py",
     "scripts/retrieval.py", "scripts/retrieval_filters.py", "scripts/search_lifecycle.py", "scripts/declared_freshness.py", "scripts/evaluate-retrieval.py", "scripts/retrieval_policy.py", "scripts/retrieval_projection.py", "scripts/retrieval_tokenizer.py",
-    "scripts/obsidian-second-brain.py", "scripts/obsidian-second-brain.mjs", "scripts/pi_wiki_tools.py", "scripts/wiki_catalog.py", "scripts/evidence_reports.py", "scripts/evidence_ledger.py", "scripts/wiki_batch.py", "scripts/source_baselines.py", "scripts/source_drift.py", "scripts/retrieval_reads.py",
+    "scripts/obsidian-second-brain.py", "scripts/obsidian-second-brain.mjs", "scripts/pi_wiki_tools.py", "scripts/wiki_catalog.py", "scripts/evidence_reports.py", "scripts/evidence_ledger.py", "scripts/wiki_batch.py", "scripts/source_baselines.py", "scripts/source_drift.py", "scripts/source_review.py", "scripts/retrieval_reads.py",
     "scripts/obsidian_compat.py", "scripts/fs_probe.py", "scripts/drive_hygiene.py",
     "scripts/wiki_evidence.py", "scripts/page_identity.py", "scripts/evidence_dependencies.py", "scripts/evidence_impact.py", "scripts/evidence_trace.py", "scripts/evidence_explain.py", "scripts/evidence_neighbors.py", "scripts/evidence_premises.py", "scripts/wiki_changes.py", "docs/changes.md",
     "scripts/maintenance.py", "scripts/maintenance_hubs.py", "scripts/maintenance_relationships.py", "scripts/maintenance_consolidation.py",
@@ -38,12 +38,12 @@ try {
     "skills/wiki/scripts/okf_mw/guard.py", "skills/wiki/scripts/okf_mw/validate.py",
     "skills/wiki/scripts/okf_mw/sync.py", "skills/wiki/scripts/okf_mw/lint.py",
     "skills/wiki/scripts/okf_mw/okf_paths.py", "skills/wiki/scripts/okf_mw/ownership.py", "skills/wiki/scripts/okf_mw/state_layout.py",
-    "docs/setup.md", "docs/link-compatibility.md", "docs/pi-tools.md", "docs/mcp.md", "docs/agents.md", "docs/source-baselines.md", "docs/source-drift.md", "docs/maintenance.md", "docs/maintenance-autofix.md",
+    "docs/setup.md", "docs/link-compatibility.md", "docs/pi-tools.md", "docs/mcp.md", "docs/agents.md", "docs/source-baselines.md", "docs/source-drift.md", "docs/source-review.md", "docs/maintenance.md", "docs/maintenance-autofix.md",
   ]) {
     assert.ok(files.has(resource), `missing npm resource: ${resource}`);
   }
   for (const resource of [
-    "scripts/provision-retrieval.py", "scripts/retrieve.py", "scripts/contextual-prefix.py",
+    "scripts/benchmark-semantic-retrieval.py", "scripts/provision-retrieval.py", "scripts/retrieve.py", "scripts/contextual-prefix.py",
     "scripts/wiki_migrate.py", "scripts/wiki_history.py", "scripts/connect_adapters/copilot_vscode.py",
     "docs/link-migration.md",
   ]) {

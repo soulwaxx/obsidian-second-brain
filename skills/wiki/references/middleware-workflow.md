@@ -59,7 +59,7 @@ in the vault: a page without frontmatter or `type` then exits 0 with a
 `warnings` entry instead of failing.
 
 Pass the selected vault as `<vault-root>`, regardless of caller cwd. The scripts
-resolve from `<skill-dir>` (see Canonical Location). If the guard fails, do not
+resolve from `<skill-dir>` (see Canonical Location in the [wiki skill](../SKILL.md#canonical-location)). If the guard fails, do not
 write; if validation fails, repair or remove the invalid changed page.
 
 **Link-graph lint.** `validate.py` checks one file's frontmatter and `guard.py`

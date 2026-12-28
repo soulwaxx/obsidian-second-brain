@@ -1074,14 +1074,21 @@ def _rejected_by_v03(container: Mapping[str, Any], key: str) -> bool:
     return not lenient
 
 
-_UPGRADE_BLOCKING = (
-    "statusOutOfVocabulary",
-    "legacySources",
-    "sourcesWithoutResource",
-    "naiveTimestamps",
-    "verifiedMissingByAt",
-    "fallbackOnlyPaths",
-)
+# The words for each readiness count. Doctor, the ``okf-upgrade`` report and its
+# plan all print these, so a category is worded in one place.
+UPGRADE_BLOCKING_LABELS = {
+    "statusOutOfVocabulary": "status outside draft/stable/deprecated",
+    "legacySources": "legacy string sources",
+    "sourcesWithoutResource": "sources without resource",
+    "naiveTimestamps": "timestamps without an offset",
+    "verifiedMissingByAt": "verified entries missing by/at",
+    "fallbackOnlyPaths": "fallback-only paths",
+}
+UPGRADE_INFORMATIONAL_LABELS = {
+    "unprefixedExtensionKeys": "unprefixed extension keys",
+    "nonConceptMarkdown": "non-concept .md files",
+    "unresolvedPaths": "unresolved path fields",
+}
 
 
 def _dotted(path: Sequence[Any]) -> str:
@@ -1213,8 +1220,8 @@ def okf_upgrade_readiness(
     declared = _declared_version(wiki_dir)
     fallback = declared != UPGRADE_TARGET
     paths = BundlePaths(relative for _, relative in entries)
-    counts = dict.fromkeys(_UPGRADE_BLOCKING, 0)
-    informational = {"unprefixedExtensionKeys": 0, "nonConceptMarkdown": 0, "unresolvedPaths": 0}
+    counts = dict.fromkeys(UPGRADE_BLOCKING_LABELS, 0)
+    informational = dict.fromkeys(UPGRADE_INFORMATIONAL_LABELS, 0)
     scanned = 0
     complete = True
     started = time.monotonic()

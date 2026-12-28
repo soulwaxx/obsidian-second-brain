@@ -735,6 +735,31 @@ state of agents wired by `obsidian-second-brain connect` as `connected`, `newer-
 `absent` or `manual-only`, read from the install manifest next to the selected config.
 Doctor only reads it; see [Connect agents to the wiki](agents.md#doctor-and-stale-connections).
 
+### Quick and full doctor
+
+`doctor` always runs the full report unless you ask for less. `doctor --quick` (CLI
+only) is for callers that need the setup, sync, lifecycle and search state fast, and
+for cloud folders where reading a page downloads it. The two differ only here:
+
+| Check | `doctor` | `doctor --quick` |
+| --- | --- | --- |
+| Index freshness | hashes every page (`current-by-hash`) | hashes only pages whose size, time or file identity changed (`current-by-stat`), as search does |
+| `okfUpgrade` | full scan | `skipped: true`, no counts |
+| `retrievalPolicy` | counts every page | `complete: false`, zero counts that mean "not checked" |
+| Semantic coverage | hashes the cached pages | `coverage: null`, "not measured by --quick" |
+
+Every report has a `depth` section: `level` (`full` or `quick`), `freshness`
+(`content-hash` or `file-fingerprint`) and `skipped`, which names the sections left
+out. All other checks, the stages, the next actions, the exit status and the
+read-only guarantee are the same. A quick report can miss an edit that kept the
+file's size, times and identity, so use the full report to diagnose a problem. Pi and
+MCP `wiki_doctor` always run the full report. The auto-recall notice at session start
+uses `--quick`, because recall judges freshness the same way.
+
+On synthetic vaults (macOS 27.3 arm64, Python 3.14.11, median of 5): 156 ms full and
+90 ms quick at 130 pages, 562 and 96 ms at 1,000, 2,496 and 128 ms at 5,000. Starting
+the program takes about 80 ms of each.
+
 ### OKF v0.3 upgrade readiness
 
 `doctor --json` (and Pi `wiki_doctor`, MCP `wiki_doctor`) also report an
@@ -760,7 +785,8 @@ the scan stops after 10 seconds and then reports `complete: false`
 `partial scan, complete: false` because its counts are lower bounds. The scan
 reuses `lint.py` and `validate.py` in process, reads only `wiki/`, and writes
 nothing. It costs about 3 seconds on 8,000 pages, so a latency-sensitive caller
-can pass `doctor --skip-okf-upgrade` (CLI only; `doctor` accepts it and no other
+can pass [`doctor --quick`](#quick-and-full-doctor), or `doctor --skip-okf-upgrade` to
+leave out only this scan (CLI only; `doctor` accepts it and no other
 command does): the section stays present, with `skipped: true`,
 `reason: "skipped"`, `counts: null` and no `nextActions`, and the human report
 prints nothing for it. Pi and MCP `wiki_doctor` always run the full scan. The
@@ -1083,9 +1109,11 @@ query input and never lazily embed documents or invoke legacy reranking.
 ISO-date queries remain lexical. Search can annotate selected results with current
 source lifecycle declarations; see [Lifecycle declarations in search](pi-tools.md#lifecycle-declarations-in-search)
 for their limits and historical-view semantics. No build or search
-command installs a model. A repeatable deterministic boundary-logic comparison is
-available with `python3 scripts/benchmark-semantic-retrieval.py`; its hand-authored
-vectors are not live model-quality evidence. The separate
+command installs a model. A repeatable deterministic boundary-logic comparison runs
+from a source checkout with `python3 tests/bench_semantic_boundaries.py`; its
+hand-authored vectors are not live model-quality evidence. Releases up to 4.12.0
+shipped it as `scripts/benchmark-semantic-retrieval.py`; the options and output are
+unchanged, but it needs the checkout. The separate
 [read-only evaluation command](retrieval-evaluation.md) uses reviewed paired
 EN/IT intents and temporal evidence on prepared private snapshots. Live runs are
 explicit, never CI dependencies, and do not install models or refresh caches.

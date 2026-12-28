@@ -25,7 +25,7 @@ CLI_MODULE = load_source("doctor_readiness_cli", str(CLI))
 
 LEGACY_KEYS = {"config", "dependencies", "vault"}
 VAULT_KEYS = {"batches"}
-NEW_KEYS = {"schemaVersion", "capabilities", "readiness", "autoRecall", "semantic", "connect", "pi", "okfUpgrade", "sync", "retrievalPolicy"}
+NEW_KEYS = {"schemaVersion", "capabilities", "readiness", "autoRecall", "semantic", "connect", "pi", "okfUpgrade", "sync", "retrievalPolicy", "depth"}
 OKF_UPGRADE_KEYS = {"declared", "target", "skipped", "ready", "complete", "reason", "pagesScanned", "counts", "informational", "nextActions"}
 OKF_BLOCKING = {"statusOutOfVocabulary", "legacySources", "sourcesWithoutResource", "naiveTimestamps", "verifiedMissingByAt", "fallbackOnlyPaths"}
 DEPENDENCY_KEYS = {"python", "pythonMinimum", "pythonSupported", "pythonError", "pyyaml", "git"}
@@ -723,6 +723,90 @@ class DoctorReadinessTests(unittest.TestCase):
         refused = self.run_cli("search", "coffee", "--skip-okf-upgrade")
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("--skip-okf-upgrade requires doctor", refused.stderr)
+
+    def test_upgrade_labels_come_from_one_source_for_doctor_and_okf_upgrade(self):
+        upgrade = load_source("doctor_readiness_upgrade", str(ROOT / "scripts/okf_upgrade.py"))
+        lint = CLI_MODULE.okf_lint()
+        self.assertEqual(set(lint.UPGRADE_BLOCKING_LABELS), OKF_BLOCKING)
+        self.assertEqual(upgrade.LABELS, {**lint.UPGRADE_BLOCKING_LABELS, **lint.UPGRADE_INFORMATIONAL_LABELS})
+        # The published wording, in report order: scripts may match on it.
+        self.assertEqual(list(upgrade.LABELS.values()), [
+            "status outside draft/stable/deprecated", "legacy string sources", "sources without resource",
+            "timestamps without an offset", "verified entries missing by/at", "fallback-only paths",
+            "unprefixed extension keys", "non-concept .md files", "unresolved path fields"])
+        # One vault with a finding in every blocking category: both commands print the same words.
+        self.configure()
+        (self.vault / "wiki/index.md").write_text('---\nokf_version: "0.2"\n---\n# Index\n', encoding="utf-8")
+        (self.vault / "wiki/sub").mkdir()
+        (self.vault / "wiki/target.md").write_text("---\ntype: note\n---\n", encoding="utf-8")
+        for name, field in (("status", "status: old"), ("legacy", "sources:\n  - plain"), ("bare", "sources:\n  - title: T"),
+                            ("naive", "stale_after: 2030-01-01T10:00:00"), ("verified", "verified:\n  - by: me"),
+                            ("fallback", "superseded_by: target.md")):
+            (self.vault / f"wiki/sub/{name}.md").write_text(f"---\ntype: note\n{field}\n---\n", encoding="utf-8")
+        counts = self.doctor()["okfUpgrade"]["counts"]
+        self.assertTrue(all(counts.values()), counts)
+        line = next(item for item in self.run_cli("doctor").stdout.splitlines() if item.startswith("OKF upgrade:"))
+        report = self.run_cli("okf-upgrade", "--vault", str(self.vault), "--to", "0.3").stdout
+        for key, label in lint.UPGRADE_BLOCKING_LABELS.items():
+            self.assertIn(f"{counts[key]} {label}", line)
+            self.assertRegex(report, rf"blocking +{counts[key]} {label}")
+
+    def test_quick_leaves_out_only_the_checks_that_read_every_page(self):
+        self.configure()
+        self.write_okf_vault()
+        (self.vault / "wiki/hidden.md").write_text("---\ntype: note\nx-osb-retrieval: no-search\n---\nHidden\n", encoding="utf-8")
+        self.build()
+        before = tree_snapshot(self.vault, self.config.parent)
+        full, quick = self.doctor(), self.doctor("--quick")
+        self.assertEqual(full["depth"], {"level": "full", "freshness": "content-hash", "skipped": []})
+        self.assertEqual(quick["depth"], {"level": "quick", "freshness": "file-fingerprint",
+                                          "skipped": ["okfUpgrade", "retrievalPolicy", "semanticCoverage"]})
+        self.assertEqual(self.doctor("--skip-okf-upgrade")["depth"]["skipped"], ["okfUpgrade"])
+        self.assertEqual(full["readiness"]["diagnostics"]["retrieval"].pop("freshness"), "current-by-hash")
+        self.assertEqual(quick["readiness"]["diagnostics"]["retrieval"].pop("freshness"), "current-by-stat")
+        self.assertTrue(full["retrievalPolicy"]["complete"])
+        self.assertEqual(full["retrievalPolicy"]["pages"]["no-search"], 1)
+        self.assertFalse(quick["retrievalPolicy"]["complete"])
+        self.assertTrue(quick["okfUpgrade"]["skipped"])
+        for section in ("depth", "okfUpgrade", "retrievalPolicy"):
+            full.pop(section), quick.pop(section)
+        self.assertEqual(quick, full)
+        self.assertIn("Depth: quick; not checked:", self.run_cli("doctor", "--quick").stdout)
+        self.assertNotIn("Depth:", self.run_cli("doctor").stdout)
+        self.assertEqual(tree_snapshot(self.vault, self.config.parent), before)
+        refused = self.run_cli("search", "coffee", "--quick")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("--quick requires doctor", refused.stderr)
+
+    def test_quick_opens_no_unchanged_page_and_still_reports_a_stale_index(self):
+        self.configure()
+        self.build()
+        page = self.vault / "wiki/coffee.md"
+        config, error = CLI_MODULE.load_config(self.config)
+        opened = []
+        read_source = CLI_MODULE.INDEX_MODULE.bm25_sources.read_source
+        def record(root, relative, *args, **kwargs):
+            opened.append(relative)
+            return read_source(root, relative, *args, **kwargs)
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(CLI_MODULE.INDEX_MODULE.bm25_sources, "read_source", side_effect=record):
+            CLI_MODULE.doctor(self.config, config, error, self.vault, quick=True)
+            self.assertEqual(opened, [])
+            CLI_MODULE.doctor(self.config, config, error, self.vault)
+            self.assertIn("wiki/coffee.md", opened)
+        page.write_text(page.read_text(encoding="utf-8") + "Changed.\n", encoding="utf-8")
+        quick = self.doctor("--quick")
+        self.assertEqual(quick["readiness"]["reason"], "index-stale")
+        self.assertEqual(quick["readiness"], self.doctor()["readiness"])
+        # The documented limit: a change that keeps size and times is seen only by the full report.
+        self.build()
+        info, text = page.stat(), page.read_text(encoding="utf-8")
+        index = CLI_MODULE.INDEX_MODULE.load_index(self.vault / ".vault-meta/retrieval/bm25.json")
+        page.write_text(text.replace("Changed.", "Altered."), encoding="utf-8")
+        os.utime(page, ns=(info.st_atime_ns, info.st_mtime_ns))
+        index["sourceStats"] = CLI_MODULE.INDEX_MODULE.bm25_sources.scan(self.vault, CLI_MODULE.INDEX_MODULE.RESERVED)
+        self.assertEqual(CLI_MODULE.INDEX_MODULE.source_freshness(self.vault, index), "current-by-stat")
+        self.assertEqual(CLI_MODULE.INDEX_MODULE.source_freshness(self.vault, index, deep=True), "stale")
 
     def test_pi_tool_exposure_is_diagnostic_only(self):
         self.configure()
