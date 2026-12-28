@@ -193,7 +193,11 @@ class SessionImportTests(unittest.TestCase):
 
     def test_no_passive_capture(self):
         """Nothing that runs by itself or ships refers to the prototype."""
-        files = [ROOT / "package.json"]
+        manifest = json.loads((ROOT / "package.json").read_text())
+        manifest["scripts"].pop("test:experiments")  # the one explicit command that may name it
+        for name in ("session_import", "session-import"):
+            self.assertNotIn(name, json.dumps(manifest))
+        files = []
         for name in ("hooks", "extensions", "skills", "scripts", "agents", ".claude-plugin"):
             files += [p for p in (ROOT / name).rglob("*") if p.is_file() and p.suffix != ".pyc"]
         self.assertGreater(len(files), 50)

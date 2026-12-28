@@ -134,6 +134,8 @@ JSON of an object with `evidence` (sorted references), `reason`, and
 requires reconsideration even if the source references are unchanged. A history entry contains `action`, `evidenceHash`
 and `comment`; a decision is associated with that exact evidence. The inbox
 is capped at 16 MiB. Source rechecks use the maintenance snapshot work limits.
+`list` therefore refuses when the premise pages of all stored ideas exceed
+16 MiB in total.
 
 Version 1 bound only the two references. It is read and converted in memory;
 `list` never writes, and the next successful mutation publishes version 2. Old

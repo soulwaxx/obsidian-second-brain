@@ -204,6 +204,14 @@ class ScanTests(Vault):
                 self.assertIn(reason, row['reasons'])
                 self.assertEqual(row['status'], 'insufficient-evidence')
 
+    def test_unreadable_frontmatter_abstains(self):
+        self.two()
+        path = self.vault / 'wiki/a.md'
+        path.write_text(path.read_text().replace('---\n', '---\ntitle: Lending: spring rules\n', 1))
+        result = self.scan()
+        self.assertEqual((result['status'], result['items']), ('insufficient-evidence', []))
+        self.assertEqual(result['abstentions'][0]['reasons'], ['unreadable-frontmatter'])
+
     def test_policy_pages_never_appear(self):
         for value, offered in (('no-recall', True), ('no-search', False), ('withdrawn', False), ('Withdrawn', False)):
             with self.subTest(value=value):
@@ -293,6 +301,27 @@ class CheckTests(Vault):
         # Line breaks inside a quote are ordinary spaces.
         base['statements'][0]['premises'] = [self.premise('lending', 'Borrowers\nreturn   12 rootstock'), other]
         self.assertEqual(self.evaluate(base)['status'], 'checkable')
+
+    def test_unreadable_frontmatter_is_never_a_verified_premise(self):
+        for broken in ('title: Lending: spring rules\nstatus: deprecated\n', 'type: concept\n'):
+            proposal = self.standard()
+            path = self.vault / 'wiki/lending.md'
+            path.write_text(path.read_text().replace('---\n', '---\n' + broken, 1))
+            proposal['statements'][0]['premises'][0] = self.premise('lending', 'Borrowers return 12 rootstock cuttings')
+            checked = self.evaluate(proposal)
+            self.assertEqual(checked['status'], 'insufficient-evidence', broken)
+            self.assertEqual(checked['statements'][0]['problems'], ['unreadable-frontmatter'])
+            self.assertIn('not added', self.add(proposal, code=1)['error'])
+
+    def test_comments_and_multiline_strikethrough_are_not_quotable(self):
+        for hidden in ('%% {}\n%%', '~~{}\nand more~~', '~~see [x](y.md)\n{}~~'):
+            self.write('lending', '# Lending\n\n' + hidden.format('Borrowers return 12 rootstock cuttings') + '\n\nVisible words here.\n')
+            self.write('storage', STORAGE)
+            for quote, expected in (('Borrowers return 12 rootstock', ['quote-not-found']), ('Visible words here.', [])):
+                proposal = self.proposal(('A claim.', [self.premise('lending', quote),
+                                                       self.premise('storage', 'kept in the cellar')]))
+                self.assertEqual(self.problems(proposal), [expected], hidden)
+        self.assertEqual(review_ideas._unstruck('a ~~ b ~~c\n\nd~~ e'), 'a ~~ b ~~c\n\nd~~ e')
 
     def test_quote_cannot_cut_a_number(self):
         self.write('lending', 'The cellar holds 1500 bundles of prunings.\n')
@@ -732,6 +761,17 @@ class InboxTests(Vault):
         self.append('storage')
         self.assertEqual(premises(), ['wiki/syntheses/cuttings.md'])
         self.assertIn('stale idea', draft(1)['error'])
+
+    def test_draft_text_cannot_become_a_code_block_or_break_the_yaml(self):
+        proposal = self.standard(kind='synthesis')
+        proposal['statements'][0]['text'] = '     Indented words.'
+        item = self.add(proposal)
+        self.decide('accept', item)
+        draft = self.cli('inbox', 'draft', '--id', item['id'], '--evidence-hash', item['evidenceHash'])['draft']
+        self.assertIn('\n- Indented words. (Premises: [', draft)
+        for char in '\ufffe\uffff':
+            with self.assertRaisesRegex(ValueError, 'invalid proposal title'):
+                review_ideas.parse(self.standard(title='Cuttings ' + char))
 
     def test_duplicated_page_id_is_not_recorded(self):
         self.write('other', 'Unrelated.\n', **{'x-page-id': 'lend-1'})

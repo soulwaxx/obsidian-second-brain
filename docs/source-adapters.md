@@ -68,7 +68,8 @@ One email message. `From` and `Date` are required.
 - Left out and counted: every other header including `Bcc` and `Received` (`omittedHeaders`),
   attachments and named parts, inline images, HTML parts, nested or external messages, other parts.
   MIME preamble and epilogue text is left out and not counted.
-- Refused: HTML-only messages (HTML is not converted), no plain-text body, malformed MIME or encoding,
+- Refused: HTML-only messages (HTML is not converted), no plain-text body, malformed MIME or encoding, an
+  invalid `Content-Type`,
   unknown charsets, repeated kept headers, headers that decode to line breaks or control characters, mbox
   files.
 

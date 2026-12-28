@@ -456,9 +456,11 @@ def semantic_display(query, chunk, answer_window):
     return {"excerpt": prefix}
 
 
-def hybrid_results(query, data, vault, lexical, endpoint, model, timeout, limit, *, semantic=None, answer_window=False):
-    """Rank union of lexical and semantic pages with reciprocal-rank fusion."""
-    status = {}
+def hybrid_results(query, data, vault, lexical, endpoint, model, timeout, limit, *, semantic=None, scored=None, answer_window=False):
+    """Rank union of lexical and semantic pages with reciprocal-rank fusion.
+
+    A caller that supplies ``semantic`` also supplies the ``scored`` pages of ``fuse_ranks``."""
+    status = {"scored": scored}
     if semantic is None:
         semantic = semantic_candidates(query, vault, endpoint, model, timeout, status=status)
     ranked, page_chunks = fuse_ranks(lexical, semantic, status.get("scored"))

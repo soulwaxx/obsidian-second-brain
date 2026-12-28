@@ -72,9 +72,10 @@ _QUALIFIER = re.compile(
     r"\b(?:only|unless|except|not|never|no|none|without|cannot|until|if|when|about|approximately|around|roughly|"
     r"nearly|at least|at most|up to|may|might|should|usually|often|sometimes|typically|by default|currently|"
     r"planned|proposed|estimated|expected)\b|n['’]t\b", re.I)
-_HIDDEN_SPANS = re.compile(r'<!--.*?(?:-->|\Z)|<(del|s|strike)\b[^>]*>.*?(?:</\1\s*>|\Z)', re.S | re.I)
-# The projection leaves strikethrough on lines with links or HTML; a quote must not come from there either.
-_STRUCK = re.compile(r'(?<!~)~~(?![~\s])[^\r\n]*?(?<![~\s])~~(?!~)')
+_HIDDEN_SPANS = re.compile(r'<!--.*?(?:-->|\Z)|%%.*?%%|<(del|s|strike)\b[^>]*>.*?(?:</\1\s*>|\Z)', re.S | re.I)
+# The projection leaves strikethrough that spans lines, or is on lines with links or HTML; a quote must not
+# come from there either.
+_STRIKE_MARK = re.compile(r'(?<!~)~~(?!~)|\r?\n[ \t]*(?=\r?\n)')
 
 
 class _Parser(argparse.ArgumentParser):
@@ -84,6 +85,7 @@ class _Parser(argparse.ArgumentParser):
 
 def _text(value, name, limit, minimum=1):
     if (not isinstance(value, str) or not minimum <= len(value.strip()) or len(value) > limit
+            or '\ufffe' in value or '\uffff' in value  # not allowed in YAML, so a draft could not be read
             or any(unicodedata.category(char) in {'Cc', 'Cs', 'Zl', 'Zp'} and not (name == 'quote' and char in '\r\n\t')
                    for char in value)):
         raise ValueError(f'invalid proposal {name}: {minimum} to {limit} characters without control characters')
@@ -139,6 +141,14 @@ def refs(candidate):
     return [premise['readRef'] for statement in candidate['statements'] for premise in statement['premises']]
 
 
+def _strict_metadata(text):
+    """The page's frontmatter, or None when it cannot be read: its status and sources are then unknown."""
+    try:
+        return maintenance._metadata(text, maintenance.LINT.validator_module(), strict=True)
+    except (ValueError, AttributeError, IndexError, KeyError, TypeError, RecursionError):
+        return None
+
+
 def _load(vault, page, budget):
     """One live premise page, or None when it cannot be read. ``_states`` applies its retrieval policy."""
     try:
@@ -146,11 +156,9 @@ def _load(vault, page, budget):
     except retrieval_reads.ReadError:
         return None
     text = raw.decode('utf-8', 'replace')
-    try:
-        meta = maintenance._metadata(text, maintenance.LINT.validator_module())
-    except (ValueError, AttributeError, IndexError, KeyError, TypeError, RecursionError):
-        meta = {}
-    return {'digest': digest, 'source': text, 'meta': meta, 'policy': retrieval_policy.policy(text)}
+    meta = _strict_metadata(text)
+    return {'digest': digest, 'source': text, 'meta': meta or {}, 'readable': meta is not None,
+            'policy': retrieval_policy.policy(text)}
 
 
 def _states(page, loaded, recorded):
@@ -189,15 +197,32 @@ def _body_start(text):
         return 0
 
 
+_BLANKED = re.compile(r'[^\r\n]')
+
+
 def _blank(match):
-    return ''.join(char if char in '\r\n' else ' ' for char in match.group())
+    return _BLANKED.sub(' ', match.group())
+
+
+def _unstruck(text):
+    """Blank strikethrough within a paragraph, in one pass so that unclosed markers stay cheap."""
+    output, done, opened = [], 0, None
+    for mark in _STRIKE_MARK.finditer(text):
+        if mark.group() != '~~':
+            opened = None
+        elif opened is not None and not text[mark.start() - 1].isspace():
+            output += [text[done:opened], _BLANKED.sub(' ', text[opened:mark.end()])]
+            done, opened = mark.end(), None
+        elif opened is None and not text[mark.end():mark.end() + 1].isspace():
+            opened = mark.start()
+    return ''.join(output) + text[done:]
 
 
 def _visible(source):
     """The current projection without frontmatter, comments or struck text; offsets are kept."""
     end = _body_start(source)
     body = retrieval_projection.current(source)[end:]
-    return '\0' * end + _STRUCK.sub(_blank, _HIDDEN_SPANS.sub(_blank, body))
+    return '\0' * end + _unstruck(_HIDDEN_SPANS.sub(_blank, body))
 
 
 def _quoted(quote, span):
@@ -280,11 +305,11 @@ def _basis(page, meta):
     return keys, ids, True
 
 
-def _profile(page, meta, body):
+def _profile(page, meta, body, readable=True):
     words = re.findall(r'\w+', body.casefold())
     shingles = {hash(tuple(words[i:i + _SHINGLE])) for i in range(max(1, len(words) - _SHINGLE + 1))}
     keys, ids, valid = _basis(page, meta)
-    return {'page': page, 'shingles': shingles, 'keys': keys, 'ids': ids, 'valid': valid,
+    return {'page': page, 'shingles': shingles, 'keys': keys, 'ids': ids, 'valid': valid, 'readable': readable,
             'pageId': meta.get('x-page-id')}
 
 
@@ -305,6 +330,8 @@ def dependence(left, right):
         reasons.append('same-single-source')
     if not (left['valid'] and right['valid']):
         reasons.append('invalid-dependency-declaration')
+    if not (left['readable'] and right['readable']):
+        reasons.append('unreadable-frontmatter')
     return reasons
 
 
@@ -324,6 +351,8 @@ def evaluate(vault: Path, proposal) -> dict:
                 problem = 'premise-excluded'
             elif states != ['matches']:
                 problem = 'stale-premise'
+            elif not loaded[page]['readable']:
+                problem = 'unreadable-frontmatter'
             else:
                 if page not in visible:
                     visible[page] = _visible(loaded[page]['source'])
@@ -435,7 +464,7 @@ def draft(vault: Path, candidate, target=None) -> str:
     for statement in candidate['statements']:
         cited = list(dict.fromkeys(premise['readRef']['page'] for premise in statement['premises']))
         prefix = 'Inference: ' if idea else ''
-        lines.append(f'- {prefix}{_escape(statement["text"])} (Premises: {", ".join(map(link, cited))})')
+        lines.append(f'- {prefix}{_escape(statement["text"].strip())} (Premises: {", ".join(map(link, cited))})')
     return '\n'.join(lines) + '\n'
 
 
@@ -516,7 +545,8 @@ def opportunities(vault: Path) -> dict:
     def reasons(a, b):
         for path in (a, b):
             if path not in profiles:
-                profiles[path] = _profile(path, data[path]['metadata'], _visible(parsed[path].text))
+                profiles[path] = _profile(path, data[path]['metadata'], _visible(parsed[path].text),
+                                          _strict_metadata(parsed[path].text) is not None)
         return dependence(profiles[a], profiles[b])
 
     groups, abstentions, used, grouped = [], [], Counter(), set()

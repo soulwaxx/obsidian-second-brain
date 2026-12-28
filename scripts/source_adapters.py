@@ -40,6 +40,7 @@ _SINGLE_PART_HEADERS = ("content-type", "content-transfer-encoding", "content-di
 _TRANSFER_ENCODINGS = {"", "7bit", "8bit", "binary", "quoted-printable", "base64"}
 # Python codecs that are not mail charsets; punycode and idna decoding is also quadratic.
 _REFUSED_CODECS = {"punycode", "idna", "unicode-escape", "raw-unicode-escape", "undefined"}
+_CONTENT_TYPE = re.compile(r"\s*[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+\s*(?:;|\Z)")
 _TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:?\d{2})\Z")
 
 
@@ -128,6 +129,9 @@ def _eml(data: bytes) -> tuple[str, dict[str, int]]:
         if any(len(part.get_all(name, [])) > 1 for name in _SINGLE_PART_HEADERS):
             raise AdapterError("a MIME part repeats a Content- header")
         refuse_defects(part)
+        # The parser reads an invalid type as text/plain, which would store attachments or raw MIME as the body.
+        if "content-type" in part and not _CONTENT_TYPE.match(str(part["content-type"])):
+            raise AdapterError("a MIME part has an invalid Content-Type")
         maintype = part.get_content_maintype()
         if maintype == "message":  # nested or external messages are counted, never opened
             counts["nestedMessages"] += 1

@@ -96,8 +96,9 @@ Each statement is `supported-by-quotes`, or has `problems`:
 | --- | --- |
 | `no-premise` | The statement cites nothing. |
 | `stale-premise` | The page changed or is missing, `deprecated` or superseded, as [evidence premises](evidence-premises.md) defines these states. |
+| `unreadable-frontmatter` | The page's frontmatter cannot be read, so its status and sources are unknown. |
 | `premise-excluded` | The page is `no-search` or `withdrawn`. Nothing from it is printed. |
-| `quote-not-found` | The quote is not inside the referenced span as current text. Struck-through text, HTML comments, `<del>` text and frontmatter do not count, and a quote cannot start or end inside a word or a number. |
+| `quote-not-found` | The quote is not inside the referenced span as current text. Struck-through text, HTML and Obsidian (`%%`) comments, `<del>` text and frontmatter do not count, and a quote cannot start or end inside a word or a number. |
 | `number-not-in-premises` | A number, date, month or weekday in the statement is in none of its quotes. Checked only when every premise of the statement passed. |
 | `premise-not-independent` | Two of the cited pages are not independent. |
 
@@ -106,8 +107,8 @@ A title number that no quote has gives `title-number-not-in-premises`.
 Two pages are **not independent** when they are near-copies (half of one page's
 five-word runs are in the other), when one declares the other in
 `x-evidence-dependencies`, `sources`, `resource` or `source_url`, when both rest
-only on the same single declared source, or when a dependency declaration cannot
-be read. Ordinary links do not count.
+only on the same single declared source, or when the frontmatter or a dependency
+declaration of either cannot be read. Ordinary links do not count.
 
 The overall `status` is:
 
@@ -155,6 +156,8 @@ when a premise changes, goes missing or is retired.
 - It reads no meaning. A conclusion that does not follow, a reversed negation,
   a wrong unit (`months` for `years`) or a dropped condition passes.
 - A qualification outside the quoted words is not seen at all.
+- A literal `<!--` or `<del>` inside code hides the text after it, so quotes from
+  there are refused.
 - Numbers are compared as written. "A fortnight" or "five dozen" against "14"
   or "60" is not recognised. Number words are read in English only, and "two
   pages say" counts as the number 2.

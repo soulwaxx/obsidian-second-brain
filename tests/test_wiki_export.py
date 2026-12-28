@@ -457,6 +457,22 @@ class ExportTest(Vault):
         self.assertEqual({path.relative_to(self.out / stage).as_posix() for path in (self.out / stage).rglob("*")},
                          {"wiki", "wiki/theirs"})
 
+    def test_rollback_keeps_a_file_that_replaced_a_staged_one(self):
+        self.write("a")
+        real = wiki_export._Stage.sync
+
+        def replace(stage):
+            real(stage)
+            other = self.out / stage.name / "wiki/new"
+            other.write_bytes(b"theirs")
+            other.replace(self.out / stage.name / "wiki/a.md")
+
+        confirm = self.build("a")["planHash"]
+        with mock.patch.object(wiki_export._Stage, "sync", replace):
+            self.refuses("could not be removed", self.apply, "a", confirm=confirm)
+        stage, = os.listdir(self.out)
+        self.assertEqual((self.out / stage / "wiki/a.md").read_bytes(), b"theirs")
+
     def test_changed_staged_bytes_are_refused(self):
         self.write("a")
         real = wiki_export._Stage.sync

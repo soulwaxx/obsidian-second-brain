@@ -323,6 +323,21 @@ class HybridRetrievalTests(unittest.TestCase):
             self.assertNotIn("exact", json.dumps(found["results"]))
             self.assertEqual(len(found["results"]), 62)
 
+    def test_complete_cache_order_is_unchanged_past_the_semantic_candidate_cap(self):
+        self.fill_vault(130)
+        module = CLI_MODULE.RETRIEVAL_MODULE
+        fuse, known = module.fuse_ranks, []
+
+        def plain(lexical, semantic, scored=None):
+            known.append((len(semantic), len(scored)))
+            return fuse(lexical, semantic)
+
+        search = lambda: CLI_MODULE.search(self.vault.resolve(), "paraphrase solution", 100, True, self.url, "fixture")["results"]
+        found = search()
+        with patch.object(module, "fuse_ranks", plain):
+            self.assertEqual(found, search())
+        self.assertEqual(known, [(module.MAX_SEMANTIC_CANDIDATES, 133)])
+
     def test_fusion_treats_only_unscored_pages_as_unknown(self):
         fuse = CLI_MODULE.RETRIEVAL_MODULE.fuse_ranks
         lexical = [("a", 9.0), ("b", 8.0), ("c", 7.0)]

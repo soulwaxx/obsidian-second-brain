@@ -145,6 +145,18 @@ class EmlTests(unittest.TestCase):
             with self.subTest(data=data):
                 self.refused(data, pattern)
 
+    def test_an_invalid_content_type_never_turns_other_content_into_the_body(self):
+        parts = (b"\n--b\nContent-Type: %s\n\nCANARY\n--b\nContent-Type: text/plain\n\nBody\n--b--\n")
+        for value in (b"html", b"application.pdf", b"text/plain charset=utf-8", b"a/b/c", b"/", b""):
+            with self.subTest(nested=value):
+                self.refused(BASE + b"Content-Type: multipart/mixed; boundary=b\n" + parts % value, "invalid Content-Type")
+        for value in (b"multipart; boundary=b", b"mixed", b""):
+            with self.subTest(top=value):
+                self.refused(BASE + b"Content-Type: " + value + b"\n" + parts % b"application/pdf", "invalid Content-Type")
+        text, _ = convert("eml", BASE + b"Content-Type: multipart/mixed;\n boundary=b\n" + parts % b"application/pdf")
+        self.assertTrue(text.endswith("\n\nBody\n"))
+        self.assertNotIn("CANARY", text)
+
     def test_size_and_nesting_bombs_are_refused(self):
         head = BASE + b"Content-Type: multipart/mixed; boundary=b\n\n"
         self.refused(head + b"--b\n\nx\n" * ADAPTERS.MAX_PARTS + b"--b--\n", "MIME parts")
