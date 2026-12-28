@@ -291,7 +291,7 @@ pulls, or pushes.
 
 ## Query and diagnose
 
-An explicit offline `obsidian-second-brain review scan --vault "$VAULT" --json` suggests passage pairs for human review; suggestions are not factual findings and never authorize edits. See [review](docs/review.md).
+An explicit offline `obsidian-second-brain review scan --vault "$VAULT" --json` suggests passage pairs for human review; suggestions are not factual findings and never authorize edits. See [review](docs/review.md). `review ideas scan` lists pages that may be worth combining, and `review ideas check` mechanically checks a proposal that you or an agent wrote; it does not judge the conclusion. See [ideas and syntheses](docs/review-ideas.md).
 
 CLI-only `evidence identity|impact|trace|explain|neighbors|premises` reports inspect explicit page IDs, dependencies and ledger claims without editing the vault. For example, `obsidian-second-brain evidence identity --page wiki/example.md --vault "$VAULT" --json`, `evidence impact --page-id example --vault "$VAULT" --json`, `evidence trace --claim claim-example --vault "$VAULT" --json`, and `evidence explain --page wiki/example.md --vault "$VAULT" --json`. These bounded reports describe recorded relationships, not factual truth; malformed metadata or changing inputs refuse the report. See [page identity](docs/page-identity.md), [dependencies](docs/evidence-dependencies.md), [impact](docs/evidence-impact.md), [trace](docs/evidence-trace.md), and [explain](docs/evidence-explain.md).
 

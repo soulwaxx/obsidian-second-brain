@@ -1,0 +1,408 @@
+[
+ {
+  "pages": [
+   "wiki/archive/tidewren-form-migration-manual.md",
+   "wiki/concepts/tidewren-export.md"
+  ],
+  "label": "ambiguous",
+  "why": "The manual renames columns that exports key by identifier; arguable."
+ },
+ {
+  "pages": [
+   "wiki/archive/tidewren-form-migration-manual.md",
+   "wiki/concepts/tidewren-export.md",
+   "wiki/concepts/tidewren-form-schema.md"
+  ],
+  "label": "useful"
+ },
+ {
+  "pages": [
+   "wiki/archive/tidewren-form-migration-manual.md",
+   "wiki/concepts/tidewren-export.md",
+   "wiki/concepts/tidewren-form-schema.md",
+   "wiki/concepts/tidewren-offline-storage.md"
+  ],
+  "label": "ambiguous"
+ },
+ {
+  "pages": [
+   "wiki/archive/tidewren-form-migration-manual.md",
+   "wiki/concepts/tidewren-form-schema.md"
+  ],
+  "label": "useful",
+  "why": "Together they show the manual procedure is obsolete."
+ },
+ {
+  "pages": [
+   "wiki/archive/tidewren-form-migration-manual.md",
+   "wiki/concepts/tidewren-form-schema.md",
+   "wiki/concepts/tidewren-offline-storage.md"
+  ],
+  "label": "ambiguous"
+ },
+ {
+  "pages": [
+   "wiki/archive/tidewren-form-migration-manual.md",
+   "wiki/concepts/tidewren-offline-storage.md"
+  ],
+  "label": "not-useful"
+ },
+ {
+  "pages": [
+   "wiki/archive/tidewren-form-migration-manual.md",
+   "wiki/sessions/2026-03-09-tidewren-sync-screen.md"
+  ],
+  "label": "not-useful"
+ },
+ {
+  "pages": [
+   "wiki/archive/tidewren-form-migration-manual.md",
+   "wiki/sources/papercairn-build-timing-report.md"
+  ],
+  "label": "not-useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-broken-reference-audit.md",
+   "wiki/concepts/papercairn-incremental-build.md",
+   "wiki/concepts/papercairn-link-checker.md"
+  ],
+  "label": "not-useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-broken-reference-audit.md",
+   "wiki/concepts/papercairn-link-checker.md"
+  ],
+  "label": "useful",
+  "why": "Rewritten duplicates to merge."
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-broken-reference-audit.md",
+   "wiki/concepts/papercairn-link-checker.md",
+   "wiki/sources/papercairn-hosting-vendor-summary.md"
+  ],
+  "label": "not-useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-build-cache.md",
+   "wiki/concepts/papercairn-ci-setup.md"
+  ],
+  "label": "useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-build-cache.md",
+   "wiki/concepts/papercairn-ci-setup.md",
+   "wiki/sessions/2025-04-10-papercairn-slow-builds.md",
+   "wiki/sources/papercairn-build-timing-report.md"
+  ],
+  "label": "useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-build-cache.md",
+   "wiki/concepts/papercairn-ci-setup.md",
+   "wiki/sources/papercairn-build-timing-report.md"
+  ],
+  "label": "useful",
+  "why": "Two pages disagree on cache keys; the timings show what a wrong cache costs."
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-build-cache.md",
+   "wiki/concepts/papercairn-incremental-build.md"
+  ],
+  "label": "ambiguous"
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-build-cache.md",
+   "wiki/concepts/papercairn-incremental-build.md",
+   "wiki/concepts/papercairn-link-checker.md"
+  ],
+  "label": "not-useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-build-cache.md",
+   "wiki/concepts/papercairn-search-index.md"
+  ],
+  "label": "not-useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-ci-setup.md",
+   "wiki/concepts/papercairn-incremental-build.md",
+   "wiki/concepts/papercairn-preview-builds.md",
+   "wiki/concepts/papercairn-redirects.md",
+   "wiki/sessions/2025-04-10-papercairn-slow-builds.md"
+  ],
+  "label": "not-useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-ci-setup.md",
+   "wiki/concepts/papercairn-preview-builds.md",
+   "wiki/sessions/2025-04-10-papercairn-slow-builds.md"
+  ],
+  "label": "ambiguous"
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-ci-setup.md",
+   "wiki/sessions/2025-04-10-papercairn-slow-builds.md"
+  ],
+  "label": "ambiguous",
+  "why": "Some shared build wording; thin."
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-ci-setup.md",
+   "wiki/sessions/2025-04-10-papercairn-slow-builds.md",
+   "wiki/sources/papercairn-build-timing-report.md"
+  ],
+  "label": "ambiguous"
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-ci-setup.md",
+   "wiki/sources/papercairn-build-timing-report.md"
+  ],
+  "label": "ambiguous"
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-incremental-build.md",
+   "wiki/concepts/papercairn-link-checker.md"
+  ],
+  "label": "not-useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-incremental-build.md",
+   "wiki/concepts/papercairn-search-index.md"
+  ],
+  "label": "not-useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-link-checker.md",
+   "wiki/concepts/papercairn-preview-builds.md"
+  ],
+  "label": "ambiguous"
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-preview-builds.md",
+   "wiki/concepts/papercairn-redirects.md"
+  ],
+  "label": "not-useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-preview-builds.md",
+   "wiki/sessions/2025-04-10-papercairn-slow-builds.md"
+  ],
+  "label": "useful",
+  "why": "Preview builds answer requests left open in the session note."
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-redirects.md",
+   "wiki/concepts/papercairn-search-index.md"
+  ],
+  "label": "not-useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-redirects.md",
+   "wiki/concepts/tidewren-offline-storage.md"
+  ],
+  "label": "not-useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/papercairn-search-index.md",
+   "wiki/sources/papercairn-hosting-vendor-summary.md"
+  ],
+  "label": "useful",
+  "why": "They disagree on where search runs and what is logged."
+ },
+ {
+  "pages": [
+   "wiki/concepts/tidewren-attachment-transfer.md",
+   "wiki/concepts/tidewren-photo-upload.md"
+  ],
+  "label": "useful",
+  "why": "Rewritten duplicates to merge."
+ },
+ {
+  "pages": [
+   "wiki/concepts/tidewren-attachment-transfer.md",
+   "wiki/concepts/tidewren-photo-upload.md",
+   "wiki/sessions/2025-06-18-tidewren-survey-season-prep.md"
+  ],
+  "label": "ambiguous"
+ },
+ {
+  "pages": [
+   "wiki/concepts/tidewren-attachment-transfer.md",
+   "wiki/sessions/2025-06-18-tidewren-survey-season-prep.md"
+  ],
+  "label": "ambiguous"
+ },
+ {
+  "pages": [
+   "wiki/concepts/tidewren-auth.md",
+   "wiki/concepts/tidewren-form-schema.md",
+   "wiki/concepts/tidewren-gps-accuracy.md",
+   "wiki/concepts/tidewren-offline-storage.md",
+   "wiki/concepts/tidewren-sync.md"
+  ],
+  "label": "not-useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/tidewren-auth.md",
+   "wiki/concepts/tidewren-offline-storage.md",
+   "wiki/concepts/tidewren-sync.md"
+  ],
+  "label": "ambiguous"
+ },
+ {
+  "pages": [
+   "wiki/concepts/tidewren-auth.md",
+   "wiki/concepts/tidewren-sync.md",
+   "wiki/sources/tidewren-support-call-notes.md"
+  ],
+  "label": "useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/tidewren-auth.md",
+   "wiki/sources/tidewren-support-call-notes.md"
+  ],
+  "label": "useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/tidewren-export.md",
+   "wiki/concepts/tidewren-form-schema.md"
+  ],
+  "label": "ambiguous",
+  "why": "Consistent facts about identifiers; a summary adds little."
+ },
+ {
+  "pages": [
+   "wiki/concepts/tidewren-export.md",
+   "wiki/concepts/tidewren-gps-accuracy.md"
+  ],
+  "label": "ambiguous"
+ },
+ {
+  "pages": [
+   "wiki/concepts/tidewren-export.md",
+   "wiki/concepts/tidewren-gps-accuracy.md",
+   "wiki/concepts/tidewren-offline-storage.md"
+  ],
+  "label": "ambiguous"
+ },
+ {
+  "pages": [
+   "wiki/concepts/tidewren-export.md",
+   "wiki/sources/papercairn-hosting-vendor-summary.md"
+  ],
+  "label": "not-useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/tidewren-form-schema.md",
+   "wiki/concepts/tidewren-sync.md"
+  ],
+  "label": "ambiguous"
+ },
+ {
+  "pages": [
+   "wiki/concepts/tidewren-form-schema.md",
+   "wiki/decisions/tidewren-server-sequence.md"
+  ],
+  "label": "not-useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/tidewren-form-schema.md",
+   "wiki/sessions/2026-03-09-tidewren-sync-screen.md"
+  ],
+  "label": "not-useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/tidewren-gps-accuracy.md",
+   "wiki/concepts/tidewren-photo-upload.md"
+  ],
+  "label": "not-useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/tidewren-gps-accuracy.md",
+   "wiki/sessions/2025-06-18-tidewren-survey-season-prep.md",
+   "wiki/sessions/2026-03-09-tidewren-sync-screen.md"
+  ],
+  "label": "not-useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/tidewren-gps-accuracy.md",
+   "wiki/sessions/2026-03-09-tidewren-sync-screen.md"
+  ],
+  "label": "not-useful",
+  "why": "Both mention buttons and people; unrelated subjects."
+ },
+ {
+  "pages": [
+   "wiki/concepts/tidewren-gps-accuracy.md",
+   "wiki/sources/tidewren-field-trial-feedback.md"
+  ],
+  "label": "useful",
+  "why": "Field reports under canopy support a change to the accuracy rule."
+ },
+ {
+  "pages": [
+   "wiki/concepts/tidewren-offline-storage.md",
+   "wiki/concepts/tidewren-sync.md"
+  ],
+  "label": "ambiguous",
+  "why": "Related lifecycle of a sent record; arguable."
+ },
+ {
+  "pages": [
+   "wiki/concepts/tidewren-offline-storage.md",
+   "wiki/sources/tidewren-field-trial-feedback.md"
+  ],
+  "label": "not-useful"
+ },
+ {
+  "pages": [
+   "wiki/concepts/tidewren-photo-upload.md",
+   "wiki/sessions/2025-06-18-tidewren-survey-season-prep.md"
+  ],
+  "label": "ambiguous"
+ },
+ {
+  "pages": [
+   "wiki/decisions/tidewren-server-sequence.md",
+   "wiki/sessions/2026-03-09-tidewren-sync-screen.md"
+  ],
+  "label": "ambiguous"
+ },
+ {
+  "pages": [
+   "wiki/sessions/2025-06-18-tidewren-survey-season-prep.md",
+   "wiki/sources/tidewren-support-call-notes.md"
+  ],
+  "label": "ambiguous"
+ }
+]

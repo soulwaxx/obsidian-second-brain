@@ -18,6 +18,8 @@ import wiki_lifecycle
 
 # ``compare`` candidates get identities here; the CLI never adds them to the inbox.
 KINDS = {'duplicate', 'contradiction', 'outdated', 'relationship', 'compare'}
+# Proposals added with ``inbox add`` (review_ideas), never by a scan. Storing one raises the state to version 3.
+IDEA_KINDS = ('idea', 'synthesis')
 MAX_BYTES = 16 * 1024 * 1024
 NAME = 'inbox.json'
 
@@ -35,6 +37,19 @@ def _hash(value):
     return hashlib.sha256(_encoded(value)).hexdigest()
 
 
+def check_ref(ref):
+    """Refuse anything but one hash-bound current read reference."""
+    if not isinstance(ref, dict):
+        raise ValueError('invalid current evidence reference')
+    retrieval_reads._canonical_page(ref.get('page'))
+    if (set(ref) != {'page', 'expectedHash', 'start', 'end', 'view'}
+            or not isinstance(ref['expectedHash'], str) or len(ref['expectedHash']) != 64
+            or any(c not in '0123456789abcdef' for c in ref['expectedHash'])
+            or type(ref['start']) is not int or type(ref['end']) is not int
+            or ref['start'] < 0 or ref['end'] <= ref['start'] or ref['view'] != 'current'):
+        raise ValueError('invalid current evidence reference')
+
+
 def identify(candidate):
     """Bind identity to kind and pages; bind evidence to references and signal."""
     if not isinstance(candidate, dict) or not isinstance(candidate.get('kind'), str) or candidate['kind'] not in KINDS:
@@ -45,13 +60,7 @@ def identify(candidate):
     if not isinstance(refs, list) or len(refs) != 2 or any(not isinstance(ref, dict) for ref in refs):
         raise ValueError('review candidate requires two evidence references')
     for ref in refs:
-        retrieval_reads._canonical_page(ref.get('page'))
-        if (set(ref) != {'page', 'expectedHash', 'start', 'end', 'view'}
-                or not isinstance(ref['expectedHash'], str) or len(ref['expectedHash']) != 64
-                or any(c not in '0123456789abcdef' for c in ref['expectedHash'])
-                or type(ref['start']) is not int or type(ref['end']) is not int
-                or ref['start'] < 0 or ref['end'] <= ref['start'] or ref['view'] != 'current'):
-            raise ValueError('invalid current evidence reference')
+        check_ref(ref)
     refs = sorted(refs, key=lambda ref: ref['page'])
     pages = [ref['page'] for ref in refs]
     if pages[0] == pages[1]:
@@ -69,6 +78,10 @@ def identify(candidate):
     return {**candidate, 'evidence': refs, **({'support': support} if 'support' in candidate else {}),
             'id': _hash([candidate['kind'], pages]),
             'evidenceHash': _hash({'evidence': refs, 'reason': candidate['reason'], 'support': support})}
+
+
+def _is_idea(item):
+    return item is not None and item['candidate']['kind'] in IDEA_KINDS
 
 
 def _validate_candidate(candidate, *, legacy=False):
@@ -114,12 +127,19 @@ def _read(fd, vault):
     except (UnicodeError, ValueError, RecursionError) as exc:
         raise ValueError('invalid inbox JSON') from exc
     if (not isinstance(data, dict) or set(data) != {'version', 'vault', 'items'} or type(data['version']) is not int
-            or data['version'] not in (1, 2) or data['vault'] != str(vault) or not isinstance(data['items'], dict)):
+            or data['version'] not in (1, 2, 3) or data['vault'] != str(vault) or not isinstance(data['items'], dict)):
         raise ValueError('unsupported or invalid inbox schema; refusing to overwrite')
     for identity, item in data['items'].items():
         if not isinstance(item, dict) or set(item) != {'candidate', 'active', 'history'} or type(item['active']) is not bool or not isinstance(item['history'], list):
             raise ValueError('invalid inbox item')
-        candidate = _validate_candidate(item['candidate'], legacy=data['version'] == 1)
+        stored = item['candidate']
+        if isinstance(stored, dict) and stored.get('kind') in IDEA_KINDS:
+            if data['version'] != 3:
+                raise ValueError('invalid inbox item')
+            import review_ideas
+            candidate = review_ideas.validate_stored(stored)
+        else:
+            candidate = _validate_candidate(stored, legacy=data['version'] == 1)
         if identity != candidate['id']:
             raise ValueError('invalid inbox item identity')
         for entry in item['history']:
@@ -239,6 +259,63 @@ def _verify_stage(fd, name, staged_info, payload):
         os.close(stage)
 
 
+def _latest_decision(item):
+    decisions = [entry for entry in item['history'] if entry['action'] != 'comment'
+                 and entry['evidenceHash'] == item['candidate']['evidenceHash']]
+    return decisions[-1]['action'] if decisions else None
+
+
+def _idea_view(vault, item, budget, loaded):
+    """A listed idea with its live premise states, or None when the retrieval policy withholds it.
+
+    A premise change, loss or retirement reopens the idea.
+    """
+    import review_ideas
+    candidate = item['candidate']
+    premises = review_ideas.premise_report(vault, candidate, budget, loaded)
+    if any({'no-search', 'withdrawn'} & set(row['states']) for row in premises):
+        return None
+    stale = any(row['states'] != ['matches'] for row in premises)
+    missing = {row['page'] for row in premises if 'missing' in row['states']}
+    if missing:
+        # No live page allows showing its stored words.
+        candidate = {**candidate, 'statements': [
+            {**statement, 'premises': [{'readRef': p['readRef']} if p['readRef']['page'] in missing else p
+                                       for p in statement['premises']]}
+            for statement in candidate['statements']]}
+    return {**item, 'candidate': candidate, 'stale': stale,
+            'decision': None if stale else _latest_decision(item), 'premises': premises,
+            **review_ideas.label(candidate['kind'])}
+
+
+def _recorded(action, data, item, status):
+    """The result of an idea action: review state only, never a wiki page."""
+    import review_ideas
+    candidate = item['candidate']
+    accepted = _latest_decision(item) == 'accept'
+    return {'operation': 'review inbox ' + action, 'advisory': True, 'items': len(data['items']), 'status': status,
+            'id': candidate['id'], 'evidenceHash': candidate['evidenceHash'], **review_ideas.label(candidate['kind']),
+            'published': False,
+            'nextStep': ('Nothing was written to the wiki. Publication needs a separate approval: '
+                         '`review inbox draft`, `review verify`, then the reviewed batch.' if accepted else
+                         'Nothing was written to the wiki. Inspect the premises, then accept, dismiss or defer.')}
+
+
+def _draft(vault, data, options):
+    import review_ideas
+    item = data['items'].get(options.id)
+    if not _is_idea(item) or item['candidate']['evidenceHash'] != options.evidence_hash:
+        raise ValueError('unknown or stale idea; check the proposal and add it again before drafting')
+    if _latest_decision(item) != 'accept':
+        raise ValueError('only an accepted idea can be drafted; accept this exact evidence hash first')
+    text = review_ideas.draft(vault, item['candidate'], options.target)
+    review_ideas.require_fresh(vault, item['candidate'])
+    return {'operation': 'review inbox draft', 'advisory': True, 'id': options.id,
+            **review_ideas.label(item['candidate']['kind']), 'draft': text, 'published': False,
+            'nextStep': 'Save the draft outside the vault, run `review verify`, then publish it only through '
+                        'the reviewed batch (inspect, approve, apply).'}
+
+
 def _run(vault: Path, args: list[str], candidates, check_layout=None, select=None) -> dict:
     parser = _Parser(prog='review inbox', add_help=False)
     sub = parser.add_subparsers(dest='action', required=True, parser_class=_Parser)
@@ -249,6 +326,11 @@ def _run(vault: Path, args: list[str], candidates, check_layout=None, select=Non
         command.add_argument('--id', required=True)
         command.add_argument('--evidence-hash', required=True)
         command.add_argument('--comment', default='', required=action == 'comment')
+    sub.add_parser('add', add_help=False).add_argument('--proposal', required=True)
+    drafting = sub.add_parser('draft', add_help=False)
+    drafting.add_argument('--id', required=True)
+    drafting.add_argument('--evidence-hash', required=True)
+    drafting.add_argument('--target')
     options = parser.parse_args(args)
     vault = Path(vault).resolve(strict=True)
     layout = check_layout() if check_layout else _directory(vault)[0]
@@ -261,29 +343,53 @@ def _run(vault: Path, args: list[str], candidates, check_layout=None, select=Non
         if observed != layout:
             raise ValueError('state layout changed during inbox operation')
 
-    if options.action == 'list':
-        current = _fresh(vault, candidates() if callable(candidates) else candidates)
+    if options.action in ('list', 'draft'):
+        data = {'items': {}}
         try:
             fd = wiki_lifecycle.secure_dir(directory)
         except FileNotFoundError:
-            return {'operation': 'review inbox list', 'advisory': True, 'items': []}
-        try:
-            _, data = _read(fd, vault)
-            _same_directory(directory, fd)
-        finally:
-            os.close(fd)
+            fd = None
+        if fd is not None:
+            try:
+                _, data = _read(fd, vault)
+                _same_directory(directory, fd)
+            finally:
+                os.close(fd)
+        if options.action == 'draft':
+            return _draft(vault, data, options)
+        # Ideas are judged from their premise pages, so an inbox of ideas alone needs no scan.
+        current = {}
+        if not data['items'] or not all(_is_idea(item) for item in data['items'].values()):
+            current = _fresh(vault, candidates() if callable(candidates) else candidates)
         items = []
-        withheld = _withheld(vault, data['items'])
+        withheld = _withheld(vault, {identity: item for identity, item in data['items'].items() if not _is_idea(item)})
+        budget, loaded = maintenance.Budget(), {}
         for identity, item in sorted(data['items'].items()):
             if identity in withheld:
                 continue
+            if _is_idea(item):
+                if view := _idea_view(vault, item, budget, loaded):
+                    items.append(view)
+                else:
+                    withheld.add(identity)
+                continue
             stale = identity not in current or current[identity]['evidenceHash'] != item['candidate']['evidenceHash']
-            decisions = [entry for entry in item['history'] if entry['action'] != 'comment'
-                         and entry['evidenceHash'] == item['candidate']['evidenceHash']]
-            items.append({**item, 'stale': stale, 'decision': decisions[-1]['action'] if decisions and not stale and item['active'] else None})
+            items.append({**item, 'stale': stale,
+                          'decision': _latest_decision(item) if not stale and item['active'] else None})
         return {'operation': 'review inbox list', 'advisory': True, 'items': items,
                 **({'withheld': len(withheld)} if withheld else {})}
-    if options.action != 'scan' and (len(options.comment) > 4000 or (options.action == 'comment' and not options.comment.strip())):
+    proposal = None
+    if options.action == 'add':
+        import review_ideas
+        proposal = review_ideas.read_proposal(vault, options.proposal)
+        checked = review_ideas.evaluate(vault, proposal)
+        if checked['status'] != 'checkable':
+            found = sorted({problem for row in [checked, *checked['statements']] for problem in row.get('problems', [])})
+            raise ValueError(f"proposal not added: status {checked['status']}"
+                             + (f" ({', '.join(found)})" if found else '') + '; run review ideas check')
+        proposal = review_ideas.identify(proposal)
+    elif options.action != 'scan' and (len(options.comment) > 4000
+                                       or (options.action == 'comment' and not options.comment.strip())):
         raise ValueError('invalid comment')
     temp = '.inbox-' + uuid.uuid4().hex + '.tmp'
     _ignored(vault, layout, [NAME, temp])
@@ -297,6 +403,11 @@ def _run(vault: Path, args: list[str], candidates, check_layout=None, select=Non
         fcntl.flock(fd, fcntl.LOCK_EX)
         _same_directory(directory, fd)
         recheck_layout()
+        idea = proposal is not None or (options.action != 'scan'
+                                        and _is_idea(_read(fd, vault)[1]['items'].get(options.id)))
+        if idea:
+            # Idea freshness comes from its premise pages; no candidate scan applies.
+            candidates = []
         current = _fresh(vault, candidates() if callable(candidates) else candidates)
         current_snapshot = _encoded(current)
         summary = {}
@@ -309,10 +420,20 @@ def _run(vault: Path, args: list[str], candidates, check_layout=None, select=Non
         raw, data = _read(fd, vault)
         if _identity(fd, NAME) != before_identity:
             raise ValueError('inbox changed concurrently')
-        if options.action == 'scan':
+        if proposal is not None:
+            item = data['items'].setdefault(proposal['id'], {'candidate': proposal, 'active': True, 'history': []})
+            item['candidate'], item['active'] = proposal, True
+        elif idea:
+            item = data['items'].get(options.id)
+            if not _is_idea(item) or item['candidate']['evidenceHash'] != options.evidence_hash:
+                raise ValueError('unknown or stale idea; check the proposal and add it again before deciding')
+            item['history'].append({'action': options.action, 'evidenceHash': options.evidence_hash, 'comment': options.comment})
+        elif options.action == 'scan':
             _check_sources(vault, current.values())
-            withheld = _withheld(vault, data['items'])
-            for identity, item in data['items'].items():
+            # A scan never touches an idea.
+            scanned = {identity: item for identity, item in data['items'].items() if not _is_idea(item)}
+            withheld = _withheld(vault, scanned)
+            for identity, item in scanned.items():
                 # A withheld item is left as it is, so that it returns when the policy is removed.
                 if identity not in withheld:
                     item['active'] = False
@@ -331,6 +452,8 @@ def _run(vault: Path, args: list[str], candidates, check_layout=None, select=Non
                 raise ValueError('unknown or stale candidate; scan again before deciding')
             _check_sources(vault, [fresh])
             item['history'].append({'action': options.action, 'evidenceHash': options.evidence_hash, 'comment': options.comment})
+        # Version 2 while no idea is stored, so that older package versions keep reading the file.
+        data['version'] = 3 if any(_is_idea(stored) for stored in data['items'].values()) else 2
         payload = _encoded(data) + b'\n'
         if len(payload) > MAX_BYTES:
             raise ValueError('inbox exceeds size limit')
@@ -355,7 +478,12 @@ def _run(vault: Path, args: list[str], candidates, check_layout=None, select=Non
             old, _ = _read(fd, vault)
             if old != raw or _identity(fd, NAME) != before_identity:
                 raise ValueError('inbox changed concurrently')
-            _check_sources(vault, current.values() if options.action == 'scan' else [fresh])
+            if idea:
+                import review_ideas
+                # The premise pages are judged once, immediately before publication.
+                review_ideas.require_fresh(vault, item['candidate'])
+            else:
+                _check_sources(vault, current.values() if options.action == 'scan' else [fresh])
             _ignored(vault, layout, [NAME, temp])
             _same_directory(directory, fd)
             _verify_stage(fd, temp, staged_info, payload)
@@ -367,6 +495,8 @@ def _run(vault: Path, args: list[str], candidates, check_layout=None, select=Non
             try:
                 os.fsync(fd)
             except OSError:
+                if idea:
+                    return _recorded(options.action, data, item, 'recorded-durability-unconfirmed')
                 return {'operation': 'review inbox ' + options.action, 'advisory': True,
                         'items': len(data['items']), 'status': 'published-durability-unconfirmed', **summary}
         finally:
@@ -380,6 +510,8 @@ def _run(vault: Path, args: list[str], candidates, check_layout=None, select=Non
                         pass
             finally:
                 os.close(stage)
+        if idea:
+            return _recorded(options.action, data, item, 'recorded')
         return {'operation': 'review inbox ' + options.action, 'advisory': True, 'items': len(data['items']), 'status': 'published',
                 **summary}
     finally:

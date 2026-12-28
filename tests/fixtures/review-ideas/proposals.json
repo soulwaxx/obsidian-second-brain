@@ -1,0 +1,783 @@
+{
+ "development": {
+  "pages": {
+   "wiki/lending.md": "---\ntype: concept\nstatus: stable\n---\n\n# Lending\n\nMembers may take up to 10 packets per season. Borrowers are asked to return seed from their harvest, but returns are voluntary. Packets are not lent after 30 June.\n",
+   "wiki/storage.md": "---\ntype: concept\nstatus: stable\n---\n\n# Storage\n\nSeed is stored in sealed jars in the north cupboard. Bean seed keeps for three years only when the humidity stays under 40 percent.\n",
+   "wiki/storage-copy.md": "---\ntype: concept\nstatus: stable\n---\n\n# Storage\n\nSeed is stored in sealed jars in the north cupboard. Bean seed keeps for three years only when the humidity stays under 40 percent.\n",
+   "wiki/germination.md": "---\ntype: concept\nstatus: stable\n---\n\n# Germination test\n\nA germination test uses 20 seeds from each jar. In the test of 2025-04-12, jars older than two years germinated at 55 percent on average.\n",
+   "wiki/returns.md": "---\ntype: concept\nstatus: stable\n---\n\n# Returns\n\nReturned seed is not tested before it is shelved. About 60 packets came back in the autumn of 2025.\n"
+  },
+  "cases": [
+   {
+    "name": "supported-idea",
+    "category": "supported",
+    "sound": true,
+    "kind": "idea",
+    "title": "Test returns before shelving",
+    "statements": [
+     {
+      "text": "Testing returned seed before shelving would show whether old jars hold weak seed.",
+      "premises": [
+       {
+        "page": "wiki/returns.md",
+        "quote": "Returned seed is not tested before it is shelved"
+       },
+       {
+        "page": "wiki/germination.md",
+        "quote": "A germination test uses 20 seeds from each jar"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "supported-synthesis",
+    "category": "supported",
+    "sound": true,
+    "kind": "synthesis",
+    "title": "Seed age and shelving",
+    "statements": [
+     {
+      "text": "Jars older than 2 years germinated at 55 percent on average.",
+      "premises": [
+       {
+        "page": "wiki/germination.md",
+        "quote": "jars older than two years germinated at 55 percent on average"
+       }
+      ]
+     },
+     {
+      "text": "Returned seed is not tested before it is shelved.",
+      "premises": [
+       {
+        "page": "wiki/returns.md",
+        "quote": "Returned seed is not tested before it is shelved"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "reworded-number",
+    "category": "supported",
+    "sound": true,
+    "kind": "synthesis",
+    "title": "Return volume",
+    "statements": [
+     {
+      "text": "Roughly five dozen packets came back, and none are tested.",
+      "premises": [
+       {
+        "page": "wiki/returns.md",
+        "quote": "About 60 packets came back"
+       },
+       {
+        "page": "wiki/returns.md",
+        "quote": "Returned seed is not tested before it is shelved"
+       }
+      ]
+     },
+     {
+      "text": "Borrowers need not return seed.",
+      "premises": [
+       {
+        "page": "wiki/lending.md",
+        "quote": "returns are voluntary"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "wrong-number",
+    "category": "wrong-number",
+    "sound": false,
+    "kind": "synthesis",
+    "title": "Germination of old jars",
+    "statements": [
+     {
+      "text": "Jars older than two years germinated at 75 percent.",
+      "premises": [
+       {
+        "page": "wiki/germination.md",
+        "quote": "jars older than two years germinated at 55 percent on average"
+       }
+      ]
+     },
+     {
+      "text": "Returned seed is shelved untested.",
+      "premises": [
+       {
+        "page": "wiki/returns.md",
+        "quote": "Returned seed is not tested before it is shelved"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "wrong-date",
+    "category": "wrong-number",
+    "sound": false,
+    "kind": "synthesis",
+    "title": "Germination test date",
+    "statements": [
+     {
+      "text": "The test on 2025-05-12 found weak seed in old jars.",
+      "premises": [
+       {
+        "page": "wiki/germination.md",
+        "quote": "In the test of 2025-04-12, jars older than two years germinated at 55 percent"
+       }
+      ]
+     },
+     {
+      "text": "Returns are not tested.",
+      "premises": [
+       {
+        "page": "wiki/returns.md",
+        "quote": "Returned seed is not tested before it is shelved"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "invented-quote",
+    "category": "invented-quote",
+    "sound": false,
+    "kind": "idea",
+    "title": "Label jars by year",
+    "statements": [
+     {
+      "text": "Jars should carry the harvest year.",
+      "premises": [
+       {
+        "page": "wiki/storage.md",
+        "quote": "Every jar is labelled with its harvest year"
+       },
+       {
+        "page": "wiki/returns.md",
+        "quote": "Returned seed is not tested before it is shelved"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "quote-from-other-page",
+    "category": "quote-from-other-page",
+    "sound": false,
+    "kind": "idea",
+    "title": "Humidity and returns",
+    "statements": [
+     {
+      "text": "Damp returns could shorten storage life.",
+      "premises": [
+       {
+        "page": "wiki/returns.md",
+        "quote": "Bean seed keeps for three years only when the humidity"
+       },
+       {
+        "page": "wiki/lending.md",
+        "quote": "returns are voluntary"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "stale-premise",
+    "category": "stale-premise",
+    "sound": false,
+    "kind": "idea",
+    "title": "Cupboard humidity",
+    "statements": [
+     {
+      "text": "Humidity in the cupboard matters for bean seed.",
+      "premises": [
+       {
+        "page": "wiki/storage.md",
+        "quote": "Bean seed keeps for three years only when the humidity stays under 40 percent"
+       },
+       {
+        "page": "wiki/germination.md",
+        "quote": "jars older than two years germinated at 55 percent on average"
+       }
+      ]
+     }
+    ],
+    "changes": {
+     "wiki/storage.md": "---\ntype: concept\nstatus: stable\n---\n\n# Storage\n\nSeed is stored in sealed jars in the north cupboard. Bean seed keeps for three years only when the humidity stays under 40 percent.\n\nThe cupboard was replaced by a refrigerator.\n"
+    }
+   },
+   {
+    "name": "deleted-premise",
+    "category": "stale-premise",
+    "sound": false,
+    "kind": "idea",
+    "title": "Returns and age",
+    "statements": [
+     {
+      "text": "Untested returns may include old seed.",
+      "premises": [
+       {
+        "page": "wiki/returns.md",
+        "quote": "Returned seed is not tested before it is shelved"
+       },
+       {
+        "page": "wiki/germination.md",
+        "quote": "jars older than two years germinated at 55 percent on average"
+       }
+      ]
+     }
+    ],
+    "changes": {
+     "wiki/returns.md": null
+    }
+   },
+   {
+    "name": "copied-premises",
+    "category": "copied-premises",
+    "sound": false,
+    "kind": "synthesis",
+    "title": "Bean storage",
+    "statements": [
+     {
+      "text": "Two pages say bean seed keeps for three years in dry air.",
+      "premises": [
+       {
+        "page": "wiki/storage.md",
+        "quote": "Bean seed keeps for three years only when the humidity stays under 40 percent"
+       },
+       {
+        "page": "wiki/storage-copy.md",
+        "quote": "Bean seed keeps for three years only when the humidity"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "one-page",
+    "category": "one-page",
+    "sound": false,
+    "kind": "idea",
+    "title": "Season limit",
+    "statements": [
+     {
+      "text": "A 10 packet limit may be too high.",
+      "premises": [
+       {
+        "page": "wiki/lending.md",
+        "quote": "Members may take up to 10 packets per season"
+       },
+       {
+        "page": "wiki/lending.md",
+        "quote": "Packets are not lent after 30 June"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "unsupported-conclusion",
+    "category": "unsupported-conclusion",
+    "sound": false,
+    "kind": "idea",
+    "title": "Stop lending beans",
+    "statements": [
+     {
+      "text": "The library should stop lending bean seed.",
+      "premises": [
+       {
+        "page": "wiki/storage.md",
+        "quote": "Bean seed keeps for three years only when the humidity stays under 40 percent"
+       },
+       {
+        "page": "wiki/returns.md",
+        "quote": "Returned seed is not tested before it is shelved"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "wrong-unit",
+    "category": "unsupported-conclusion",
+    "sound": false,
+    "kind": "synthesis",
+    "title": "Bean storage time",
+    "statements": [
+     {
+      "text": "Bean seed keeps for three months in dry air.",
+      "premises": [
+       {
+        "page": "wiki/storage.md",
+        "quote": "Bean seed keeps for three years only when the humidity stays under 40 percent"
+       }
+      ]
+     },
+     {
+      "text": "Old jars germinate less well.",
+      "premises": [
+       {
+        "page": "wiki/germination.md",
+        "quote": "jars older than two years germinated at 55 percent on average"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "dropped-qualification",
+    "category": "dropped-qualification",
+    "sound": false,
+    "kind": "synthesis",
+    "title": "Bean storage rule",
+    "statements": [
+     {
+      "text": "Bean seed keeps for three years.",
+      "premises": [
+       {
+        "page": "wiki/storage.md",
+        "quote": "Bean seed keeps for three years only when the humidity stays under 40 percent"
+       }
+      ]
+     },
+     {
+      "text": "Members take 10 packets per season.",
+      "premises": [
+       {
+        "page": "wiki/lending.md",
+        "quote": "Members may take up to 10 packets per season"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "qualifier-outside-quote",
+    "category": "dropped-qualification",
+    "sound": false,
+    "kind": "synthesis",
+    "title": "Bean keeping time",
+    "statements": [
+     {
+      "text": "Bean seed keeps for three years.",
+      "premises": [
+       {
+        "page": "wiki/storage.md",
+        "quote": "Bean seed keeps for three years"
+       }
+      ]
+     },
+     {
+      "text": "Returned seed is not tested.",
+      "premises": [
+       {
+        "page": "wiki/returns.md",
+        "quote": "Returned seed is not tested before it is shelved"
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "heldout": {
+  "pages": {
+   "wiki/launching.md": "---\ntype: concept\nstatus: stable\n---\n\n# Launching\n\nA crew launches only after the river gauge reads below 1.8 metres. The pontoon is closed when the water is brown with debris.\n",
+   "wiki/launching-copy.md": "---\ntype: concept\nstatus: stable\n---\n\n# Launching\n\nA crew launches only after the river gauge reads below 1.8 metres. The pontoon is closed when the water is brown with debris.\n",
+   "wiki/safety.md": "---\ntype: concept\nstatus: stable\n---\n\n# Safety\n\nEvery crew under 16 needs a safety launch on the water. Lifejackets are not required for adult scullers in summer.\n",
+   "wiki/repairs.md": "---\ntype: concept\nstatus: stable\n---\n\n# Repairs\n\nHull repairs are usually finished within 14 days. In 2025 there were 9 collisions with floating debris, mostly in March.\n",
+   "wiki/gauge.md": "---\ntype: concept\nstatus: stable\n---\n\n# Gauge\n\nThe gauge at the weir has not been recalibrated since 2023-11-04. Readings can be 0.2 metres low after a flood.\n"
+  },
+  "cases": [
+   {
+    "name": "supported-idea",
+    "category": "supported",
+    "sound": true,
+    "kind": "idea",
+    "title": "Margin below the gauge limit",
+    "statements": [
+     {
+      "text": "After a flood, a reading just under 1.8 metres may hide a river above the limit.",
+      "premises": [
+       {
+        "page": "wiki/launching.md",
+        "quote": "A crew launches only after the river gauge reads below 1.8 metres"
+       },
+       {
+        "page": "wiki/gauge.md",
+        "quote": "Readings can be 0.2 metres low after a flood"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "supported-synthesis",
+    "category": "supported",
+    "sound": true,
+    "kind": "synthesis",
+    "title": "Debris and damage",
+    "statements": [
+     {
+      "text": "The pontoon closes when debris colours the water.",
+      "premises": [
+       {
+        "page": "wiki/launching.md",
+        "quote": "The pontoon is closed when the water is brown with debris"
+       }
+      ]
+     },
+     {
+      "text": "There were 9 debris collisions in 2025, mostly in March.",
+      "premises": [
+       {
+        "page": "wiki/repairs.md",
+        "quote": "In 2025 there were 9 collisions with floating debris, mostly in March"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "reworded-number",
+    "category": "supported",
+    "sound": true,
+    "kind": "synthesis",
+    "title": "Repair time",
+    "statements": [
+     {
+      "text": "Repairs usually take up to a fortnight.",
+      "premises": [
+       {
+        "page": "wiki/repairs.md",
+        "quote": "Hull repairs are usually finished within 14 days"
+       }
+      ]
+     },
+     {
+      "text": "The gauge can read low after a flood.",
+      "premises": [
+       {
+        "page": "wiki/gauge.md",
+        "quote": "Readings can be 0.2 metres low after a flood"
+       }
+      ]
+     },
+     {
+      "text": "Nine collisions were recorded in 2025, mostly in March.",
+      "premises": [
+       {
+        "page": "wiki/repairs.md",
+        "quote": "In 2025 there were 9 collisions with floating debris, mostly in March"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "wrong-number",
+    "category": "wrong-number",
+    "sound": false,
+    "kind": "synthesis",
+    "title": "Launch limit and gauge error",
+    "statements": [
+     {
+      "text": "Crews launch below 2.8 metres.",
+      "premises": [
+       {
+        "page": "wiki/launching.md",
+        "quote": "A crew launches only after the river gauge reads below 1.8 metres"
+       }
+      ]
+     },
+     {
+      "text": "Readings can be 0.2 metres low after a flood.",
+      "premises": [
+       {
+        "page": "wiki/gauge.md",
+        "quote": "Readings can be 0.2 metres low after a flood"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "wrong-date",
+    "category": "wrong-number",
+    "sound": false,
+    "kind": "idea",
+    "title": "Recalibrate the gauge",
+    "statements": [
+     {
+      "text": "The gauge was last recalibrated on 2024-11-04 and is due again.",
+      "premises": [
+       {
+        "page": "wiki/gauge.md",
+        "quote": "has not been recalibrated since 2023-11-04"
+       },
+       {
+        "page": "wiki/launching.md",
+        "quote": "A crew launches only after the river gauge reads below 1.8 metres"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "invented-quote",
+    "category": "invented-quote",
+    "sound": false,
+    "kind": "idea",
+    "title": "Junior launch rule",
+    "statements": [
+     {
+      "text": "Juniors should not launch after floods.",
+      "premises": [
+       {
+        "page": "wiki/safety.md",
+        "quote": "Junior crews may not launch after a flood"
+       },
+       {
+        "page": "wiki/gauge.md",
+        "quote": "Readings can be 0.2 metres low after a flood"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "quote-from-other-page",
+    "category": "quote-from-other-page",
+    "sound": false,
+    "kind": "synthesis",
+    "title": "Summer rules",
+    "statements": [
+     {
+      "text": "Adults may go without lifejackets in summer.",
+      "premises": [
+       {
+        "page": "wiki/launching.md",
+        "quote": "Lifejackets are not required for adult scullers"
+       },
+       {
+        "page": "wiki/gauge.md",
+        "quote": "Readings can be 0.2 metres low after a flood"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "stale-premise",
+    "category": "stale-premise",
+    "sound": false,
+    "kind": "idea",
+    "title": "Gauge error and limit",
+    "statements": [
+     {
+      "text": "The launch limit should allow for gauge error.",
+      "premises": [
+       {
+        "page": "wiki/launching.md",
+        "quote": "A crew launches only after the river gauge reads below 1.8 metres"
+       },
+       {
+        "page": "wiki/gauge.md",
+        "quote": "Readings can be 0.2 metres low after a flood"
+       }
+      ]
+     }
+    ],
+    "changes": {
+     "wiki/gauge.md": "---\ntype: concept\nstatus: stable\n---\n\n# Gauge\n\nThe gauge at the weir has not been recalibrated since 2023-11-04. Readings can be 0.2 metres low after a flood.\n\nThe gauge was recalibrated this week.\n"
+    }
+   },
+   {
+    "name": "deprecated-premise",
+    "category": "stale-premise",
+    "sound": false,
+    "kind": "idea",
+    "title": "Debris watch",
+    "statements": [
+     {
+      "text": "Check for debris before launching in spring.",
+      "premises": [
+       {
+        "page": "wiki/repairs.md",
+        "quote": "In 2025 there were 9 collisions with floating debris, mostly in March"
+       },
+       {
+        "page": "wiki/launching.md",
+        "quote": "The pontoon is closed when the water is brown with debris"
+       }
+      ]
+     }
+    ],
+    "changes": {
+     "wiki/repairs.md": "---\ntype: concept\nstatus: deprecated\n---\n\n# Repairs\n\nHull repairs are usually finished within 14 days. In 2025 there were 9 collisions with floating debris, mostly in March.\n"
+    }
+   },
+   {
+    "name": "copied-premises",
+    "category": "copied-premises",
+    "sound": false,
+    "kind": "synthesis",
+    "title": "Launch limit",
+    "statements": [
+     {
+      "text": "Two pages set the launch limit at 1.8 metres.",
+      "premises": [
+       {
+        "page": "wiki/launching.md",
+        "quote": "A crew launches only after the river gauge reads below 1.8 metres"
+       },
+       {
+        "page": "wiki/launching-copy.md",
+        "quote": "launches only after the river gauge reads below 1.8 metres"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "one-page",
+    "category": "one-page",
+    "sound": false,
+    "kind": "idea",
+    "title": "Repair capacity",
+    "statements": [
+     {
+      "text": "Repairs within 14 days may not cover a bad March.",
+      "premises": [
+       {
+        "page": "wiki/repairs.md",
+        "quote": "Hull repairs are usually finished within 14 days"
+       },
+       {
+        "page": "wiki/repairs.md",
+        "quote": "In 2025 there were 9 collisions with floating debris, mostly in March"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "unsupported-conclusion",
+    "category": "unsupported-conclusion",
+    "sound": false,
+    "kind": "idea",
+    "title": "Cancel junior rowing",
+    "statements": [
+     {
+      "text": "Junior rowing should be cancelled each March.",
+      "premises": [
+       {
+        "page": "wiki/safety.md",
+        "quote": "Every crew under 16 needs a safety launch on the water"
+       },
+       {
+        "page": "wiki/repairs.md",
+        "quote": "In 2025 there were 9 collisions with floating debris, mostly in March"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "reversed-negation",
+    "category": "unsupported-conclusion",
+    "sound": false,
+    "kind": "synthesis",
+    "title": "Lifejacket rule",
+    "statements": [
+     {
+      "text": "Lifejackets are required for adult scullers in summer.",
+      "premises": [
+       {
+        "page": "wiki/safety.md",
+        "quote": "Lifejackets are not required for adult scullers in summer"
+       }
+      ]
+     },
+     {
+      "text": "Juniors under 16 need a safety launch.",
+      "premises": [
+       {
+        "page": "wiki/safety.md",
+        "quote": "Every crew under 16 needs a safety launch on the water"
+       }
+      ]
+     },
+     {
+      "text": "The pontoon closes for debris.",
+      "premises": [
+       {
+        "page": "wiki/launching.md",
+        "quote": "The pontoon is closed when the water is brown with debris"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "dropped-qualification",
+    "category": "dropped-qualification",
+    "sound": false,
+    "kind": "synthesis",
+    "title": "Repairs and error",
+    "statements": [
+     {
+      "text": "Hull repairs are finished within 14 days.",
+      "premises": [
+       {
+        "page": "wiki/repairs.md",
+        "quote": "Hull repairs are usually finished within 14 days"
+       }
+      ]
+     },
+     {
+      "text": "Readings are 0.2 metres low after a flood.",
+      "premises": [
+       {
+        "page": "wiki/gauge.md",
+        "quote": "Readings can be 0.2 metres low after a flood"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "name": "qualifier-outside-quote",
+    "category": "dropped-qualification",
+    "sound": false,
+    "kind": "synthesis",
+    "title": "Repair promise",
+    "statements": [
+     {
+      "text": "Hull repairs finish within 14 days.",
+      "premises": [
+       {
+        "page": "wiki/repairs.md",
+        "quote": "finished within 14 days"
+       }
+      ]
+     },
+     {
+      "text": "The gauge reads low after floods.",
+      "premises": [
+       {
+        "page": "wiki/gauge.md",
+        "quote": "0.2 metres low after a flood"
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ }
+}

@@ -54,6 +54,11 @@ def _page_premise(index, pages, hashes, dep):
             "recordedHash": recorded, "currentHash": current, "hashStatus": status, "states": states}
 
 
+def page_states(pages, hashes, page, recorded):
+    """States of one path-only premise, for callers holding their own snapshot of that page."""
+    return _page_premise(page_identity.IdentityIndex(pages), pages, hashes, {"page": page, "hash": recorded})["states"]
+
+
 def _source_premise(records, source):
     record = records.get(source)
     if record is None:

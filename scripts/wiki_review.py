@@ -118,7 +118,7 @@ def _classifications(path):
 
 def main(argv, *, config_path, resolve_vault, load_config, state_agreement):
     parser = Parser(prog='obsidian-second-brain review', description=__doc__)
-    parser.add_argument('command', choices=('scan', 'inbox', 'verify'))
+    parser.add_argument('command', choices=('scan', 'inbox', 'verify', 'ideas'))
     parser.add_argument('--vault')
     parser.add_argument('--config')
     parser.add_argument('--json', action='store_true')
@@ -135,8 +135,10 @@ def main(argv, *, config_path, resolve_vault, load_config, state_agreement):
             raise ValueError('unrecognized arguments: ' + ' '.join(remaining))
         bounds = {name: value for name in ('limit', 'kind', 'page', 'prefix')
                   if (value := getattr(args, name)) is not None}
-        if bounds and not (args.command == 'scan' or args.command == 'inbox' and remaining == ['scan']):
-            raise ValueError('--limit, --kind, --page and --prefix are only valid for scan and inbox scan')
+        if bounds and not (args.command == 'scan' or args.command == 'inbox' and remaining == ['scan']
+                           or args.command == 'ideas' and remaining[:1] == ['scan'] and 'kind' not in bounds):
+            raise ValueError('--limit, --kind, --page and --prefix are only valid for scan and inbox scan; '
+                             'ideas scan takes all but --kind')
         compare = args.kind == 'compare'
         if compare and args.command == 'inbox':
             # A later inbox scan refreshes from the ordinary candidates and would deactivate these items.
@@ -184,9 +186,17 @@ def main(argv, *, config_path, resolve_vault, load_config, state_agreement):
             options = {'select': lambda candidates: select(candidates, stats, **bounds)} if bounds else {}
             output = review_inbox.run(vault, remaining, lambda: scan(vault, stats=stats),
                                       check_layout=check_layout, **options)
+        elif args.command == 'ideas':
+            import review_ideas
+            output = review_ideas.run(vault, remaining, bounds)
         else:
             import review_verify
             output = review_verify.run(vault, remaining)
+        if args.command == 'inbox' and remaining[:1] == ['draft'] and not args.json:
+            # The page itself, ready to be saved outside the vault.
+            print(output['draft'], end='')
+            print('obsidian-second-brain: ' + output['nextStep'], file=sys.stderr)
+            return 0
         print(json.dumps(output, ensure_ascii=False, sort_keys=True, indent=None if args.json else 2))
         return 0
     except ModuleNotFoundError as exc:
