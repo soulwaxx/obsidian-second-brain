@@ -38,6 +38,7 @@ test("trusted preparation reads the exact historical checkout and never requests
     git("config", "user.email", "fixture@example.test");
     git("config", "user.name", "Fixture");
     git("config", "commit.gpgsign", "false");
+    git("config", "tag.gpgsign", "false");
     git("config", "core.hooksPath", path.join(work, "absent-hooks"));
     fs.mkdirSync(path.join(candidate, "scripts"));
     fs.mkdirSync(path.join(candidate, ".claude-plugin"));

@@ -475,6 +475,8 @@ for boundary in ('Classify the session by the hook session locator',
                  'You are a hook-guarded client even when this skill is a plain copy: write with the client\'s file tools',
                  'use the package CLI fallback only where a package root exists beside this skill',
                  '**Locator absent.** Treat yourself as MCP-only',
+                 'The one exception is the general `wiki` skill (a focused skill stays MCP-only: it writes with '
+                 'batch tools if they are listed, otherwise it says that it cannot write)',
                  'never read-only; follow the manual guard, validate, and sync order',
                  'use setup, the CLI, and the package scripts',
                  "the MCP locator never does, so it is not evidence of a guard",
@@ -540,6 +542,9 @@ for name in SKILLS:
     flat = ' '.join(pointer.split())
     assert flat.startswith('Read the [safety contract](../wiki/SKILL.md#safety-contract) first'), name
     for clause in ('tool-surface.md', 'adds steps, not permissions', 'If you cannot read it, stay read-only.',
+                   'Before any write, check which case you are in: the session context says `writes are guarded and validated`: '
+                   'use file tools; otherwise, batch tools are listed: use only those, with the user\'s approval; otherwise, '
+                   'you cannot write: say so, and never use file tools or the shell on the vault.',
                    '../wiki/SKILL.md#trust-boundary', '../wiki/SKILL.md#wiki-first-answering'):
         assert clause in flat, (name, clause)
     for rule in ('MCP-only', 'hook-guarded', 'wiki_batch', 'omp', '`PATH`', 'log.md', 'Obsidian Git-owned', 'planHash', 'file or shell tools'):

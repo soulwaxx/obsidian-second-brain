@@ -31,8 +31,10 @@ jobs:
           ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
         # Keep minimum-version coverage while Renovate advances the newest runtime.
         python-version: ['3.14', '3.15']
+        # The parts run in parallel; together they are the full suite, once per version.
+        part: [core, clients]
     runs-on: ${{ matrix.os }}
-    # macOS needs about 21-26 minutes since the Wave A tests; tests/test_release_workflows.py caps this at 30.
+    # tests/test_release_workflows.py caps this at 30.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -69,7 +71,7 @@ jobs:
           NPM_VERSION: '12.2.3'
         run: npm install --global "npm@$NPM_VERSION" --ignore-scripts --no-fund
       - name: Validate workflows
-        if: runner.os == 'Linux'
+        if: matrix.part == 'core' && runner.os == 'Linux'
         env:
           GH_TOKEN: ${{ github.token }}
           # renovate: datasource=github-releases depName=rhysd/actionlint
@@ -86,14 +88,16 @@ jobs:
           )
           "$work/actionlint" -color
       - name: Shell checks
+        if: matrix.part == 'core'
         run: |
           bash -n hooks/wiki-session.sh tests/install-smoke.sh
           shellcheck tests/install-smoke.sh
       # Static manifest/lockfile guards run first so drift fails with a readable message.
       - name: Release configuration checks
+        if: matrix.part == 'core'
         run: npm run release:check && npm run test:release
       - name: Verify locked publishing tools
-        if: runner.os == 'Linux'
+        if: matrix.part == 'core' && runner.os == 'Linux'
         run: |
           npm ci --prefix .github/release-tools --ignore-scripts --no-fund
           node .github/release-tools/check.mjs
@@ -101,10 +105,14 @@ jobs:
       - name: Install source test dependencies
         run: npm install --ignore-scripts --no-package-lock --no-fund
       - name: Source tests
-        run: npm test
+        env:
+          TEST_PART: ${{ matrix.part }}
+        run: npm run "test:$TEST_PART"
       - name: Packed runtime tests
+        if: matrix.part == 'clients'
         run: npm run test:package
       - name: Install agent CLIs
+        if: matrix.part == 'clients'
         env:
           # renovate: datasource=npm depName=@earendil-works/pi-coding-agent
           PI_VERSION: '1.12.0'
@@ -115,6 +123,7 @@ jobs:
             --allow-scripts=@anthropic-ai/claude-code,@google/genai,protobufjs \
             "@earendil-works/pi-coding-agent@$PI_VERSION" "@anthropic-ai/claude-code@$CLAUDE_VERSION"
       - name: Validate plugin and isolated installation
+        if: matrix.part == 'clients'
         run: |
           npm run test:pi-runtime -- --require-runtime
           node tests/claude-effort-contract.mjs

@@ -45,7 +45,7 @@ assert set(checks['jobs']) == {'test', 'ci'}
 job = checks['jobs']['test']
 assert job['if'] == "github.event_name != 'pull_request' || !github.event.pull_request.draft"
 matrix = job['strategy']['matrix']
-assert set(matrix) == {'os', 'python-version'}
+assert set(matrix) == {'os', 'python-version', 'part'}
 # Only an independent manual run can wait for macOS capacity.
 assert "${{ github.event_name }}" in checks['concurrency']['group']
 assert matrix['os'] == """${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}"""
@@ -58,10 +58,43 @@ ci_python = next(step for step in job['steps'] if step.get('uses', '').startswit
 assert ci_python['with']['python-version'] == '${{ matrix.python-version }}'
 assert job['steps'][0]['with']['ref'] == '${{ github.sha }}'
 commands = '\n'.join(step.get('run', '') for step in job['steps'])
-for command in ('npm run release:check', 'npm test', 'npm run test:release', 'npm run test:package',
+for command in ('npm run release:check', 'npm run "test:$TEST_PART"', 'npm run test:release', 'npm run test:package',
                 'claude plugin validate .', 'bash tests/install-smoke.sh',
                 'shellcheck tests/install-smoke.sh', 'sha256sum --check --ignore-missing'):
     assert command in commands
+
+# The parts split the suite between parallel jobs: every test in exactly one part, every other check in one job.
+scripts = json.loads((root / 'package.json').read_text())['scripts']
+assert matrix['part'] == ['core', 'clients']
+assert scripts['test'] == ' && '.join(f'npm run test:{part}' for part in matrix['part'])
+def test_files(*names):
+    return [name for script in names for name in re.findall(r'tests/([\w.-]+)', scripts[script])]
+suite = test_files(*(f'test:{part}' for part in matrix['part']))
+assert len(suite) == len(set(suite)), 'A test runs twice'
+# Every file in tests/ is in one part, runs in another CI step, or is listed here as something else.
+helpers = {'connect_cli.py', 'connect_fixture_adapter.py', 'mcp-client.mjs', 'npm-pack.mjs', 'npm-plugin.mjs',
+           'pi-runtime-paths.mjs', 'real-vault-check.sh'}
+unlisted = {file.name for file in (root / 'tests').iterdir() if file.suffix in ('.py', '.mjs', '.sh')
+            and not re.match(r'bench_|release.*\.test\.mjs$', file.name)}
+unlisted -= {*suite, *helpers, *test_files('test:release', 'test:package', 'test:experiments'), 'install-smoke.sh'}
+assert not unlisted, f'CI does not run {sorted(unlisted)}'
+for step in job['steps']:
+    condition, run = step.get('if', ''), step.get('run', '')
+    if '$TEST_PART' in run:
+        assert not condition and step['env'] == {'TEST_PART': '${{ matrix.part }}'}
+    owner = re.match(r"matrix\.part == '(\w+)'( && runner\.os == 'Linux')?$", condition)
+    checks_source = any(text in run for text in ('npm run release:check', 'test:release', 'test:package', 'test:pi-runtime',
+                                                 'shellcheck tests', 'actionlint', 'npm audit', 'claude plugin validate'))
+    assert not checks_source or owner and owner[1] in matrix['part'], step.get('name')
+    linux_only = any(text in run for text in ('actionlint', 'npm audit'))
+    assert not owner or bool(owner[2]) == linux_only, step.get('name')
+
+# A signing key in the user's Git config must never make a fixture repository wait for a prompt.
+for file in (root / 'tests').glob('release*.test.mjs'):
+    text = file.read_text()
+    for key in ('commit.gpgsign', 'tag.gpgsign'):
+        # `"init"` in any call form; a fixture repository always sets both keys right after it.
+        assert len(re.findall(r'''["']init["']''', text)) == text.count(f'git("config", "{key}", "false")'), (file.name, key)
 
 mac_prerequisites = next(step for step in checks['jobs']['test']['steps']
                          if step.get('name') == 'Install system prerequisites (macOS)')

@@ -47,8 +47,8 @@ has the full mapping, on demand for writes or unusual clients.
   validated` only: the OKF version number inside the parentheses is not part
   of the rule (a copy installed by an older release quotes `OKF v0.2`, and the
   hook's version names what the package writes, not what the vault declares).
-  When no injected context has that line you are MCP-only, except in a skill loaded from the package before a vault exists
-  (for example setup or init), where you follow the manual guard, validate,
+  When no injected context has that line you are MCP-only, except in this general skill loaded from the package before a vault exists
+  (for example setup or init) or while hooks are disabled, where you follow the manual guard, validate,
   finalize order below with setup and the package scripts.
 - **Reads:** use `wiki_search`, `wiki_catalog`, `wiki_outline`, `wiki_read`, and `wiki_doctor`
   through native or MCP tools, matching prefixed names by trailing `wiki_*`;

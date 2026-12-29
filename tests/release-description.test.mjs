@@ -99,7 +99,9 @@ test("recovery range uses a preceding stable ancestor, not current/future/prerel
   git("init", "--initial-branch=main");
   git("config", "user.name", "Fixture");
   git("config", "user.email", "fixture@example.invalid");
-  const commit = (message) => { git("-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", message); return git("rev-parse", "HEAD"); };
+  git("config", "commit.gpgsign", "false");
+  git("config", "tag.gpgsign", "false");
+  const commit = (message) => { git("commit", "--allow-empty", "-m", message); return git("rev-parse", "HEAD"); };
   const first = commit("feat: first source");
   git("tag", "v1.0.0");
   const middle = commit("fix: interim source");

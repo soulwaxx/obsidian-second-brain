@@ -23,6 +23,8 @@ test("stable release planner sees only the verified range and does not change ta
   const plan = (source = head()) => planRelease(source, { git, plugins, context: {} });
   try {
     git("init", "-q");
+    git("config", "commit.gpgsign", "false");
+    git("config", "tag.gpgsign", "false");
     commit("-m", "fix: first release");
     assert.equal((await plan()).release.version, "1.0.0");
     git("tag", "v4.0.7");
