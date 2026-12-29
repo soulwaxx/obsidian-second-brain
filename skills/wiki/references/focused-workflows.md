@@ -283,7 +283,8 @@ follow their existing setup or wiki-write approval workflow.
 
 For a requested structural maintenance audit, Claude Code, Pi, and omp may run
 `maintenance --vault <absolute-vault-root> --json` through the package-relative
-launcher above. It is a read-only advisory report, not an MCP or Pi tool. Review findings rather than treating them as authorization to
+launcher above. It is a read-only advisory report and not a Pi tool; an MCP client has it
+only when the server lists `wiki_report`. Review findings rather than treating them as authorization to
 edit. Prefer consolidating current knowledge in canonical pages over unbounded
 dated updates. Explicit reviewed opt-in frontmatter corrections are part of the
 existing `okf-upgrade` workflow, never automatic. See the package docs

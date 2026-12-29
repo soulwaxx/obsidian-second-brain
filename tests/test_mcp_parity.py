@@ -49,9 +49,12 @@ class ReportTests(policy_fixture.Base):
                 ("evidence-neighbors", {"page": "wiki/a.md", "direction": "out", "edgeKinds": ["link", "dependency"]},
                  ["evidence", "neighbors", "--page", "wiki/a.md", "--direction", "out", "--kind", "link", "--kind", "dependency", "--limit", "10"]),
                 ("evidence-premises", {}, ["evidence", "premises", "--limit", "10"]),
-                ("checkpoints", {}, ["changes", "list"])):
+                ):
             with self.subTest(kind=kind):
                 self.assertEqual(self.report(kind)[0] if not params else self.report(kind, **params)[0], self.call(*argv)[0])
+        listed = self.call("changes", "list")[0]
+        del listed["checkpoints"][0]["pages"]
+        self.assertEqual(self.report("checkpoints")[0], listed, "page totals would count the excluded pages")
         changes, _ = self.report("changes", name="start")
         self.assertEqual([(c["kind"], c["page"]) for c in changes["changes"]], [("added", "wiki/c.md")])
         self.assertEqual(before, {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}, "reports write nothing")
@@ -80,6 +83,46 @@ class ReportTests(policy_fixture.Base):
                     # A page excluded at the checkpoint and deleted since is counted, never named.
                     (self.vault / policy_fixture.SECRET).unlink()
                     self.assert_unnamed(self.report("changes", name=policy)[1])
+
+    def test_changes_do_not_name_the_old_path_of_an_excluded_page(self):
+        def moved(name):
+            output, text = self.report("changes", name=name)
+            self.assertIn("moved", {c["kind"] for c in output["changes"]}, output)
+            return output, text
+        for number, before in enumerate((None, "withdrawn")):
+            for remains in (True, False):
+                with self.subTest(before=before, remains=remains):
+                    name, target = f"case-{number}-{int(remains)}", f"wiki/reused-{number}-{int(remains)}.md"
+                    self.secret(before)
+                    self.call("changes", "create", "--name", name)
+                    old = (self.vault / policy_fixture.SECRET).read_text()
+                    # The ID moves to a visible page while the old page is excluded or gone.
+                    if remains:
+                        self.write(policy_fixture.SECRET, "Hidden now.", policy="withdrawn")
+                    else:
+                        (self.vault / policy_fixture.SECRET).unlink()
+                    self.write(target, "Public.", meta="type: concept\nx-page-id: secret-id")
+                    self.assertNotIn("zzsecretpath", moved(name)[1])
+                    if remains and before is None:  # the exact old bytes at a new path, with the old page now withdrawn
+                        (self.vault / target).write_text(old)
+                        self.assertNotIn("zzsecretpath", moved(name)[1])
+                    (self.vault / target).unlink()
+        # A plain rename keeps its old path.
+        self.write("wiki/plain.md", "Plain.")
+        self.call("changes", "create", "--name", "rename")
+        (self.vault / "wiki/plain.md").rename(self.vault / "wiki/renamed.md")
+        self.assertIn("wiki/plain.md", [c.get("from") for c in moved("rename")[0]["changes"]])
+
+    def test_a_refused_scan_does_not_name_the_page(self):
+        self.write("wiki/a.md", "A.")
+        self.call("changes", "create", "--name", "start")
+        self.secret("withdrawn", "x" * 300_000)
+        for kind, params in (("changes", {"name": "start"}), ("maintenance", {}), ("evidence-premises", {})):
+            with self.subTest(kind=kind):
+                refused, text = self.report(kind, ok=False, **params)
+                self.assertEqual(refused["code"], "report-refused")
+                self.assert_unnamed(text)
+        self.assertIn(policy_fixture.SECRET, self.call("changes", "since", "--name", "start", code=1)[1], "the CLI still names it")
 
     def test_other_reports_keep_the_policy(self):
         self.write("wiki/visible.md", "[[zzsecretpath]]")
@@ -139,6 +182,23 @@ for name in dir(recall_fixture.AutoRecallTests):
 
 
 class RollbackTests(policy_fixture.Base):
+    def test_only_wiki_page_batches_and_the_deadline_marker(self):
+        """The authority check, and the marker that lifts the launcher's deadline once the writer lock is held."""
+        batch = load_source("mcp_parity_batch", str(ROOT / "scripts/wiki_batch.py"))
+        config = Path(self.env["OBSIDIAN_AGENT_CONFIG"])
+        bundle = {"version": 1, "operations": [{"path": ".raw/agent-captures/ref.txt", "expectedHash": None, "content": "payload\n"}]}
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            plan = batch.inspect(self.vault, bundle, config, "source-capture")["planHash"]
+            with self.assertRaises(OSError):
+                batch.apply(self.vault, bundle, config, plan, "source-capture", on_persisted=mock.Mock(side_effect=OSError("stop")))
+            capture = batch.batch_for_plan(self.vault, plan, authority="source-capture")
+        self.assertEqual(call(self.env, "batch-rollback", {"batchId": capture})["code"], "authority-cli-only")
+        self.assertEqual(call(self.env, "batch-rollback", {"planHash": plan})["code"], "batch-refused")
+        for params, expected in (({"batchId": capture}, False), ({"planHash": self.interrupted()}, True)):
+            result = subprocess.run([sys.executable, "-B", str(BRIDGE), "batch-rollback"], input=json.dumps(params), env=self.env,
+                                    text=True, capture_output=True, check=True)
+            self.assertEqual("osb-journal-persisted" in result.stderr, expected, result.stdout)
+
     def interrupted(self):
         """An apply of two pages that stopped after publishing the first."""
         batch = load_source("mcp_parity_batch", str(ROOT / "scripts/wiki_batch.py"))

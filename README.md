@@ -297,7 +297,7 @@ The `evidence identity|impact|trace|explain|neighbors|premises` reports (CLI, or
 
 `evidence neighbors --page wiki/example.md` lists nearby pages over links, dependencies, supersession and shared evidence; proximity is not support. `evidence premises` lists pages whose declared dependencies changed, went missing or were retired, so that someone can review them; it edits nothing and does not judge their conclusions. See [neighbors](docs/evidence-neighbors.md) and [premises](docs/evidence-premises.md).
 
-`obsidian-second-brain changes create --name before-review --vault "$VAULT" --json` records content hashes of the wiki pages, and `changes since --name before-review` later lists added, modified, deleted and moved pages, however they were edited. It is CLI-only, needs no Git repository and stores no page text. See [checkpoints and changes](docs/changes.md).
+`obsidian-second-brain changes create --name before-review --vault "$VAULT" --json` records content hashes of the wiki pages, and `changes since --name before-review` later lists added, modified, deleted and moved pages, however they were edited. Creating and deleting checkpoints is CLI-only; the opt-in MCP tool `wiki_report` can show the changes. It needs no Git repository and stores no page text. See [checkpoints and changes](docs/changes.md).
 
 `obsidian-second-brain export` copies selected pages into a new directory outside the vault. It shows a preview with dependency and retrieval-policy warnings first, and writes only the plan you confirm. See [export selected pages](docs/export.md).
 

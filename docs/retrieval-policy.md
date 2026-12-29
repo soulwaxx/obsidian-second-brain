@@ -36,10 +36,11 @@ its hash, but the MCP review summary hides the difference (`withdrawn: true`)
 and an incorrect hash does not reveal the correct one.
 
 Some commands are for checking the whole vault and still name every page:
-`changes` lists all paths, `source-check` prints the paths of pages that cite a
+the CLI command `changes` lists all paths, `source-check` prints the paths of pages that cite a
 source, and `okf-upgrade` (its report and `--plan`) prints paths and the
-frontmatter values that need a change. They are command-line only and do not
-print page bodies. `capture-inspect` refuses a withdrawn page as a linked page. `trace` still
+frontmatter values that need a change. They do not print page bodies. Only `changes` is
+also available over MCP, in a [filtered form](mcp.md#reports) that names no excluded
+or deleted page. `capture-inspect` refuses a withdrawn page as a linked page. `trace` still
 shows a claim's own evidence records, which are separate from the page.
 
 A value that cannot be understood counts as `withdrawn`: a misspelled value,

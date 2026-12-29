@@ -506,7 +506,8 @@ See [Pi tool exposure and diagnostics](pi-tools.md#choose-tool-exposure).
 Automatic recall adds a few relevant wiki excerpts to the agent's context before
 each user prompt. It is off by default and covers Claude Code (a
 `UserPromptSubmit` hook) and Pi/omp (the extension's `before_agent_start`
-handler); MCP-only agents are not covered. Enable it by editing the selected
+handler). MCP-only agents get no automatic recall; they can call
+[`wiki_recall`](mcp.md#recall-on-request) instead. Enable it by editing the selected
 config (reviewed `--configure` preserves the value but does not change it):
 
 ```json
