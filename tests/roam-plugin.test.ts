@@ -228,7 +228,7 @@ it("settles a run that is stopped after its worker restarted, so that other clie
 		const last = said(request.messages.findLast((message) => message.role !== "system")!);
 		if (/helper task/.test(users) && !/main task/.test(users)) {
 			helping = true;
-			await new Promise((resolve) => setTimeout(resolve, 20_000).unref()); // the main agent waits for this
+			await new Promise((resolve) => setTimeout(resolve, 4_000).unref()); // the main agent waits for this
 			return call("reply", { n: 1 });
 		}
 		if (/main task/.test(last)) return call("write", { path: page("stopped.md"), content: note("Stopped") });

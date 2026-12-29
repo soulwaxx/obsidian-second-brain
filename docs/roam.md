@@ -57,13 +57,15 @@ are refused.
 - **Another plugin can change a write after the check.** Pi Roam runs the hooks of
   plugins in the order they were installed.
 - **One writer at a time.** After an agent has changed a wiki page, other agents,
-  its own subagents included, cannot change wiki pages until its run ends. This is
-  the same in Claude Code.
+  its own subagents included, cannot change wiki pages until its run ends and its
+  pages are finalized. This is the same in Claude Code.
 - **One vault per server**, the one in the configuration. A workspace cannot choose
   another.
 - **The tools cannot be switched off one by one** in Pi Roam's settings.
 - **Messages for you** about shell changes or a pending index go to the session
   worker's log, not to the page.
+- **If a worker crashes just as a run ends**, that run's pages wait until the same
+  conversation runs again.
 - **After a worker restart**, pages that a shell command changed earlier in the same
   run may not be logged, and earlier messages lose their recall block.
 
