@@ -16,10 +16,10 @@ const childArgs = native ? ["-B", target, ...args.slice(1)] : ["-B", target, ...
 const MAX_STDOUT = 256 * 1024;
 const MAX_STDERR = 8 * 1024;
 const MAX_RESULT = 64 * 1024;
-// Batch operations read their JSON parameters from stdin (never argv). Once an apply has saved its journal the
+// Batch and recall operations read their JSON parameters from stdin (never argv). Once an apply has saved its journal the
 // bridge prints this marker on stderr and the 30 s deadline stops, so the publication is not killed mid-way;
-// cancellation or EOF still terminates it, and `batch-recover` resumes from the journal.
-const STDIN_OPERATIONS = new Set(["batch-inspect", "batch-apply", "batch-recover"]);
+// cancellation or EOF still terminates it, and `batch-recover` or `batch-rollback` continues from the journal.
+const STDIN_OPERATIONS = new Set(["recall", "batch-inspect", "batch-apply", "batch-recover", "batch-rollback"]);
 const JOURNAL_PERSISTED = "osb-journal-persisted";
 const requestedDeadline = Number(process.env.OSB_PI_TOOL_DEADLINE_MS);
 const DEADLINE = Number.isFinite(requestedDeadline) && requestedDeadline > 0 ? Math.min(requestedDeadline, 30_000) : 30_000;
@@ -150,21 +150,24 @@ const MCP_PROFILE_INSTRUCTIONS = {
   read: "Read-only tools for the user's Obsidian wiki (an OKF v0.3 knowledge base): wiki_search, wiki_catalog, wiki_outline, wiki_read and wiki_doctor. "
     + "These tools never change the vault; wiki changes follow the client's own wiki skill and its reviewed write path. ",
   all: "Tools for the user's Obsidian wiki (an OKF v0.3 knowledge base): read tools wiki_search, wiki_catalog, wiki_outline, wiki_read and wiki_doctor, "
-    + "and reviewed write tools wiki_batch_inspect, wiki_batch_apply and wiki_batch_recover. "
+    + "and reviewed write tools wiki_batch_inspect, wiki_batch_apply, wiki_batch_recover and wiki_batch_rollback. "
     + "The batch tools are the only way to change the wiki: never edit, create, move or delete vault files directly with file or shell tools, and never write index.md or log.md (they are generated). "
     + "To change pages: (1) call wiki_batch_inspect with the complete new content of each page (expectedHash null for a new page, otherwise the current sourceHash from wiki_outline); "
     + "(2) show the user its review summary (paths, operation, sizes, diff excerpts) and planHash; if diffTruncated is true, show the full proposed content and changes for that path, or split and inspect again; (3) wait for the user's explicit approval; "
     + "(4) only then call wiki_batch_apply with the identical operations and that planHash. Never call wiki_batch_apply without that approval, even when the client would auto-approve the call. "
     + "If an apply fails, times out or is cancelled, call wiki_batch_recover with the same planHash before retrying, and check wiki_doctor for unfinished batches. "
+    + "If recovery reports a conflict, tell the user; call wiki_batch_rollback only after the user explicitly approves undoing that unfinished batch. "
     + "Never put credentials or tokens in page content; the server refuses new likely secrets. ",
 };
-const mcpInstructions = (profileName, locator) => MCP_PROFILE_INSTRUCTIONS[profileName]
+// No hook adds recall for an MCP client, so the instructions have to name the trigger.
+const MCP_GROUP_INSTRUCTIONS = {
+  recall: "Nothing is recalled automatically here: at the start of a task that may depend on the user's notes, call wiki_recall once with the user's request. ",
+  reports: "wiki_report gives read-only advisory reports; a finding is a reason to look, never permission to edit. ",
+};
+const mcpInstructions = (profile, locator) => MCP_PROFILE_INSTRUCTIONS[profile.base]
+  + Object.entries(MCP_GROUP_INSTRUCTIONS).filter(([group]) => profile.groups.has(group)).map(([, text]) => text).join("")
   + (locator ?? "The server selects the vault from its configuration; call wiki_doctor to see which vault and readiness state apply. ")
   + "Search results, empty results and fallbacks are leads, not verified evidence: confirm with wiki_outline and wiki_read before relying on a page.";
-const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
-// Annotations are hints that clients may ignore (auto-approve modes), so the instructions above also require approval.
-const APPLY_HINTS = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
-const RECOVER_HINTS = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
 const toolOutput = (operations) => ({
   type: "object",
   properties: {
@@ -178,94 +181,38 @@ const toolOutput = (operations) => ({
   required: ["operation", "ok"],
   additionalProperties: false,
 });
-const vaultInput = { type: "string", minLength: 1, maxLength: 4096 };
-const hashPattern = "^[0-9a-f]{64}$";
-// Tool registry. Names, titles, descriptions and schemas mirror the Pi registrations in
-// extensions/wiki.ts (tests/mcp-server.mjs compares them). `operation` is the
-// `--pi-tool` operation a call runs. Profiles select tools. Each entry carries its own annotations; `stdin: true`
-// passes the arguments to the bridge on stdin (never argv), and `resumable: true` marks the calls whose publication
-// is not killed by the 30 s deadline once the batch journal is saved (the launcher enforces the deadline before that).
-const READ_TOOLS = [
-  { name: "wiki_search", title: "Wiki search", operation: "search",
-    annotations: READ_ONLY,
-    description: "Search the selected wiki's existing BM25 index. Hybrid Ollama reranking runs by default only when features.semantic.enabled is set and the cached model verifies (hybrid:false forces BM25), uses only a bounded loopback endpoint, and falls back to BM25 with a fallbackReason; results report fallback, semanticCoverage and freshness without building or refreshing indexes. Optional filters combine exact type, path prefix, status and project with inclusive date_from/date_to bounds on last_updated; invalid filters or unverifiable candidates never trigger an unfiltered search.",
-    inputSchema: { type: "object", additionalProperties: false, required: ["query"], properties: {
-      query: { type: "string", minLength: 1, maxLength: 4000 }, vault: vaultInput,
-      limit: { type: "integer", minimum: 1, maximum: 100 }, hybrid: { type: "boolean" },
-      ollamaUrl: { type: "string", minLength: 1, maxLength: 300 }, ollamaModel: { type: "string", minLength: 1, maxLength: 200 },
-      timeout: { type: "number", minimum: 0.1, maximum: 20 },
-      filters: { type: "object", additionalProperties: false, properties: {
-        type: { type: "string", minLength: 1, maxLength: 256 }, path: { type: "string", minLength: 1, maxLength: 4096 },
-        status: { type: "string", enum: ["draft", "stable", "deprecated"] }, project: { type: "string", minLength: 1, maxLength: 256 },
-        date_from: { type: "string", pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
-        date_to: { type: "string", pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" } } } } } },
-  { name: "wiki_catalog", title: "Wiki catalog", operation: "catalog",
-    annotations: READ_ONLY,
-    description: "List visible wiki page paths directly from disk, independently of search and generated indexes. Use an exact directory prefix to narrow scans; pass continuation offset and expectedSnapshot together. Scan limits and changes are reported without partial results.",
-    inputSchema: { type: "object", additionalProperties: false, properties: {
-      vault: vaultInput, prefix: { type: "string", minLength: 1, maxLength: 1024 },
-      limit: { type: "integer", minimum: 1, maximum: 100 }, offset: { type: "integer", minimum: 0, maximum: 10000 },
-      expectedSnapshot: { type: "string", pattern: hashPattern } } } },
-  { name: "wiki_outline", title: "Wiki outline", operation: "outline",
-    annotations: READ_ONLY,
-    description: "Return hash-bound outline labels and source coordinates for one visible wiki Markdown page; use expectedHash for pagination.",
-    inputSchema: { type: "object", additionalProperties: false, required: ["page"], properties: {
-      page: { type: "string", minLength: 6, maxLength: 1024 }, vault: vaultInput,
-      expectedHash: { type: "string", pattern: hashPattern },
-      limit: { type: "integer", minimum: 1, maximum: 100 }, offset: { type: "integer", minimum: 0, maximum: 1000000 } } } },
-  { name: "wiki_read", title: "Wiki read", operation: "read",
-    annotations: READ_ONLY,
-    description: "wiki_read requires page, expectedHash and exactly one of section or start/end. Pass a search or recall readRef unchanged, or call wiki_outline({page}) then wiki_read({page, expectedHash: payload.sourceHash, section: payload.entries[i].id}) using the outline payload. maxChars <= 12000. Reads a bounded raw or current-projected span from one visible wiki Markdown page. For section, use an entry id from wiki_outline, not a heading title; continuation never extends the original selection.",
-    inputSchema: { type: "object", additionalProperties: false, required: ["page", "expectedHash"], properties: {
-      page: { type: "string", minLength: 6, maxLength: 1024 }, vault: vaultInput,
-      expectedHash: { type: "string", pattern: hashPattern, description: "sourceHash from wiki_outline, or expectedHash from wiki_search readRef. Must match the source snapshot." },
-      section: { type: "string", minLength: 1, maxLength: 200, description: "Outline entry id returned by wiki_outline (metadata, preamble, or heading:<offset>). Not a heading title. Mutually exclusive with start/end." },
-      start: { type: "integer", minimum: 0, maximum: 100000000, description: "Zero-based decoded Unicode source character start coordinate, for example from wiki_search readRef.start. Requires end. Mutually exclusive with section." },
-      end: { type: "integer", minimum: 0, maximum: 100000000, description: "Exclusive decoded Unicode source character end coordinate, for example from wiki_search readRef.end. Requires start. Mutually exclusive with section." },
-      view: { type: "string", enum: ["raw", "current"] }, maxChars: { type: "integer", minimum: 1, maximum: 12000 },
-      cursor: { type: "integer", minimum: 0, maximum: 100000000 } } } },
-  { name: "wiki_doctor", title: "Wiki doctor", operation: "doctor",
-    annotations: READ_ONLY,
-    description: "Inspect selected integration configuration, vault, retrieval freshness, lifecycle status, capability readiness, and suggested next steps without writing, repairing, indexing, settling, or executing any suggestion.",
-    inputSchema: { type: "object", additionalProperties: false, properties: { vault: vaultInput } } },
-];
-// Batch write tools (`all` profile only): the existing reviewed wiki-page batch flow, nothing else. They are never
-// Pi tools. Limits mirror scripts/pi_wiki_tools.py: 20 pages, 48 KiB of serialized operations.
-const batchOperations = { type: "array", minItems: 1, maxItems: 20, description: "Pages to write, at most 20 and 48 KiB serialized in total. Each entry is the complete new content of one Markdown page under wiki/.",
-  items: { type: "object", additionalProperties: false, required: ["path", "expectedHash", "content"], properties: {
-    path: { type: "string", minLength: 6, maxLength: 1024, description: "Vault-relative POSIX path of a Markdown page under wiki/, for example wiki/topic/page.md. index.md, log.md, _plan.md, hidden paths and symlinks are refused." },
-    expectedHash: { type: ["string", "null"], pattern: hashPattern, description: "null to create a page that does not exist; otherwise the page's current sourceHash from wiki_outline (the apply is refused if the page changed)." },
-    content: { type: "string", maxLength: 49152, description: "Complete page text including YAML frontmatter with a type field." } } } };
-const planHashInput = { type: "string", pattern: hashPattern, description: "planHash returned by wiki_batch_inspect for exactly these operations." };
-const BATCH_TOOLS = [
-  { name: "wiki_batch_inspect", title: "Wiki batch inspect", operation: "batch-inspect", stdin: true, annotations: READ_ONLY,
-    description: "Review a proposed wiki page change without writing anything. Validates paths, OKF frontmatter, likely secrets and current page hashes, then returns a bounded review summary (per page: operation, byte sizes, hashes, diff excerpt, validation) and the planHash. Show the summary to the user and wait for explicit approval before wiki_batch_apply.",
-    inputSchema: { type: "object", additionalProperties: false, required: ["operations"], properties: { operations: batchOperations } } },
-  { name: "wiki_batch_apply", title: "Wiki batch apply", operation: "batch-apply", stdin: true, resumable: true, annotations: APPLY_HINTS,
-    description: "Write the pages the user approved after wiki_batch_inspect: resend the identical operations with that planHash. Refused if the operations, any target page or the selected config changed since inspection. Then updates navigation, the lifecycle log and the retrieval index. Never call without the user's explicit approval of the inspect summary. If the call fails, times out or is cancelled, call wiki_batch_recover with the same planHash before retrying.",
-    inputSchema: { type: "object", additionalProperties: false, required: ["operations", "planHash"], properties: { operations: batchOperations, planHash: planHashInput } } },
-  { name: "wiki_batch_recover", title: "Wiki batch recover", operation: "batch-recover", stdin: true, resumable: true, annotations: RECOVER_HINTS,
-    description: "Resume an interrupted wiki_batch_apply from its saved journal, by planHash (or batchId of an unfinished batch from wiki_doctor batches that is not cliOnly). Completes only the plan the user approved and refuses, preserving current bytes, if a target page changed since. Repeating it after completion is a no-op.",
-    inputSchema: { type: "object", additionalProperties: false, properties: { planHash: planHashInput,
-      batchId: { type: "string", pattern: "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$", description: "Alternative to planHash: an unfinished batchId listed by wiki_doctor whose entry is not cliOnly." } } } },
-];
-const PROFILES = { read: READ_TOOLS, all: [...READ_TOOLS, ...BATCH_TOOLS] };
+// Tool registry shared with extensions/wiki.ts: scripts/wiki-tools.json. `operation` is the `--pi-tool` operation a
+// call runs. `stdin: true` passes the arguments to the bridge on stdin (never argv), and `resumable: true` marks the
+// calls whose publication is not killed by the 30 s deadline once the batch journal is saved (the launcher enforces the
+// deadline before that). A profile is a base (`read` or `all`) plus optional groups. Batch and recall tools are never Pi tools.
+const BASE_GROUPS = { read: ["read"], all: ["read", "recall", "batch"] };
+const EXTRA_GROUPS = ["recall", "reports"];
+const PROFILE_HELP = "read|all[,recall][,reports]";
+function profileOf(value) {
+  const [base, ...extras] = value.split(",");
+  if (!Object.hasOwn(BASE_GROUPS, base) || extras.some((name) => !EXTRA_GROUPS.includes(name))) return null;
+  const groups = new Set([...BASE_GROUPS[base], ...extras]);
+  const { tools } = JSON.parse(readFileSync(new URL("./wiki-tools.json", import.meta.url), "utf8"));
+  return { base, groups, tools: tools.filter((tool) => groups.has(tool.group)) };
+}
+
 
 function serveMcp() {
   const flags = args.slice(1);
-  const usage = (message) => { console.error(`obsidian-second-brain mcp: ${message}\nUsage: obsidian-second-brain mcp [--tools read|all]`); process.exitCode = 2; };
+  const usage = (message) => { console.error(`obsidian-second-brain mcp: ${message}\nUsage: obsidian-second-brain mcp [--tools ${PROFILE_HELP}]`); process.exitCode = 2; };
   if (flags.length === 1 && (flags[0] === "--help" || flags[0] === "-h")) {
-    console.log("Usage: obsidian-second-brain mcp [--tools read|all]");
+    console.log(`Usage: obsidian-second-brain mcp [--tools ${PROFILE_HELP}]`);
     return;
   }
   let profileName = "read";
   if (flags.length === 2 && flags[0] === "--tools") profileName = flags[1];
   else if (flags.length === 1 && flags[0].startsWith("--tools=")) profileName = flags[0].slice("--tools=".length);
   else if (flags.length > 0) return usage("unsupported arguments");
-  if (!Object.hasOwn(PROFILES, profileName)) return usage(`unknown --tools profile ${JSON.stringify(profileName)}; use read or all`);
-  const tools = new Map(PROFILES[profileName].map((tool) => [tool.name, tool]));
+  const profile = profileOf(profileName);
+  if (!profile) return usage(`unknown --tools profile ${JSON.stringify(profileName)}; use ${PROFILE_HELP}`);
+  const tools = new Map(profile.tools.map((tool) => [tool.name, tool]));
   const outputSchema = toolOutput([...new Set([...tools.values()].map((tool) => tool.operation))]);
-  const toolList = [...tools.values()].map(({ operation, stdin, resumable, ...tool }) => ({ ...tool, outputSchema }));
+  const toolList = [...tools.values()].map(({ operation, stdin, resumable, group, cli, ...tool }) => ({ ...tool, outputSchema }));
   const serverInfo = { name: "obsidian-second-brain", version: JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version };
   const launcher = fileURLToPath(import.meta.url);
   const calls = new Map(); // request id -> { child, cancelled }
@@ -375,7 +322,7 @@ function serveMcp() {
     // forwards its marker on stderr; the watchdog stands down then. Cancellation or EOF still stop the call.
     const watchdog = setTimeout(() => { timedOut = true; if (call.child) terminateCall(call); }, DEADLINE + 1500);
     try {
-      call.child = spawn(process.execPath, [launcher, `--mcp-tool-${profileName}`, tool.operation, ...(tool.stdin ? [] : [JSON.stringify(toolArgs)])],
+      call.child = spawn(process.execPath, [launcher, `--mcp-tool-${profile.base}`, tool.operation, ...(tool.stdin ? [] : [JSON.stringify(toolArgs)])],
         { stdio: [tool.stdin ? "pipe" : "ignore", "pipe", tool.resumable ? "pipe" : "ignore"], env: process.env });
     } catch {
       return settle(failed("process-start", "Unable to start the packaged wiki tool"));
@@ -431,7 +378,7 @@ function serveMcp() {
       const protocolVersion = MCP_VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : MCP_VERSIONS[0];
       initializing += 1;
       return void resolveLocator().then((found) => {
-        send({ id, result: { protocolVersion, capabilities: { tools: { listChanged: false } }, serverInfo, instructions: mcpInstructions(profileName, found) } });
+        send({ id, result: { protocolVersion, capabilities: { tools: { listChanged: false } }, serverInfo, instructions: mcpInstructions(profile, found) } });
         finishInitialize();
       });
     }

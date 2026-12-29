@@ -17,6 +17,7 @@ import uuid
 
 import page_identity
 import retrieval_filters
+import retrieval_policy
 import retrieval_reads
 import wiki_catalog
 import wiki_lifecycle
@@ -37,6 +38,14 @@ KINDS = ('added', 'modified', 'deleted', 'moved')
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         raise ValueError(message)
+
+
+class PageError(ValueError):
+    """A page that cannot be read. ``unnamed`` leaves out its path, which may be that of an excluded page."""
+
+    def __init__(self, path, reason):
+        super().__init__(f'{path}: {reason}')
+        self.unnamed = f'a page cannot be read: {reason}'
 
 
 # -- current pages ------------------------------------------------------------
@@ -74,10 +83,10 @@ def _read_pages(vault, paths, parse):
         except retrieval_reads.SourceChanged:
             raise
         except retrieval_reads.ReadError as exc:
-            raise ValueError(f'{path}: {exc}') from exc
+            raise PageError(path, exc) from exc
         except ValueError as exc:  # the Budget's size limits
-            raise ValueError(f'{path}: {exc} (limits: {maintenance.MAX_FILE_BYTES} bytes per page, '
-                             f'{maintenance.MAX_BYTES} bytes in total)') from exc
+            raise PageError(path, f'{exc} (limits: {maintenance.MAX_FILE_BYTES} bytes per page, '
+                                  f'{maintenance.MAX_BYTES} bytes in total)') from exc
         pages[path] = {'hash': digest}
         if parse and (identity := _page_id(*parse, raw)) is not None:
             pages[path]['pageId'] = identity
@@ -390,7 +399,29 @@ def _missing(name, layout):
     return ValueError(f'checkpoint-missing: no checkpoint named {name!r} for this vault{hint}')
 
 
-def since(vault, name, check_layout, *, limit=10, offset=0, expected_snapshot=None):
+def _visible(vault, changes):
+    """Changes an agent may see: those whose live page is discoverable, plus how many deletions are not named.
+
+    A checkpoint records no policy, so a deleted page, or the old path of a move, may be that of an
+    excluded one."""
+    shown, omitted, deleted = [], False, 0
+    for change in changes:
+        if change['kind'] == 'deleted':
+            deleted += 1
+            continue
+        raw, digest = retrieval_reads.read_snapshot(vault, change['page'])
+        if digest != change['hash']:
+            raise ValueError('wiki changed during the scan; run the command again')
+        if retrieval_policy.discoverable(raw.decode('utf-8-sig', 'replace')):
+            if change['kind'] == 'moved':
+                change = {key: value for key, value in change.items() if key != 'from'} | {'fromOmitted': True}
+            shown.append(change)
+        else:
+            omitted = True
+    return shown, omitted, deleted
+
+
+def since(vault, name, check_layout, *, limit=10, offset=0, expected_snapshot=None, visible_only=False):
     layout = check_layout()
     _require_wiki(vault)
     directory = layout.lifecycle / DIRECTORY
@@ -414,6 +445,18 @@ def since(vault, name, check_layout, *, limit=10, offset=0, expected_snapshot=No
     check_layout()
     changes = compare(data['pages'], current)
     _mark_present(vault, changes, current)
+    counts = Counter(change['kind'] for change in changes)
+    warnings = []
+    if data['pages'] and counts['deleted'] == len(data['pages']):
+        warnings.append('no-recorded-page-remains: no recorded page is visible by path, ID or content; '
+                        'check that this is the same vault before treating them as deleted')
+    pages = {'pages': {'checkpoint': len(data['pages']), 'current': len(current)}}
+    if visible_only:
+        changes, omitted, deleted = _visible(vault, changes)
+        counts = Counter(change['kind'] for change in changes)
+        counts['deleted'] = deleted
+        # Page totals would reveal how many pages are excluded.
+        pages = {'deletedPathsOmitted': bool(deleted), **({'policyOmitted': True} if omitted else {})}
     snapshot = hashlib.sha256(json.dumps([VERSION, str(vault), hashlib.sha256(raw).hexdigest(), changes],
                                          ensure_ascii=True, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     if expected_snapshot is not None and snapshot != expected_snapshot:
@@ -421,19 +464,14 @@ def since(vault, name, check_layout, *, limit=10, offset=0, expected_snapshot=No
     if offset > len(changes):
         raise ValueError('invalid offset')
     end = min(offset + limit, len(changes))
-    counts = Counter(change['kind'] for change in changes)
-    warnings = []
-    if data['pages'] and counts['deleted'] == len(data['pages']):
-        warnings.append('no-recorded-page-remains: no recorded page is visible by path, ID or content; '
-                        'check that this is the same vault before treating them as deleted')
     return {'operation': 'changes since', 'warnings': warnings, 'advisory': True, 'name': name, 'created': data['created'],
-            'pages': {'checkpoint': len(data['pages']), 'current': len(current)},
+            **pages,
             'counts': {kind: counts[kind] for kind in KINDS}, 'total': len(changes), 'changes': changes[offset:end],
             'snapshot': snapshot,
             'continuation': {'offset': end, 'expectedSnapshot': snapshot} if end < len(changes) else None}
 
 
-def listing(vault, check_layout):
+def listing(vault, check_layout, *, visible_only=False):
     directory = check_layout().lifecycle / DIRECTORY
     items = []
     fd = _open_directory(directory)
@@ -448,7 +486,8 @@ def listing(vault, check_layout):
                 except (OSError, ValueError) as exc:
                     items.append({'name': name, 'error': str(exc)})
                     continue
-                items.append({'name': name, 'created': data['created'], 'pages': len(data['pages']),
+                items.append({'name': name, 'created': data['created'],
+                              **({} if visible_only else {'pages': len(data['pages'])}),
                               'recordedVault': data['vault'], 'vaultMatches': data['vault'] == str(vault)})
             _same_directory(directory, fd)
         finally:
@@ -526,7 +565,7 @@ def _check_arguments(args):
         raise ValueError('continuation requires expected snapshot')
 
 
-def main(argv, *, config_path, resolve_vault, load_config, state_agreement):
+def main(argv, *, config_path, resolve_vault, load_config, state_agreement, visible_only=False):
     try:
         args = _parser().parse_args(argv)
         _check_arguments(args)
@@ -568,9 +607,9 @@ def main(argv, *, config_path, resolve_vault, load_config, state_agreement):
             output = create(vault, args.name, check_layout)
         elif args.command == 'since':
             output = since(vault, args.name, check_layout, limit=args.limit, offset=args.offset,
-                           expected_snapshot=args.expected_snapshot)
+                           expected_snapshot=args.expected_snapshot, visible_only=visible_only)
         elif args.command == 'list':
-            output = listing(vault, check_layout)
+            output = listing(vault, check_layout, visible_only=visible_only)
         else:
             output = delete(vault, args.name, check_layout)
         print(json.dumps(output, ensure_ascii=False, sort_keys=True, indent=None if args.json else 2))
@@ -586,7 +625,8 @@ def main(argv, *, config_path, resolve_vault, load_config, state_agreement):
         return 1
     except (ValueError, OSError, UnicodeError, RecursionError, wiki_lifecycle.LifecycleError) as exc:
         if '--json' in argv:
-            print(json.dumps({'error': str(exc)}, ensure_ascii=False))
+            message = exc.unnamed if visible_only and isinstance(exc, PageError) else str(exc)
+            print(json.dumps({'error': message}, ensure_ascii=False))
         else:
             print(f'obsidian-second-brain: {exc}', file=sys.stderr)
         return 1

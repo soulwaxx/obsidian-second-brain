@@ -26,7 +26,7 @@ from test_connect import SHIMMED, ConnectCase, snapshot  # noqa: E402
 
 LAUNCHER = str(ROOT / "scripts/obsidian-second-brain.mjs")
 START, END = "<!-- obsidian-second-brain:start", "<!-- obsidian-second-brain:end"
-ASK = {"obsidian-wiki_wiki_batch_apply": "ask", "obsidian-wiki_wiki_batch_recover": "ask"}
+ASK = {"obsidian-wiki_wiki_batch_apply": "ask", "obsidian-wiki_wiki_batch_recover": "ask", "obsidian-wiki_wiki_batch_rollback": "ask"}
 # A realistic ~/.config/opencode/opencode.json: schema, model, provider, other MCP servers, permission, instructions.
 EXISTING = {
     "$schema": "https://opencode.ai/config.json",
@@ -326,7 +326,7 @@ class OpenCodeAdapterTests(OpenCodeCase):
 
     def test_existing_ask_or_deny_for_our_key_is_the_users_and_stays(self):
         self.dir.mkdir(parents=True)
-        mine = {"permission": {"obsidian-wiki_wiki_batch_apply": "deny", "obsidian-wiki_wiki_batch_recover": "ask"}}
+        mine = {"permission": {"obsidian-wiki_wiki_batch_apply": "deny", "obsidian-wiki_wiki_batch_recover": "ask", "obsidian-wiki_wiki_batch_rollback": "ask"}}
         original = dump(mine)
         self.mcp.write_text(original, encoding="utf-8")
         self.apply("opencode")
@@ -372,7 +372,7 @@ class OpenCodeAdapterTests(OpenCodeCase):
         again = self.apply("opencode")  # deny is as safe as ask: kept, no longer owned
         self.assertTrue(all(item["op"] == "unchanged" for item in again["plan"]["files"] if item["role"] == "mcp"))
         extras = json.loads(self.manifest.read_text(encoding="utf-8"))["agents"]["opencode"]["mcp"]["extras"]
-        self.assertEqual([item["name"] for item in extras], ["obsidian-wiki_wiki_batch_recover"])
+        self.assertEqual([item["name"] for item in extras], ["obsidian-wiki_wiki_batch_recover", "obsidian-wiki_wiki_batch_rollback"])
         self.apply("opencode", extra=("--remove",))
         self.assertEqual(json.loads(self.mcp.read_text(encoding="utf-8")), {"permission": {"obsidian-wiki_wiki_batch_apply": "deny"}})
         edited["permission"]["obsidian-wiki_wiki_batch_apply"] = "allow"

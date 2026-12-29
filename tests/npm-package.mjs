@@ -21,7 +21,7 @@ try {
   for (const resource of [
     "package.json", "requirements.txt", "README.md", "LICENSE", "NOTICE.md", "properties.example.json",
     ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json",
-    "extensions/wiki.ts", "hooks/wiki-session.sh", "hooks/hooks.json",
+    "extensions/wiki.ts", "scripts/wiki-tools.json", "hooks/wiki-session.sh", "hooks/hooks.json",
     "agents/pi/wiki-vault.md", "agents/pi/nicobailon/wiki-vault.md", "agents/wiki-vault.md",
     "scripts/module_loading.py", "scripts/config_contract.py", "scripts/hook_json.py", "scripts/semantic_profiles.py", "scripts/loopback_url.py", "scripts/semantic_refresh.py", "scripts/semantic-chunks.py", "scripts/auto_recall.py", "scripts/wiki_lifecycle.py", "scripts/bash_wiki_warning.py", "scripts/bootstrap-vault.py",
     "scripts/bm25-index.py", "scripts/bm25_history.py", "scripts/bm25_postings.py", "scripts/bm25_sources.py",
@@ -199,7 +199,7 @@ try {
   try {
     await allClient.initialize();
     assert.deepEqual((await allClient.request("tools/list")).result.tools.map((tool) => tool.name),
-      ["wiki_search", "wiki_catalog", "wiki_outline", "wiki_read", "wiki_doctor", "wiki_batch_inspect", "wiki_batch_apply", "wiki_batch_recover"], "the installed package ships the all profile");
+      ["wiki_search", "wiki_catalog", "wiki_outline", "wiki_read", "wiki_doctor", "wiki_recall", "wiki_batch_inspect", "wiki_batch_apply", "wiki_batch_recover", "wiki_batch_rollback"], "the installed package ships the all profile");
   } finally {
     assert.equal((await allClient.close()).code, 0);
   }
@@ -277,7 +277,7 @@ try {
   const extensionPath = path.join(packageFixture, "extensions/pi-tools-package-test.ts");
   const extensionSource = fs.readFileSync(path.join(packageFixture, "extensions/wiki.ts"), "utf8")
     .replace('import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";', "type ExtensionAPI = unknown;")
-    .replace('import { Type } from "typebox";', 'const Type = { Object: (properties, options) => ({ properties, options }), String: (options) => ({ options }), Boolean: () => ({}), Record: () => ({}), Unknown: () => ({}), Optional: (schema) => ({ schema }), Integer: (options) => ({ options }), Number: (options) => ({ options }), Union: (schemas) => ({ schemas }), Null: () => ({}), Literal: (value) => ({ value }) };');
+    .replace('import { Type } from "typebox";', 'const Type = { Object: (properties, options) => ({ properties, options }), String: (options) => ({ options }), Boolean: () => ({}), Record: () => ({}), Unknown: () => ({}), Optional: (schema) => ({ schema }), Integer: (options) => ({ options }), Number: (options) => ({ options }), Union: (schemas) => ({ schemas }), Null: () => ({}), Literal: (value) => ({ value }), Unsafe: (schema) => schema };');
   fs.writeFileSync(extensionPath, extensionSource);
   const savedConfig = process.env.OBSIDIAN_AGENT_CONFIG;
   const savedVaultOverride = process.env.OBSIDIAN_VAULT_PATH;

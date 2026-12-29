@@ -293,11 +293,11 @@ pulls, or pushes.
 
 An explicit offline `obsidian-second-brain review scan --vault "$VAULT" --json` suggests passage pairs for human review; suggestions are not factual findings and never authorize edits. See [review](docs/review.md). `review ideas scan` lists pages that may be worth combining, and `review ideas check` mechanically checks a proposal that you or an agent wrote; it does not judge the conclusion. See [ideas and syntheses](docs/review-ideas.md).
 
-CLI-only `evidence identity|impact|trace|explain|neighbors|premises` reports inspect explicit page IDs, dependencies and ledger claims without editing the vault. For example, `obsidian-second-brain evidence identity --page wiki/example.md --vault "$VAULT" --json`, `evidence impact --page-id example --vault "$VAULT" --json`, `evidence trace --claim claim-example --vault "$VAULT" --json`, and `evidence explain --page wiki/example.md --vault "$VAULT" --json`. These bounded reports describe recorded relationships, not factual truth; malformed metadata or changing inputs refuse the report. See [page identity](docs/page-identity.md), [dependencies](docs/evidence-dependencies.md), [impact](docs/evidence-impact.md), [trace](docs/evidence-trace.md), and [explain](docs/evidence-explain.md).
+The `evidence identity|impact|trace|explain|neighbors|premises` reports (CLI, or the opt-in MCP tool `wiki_report`) inspect explicit page IDs, dependencies and ledger claims without editing the vault. For example, `obsidian-second-brain evidence identity --page wiki/example.md --vault "$VAULT" --json`, `evidence impact --page-id example --vault "$VAULT" --json`, `evidence trace --claim claim-example --vault "$VAULT" --json`, and `evidence explain --page wiki/example.md --vault "$VAULT" --json`. These bounded reports describe recorded relationships, not factual truth; malformed metadata or changing inputs refuse the report. See [page identity](docs/page-identity.md), [dependencies](docs/evidence-dependencies.md), [impact](docs/evidence-impact.md), [trace](docs/evidence-trace.md), and [explain](docs/evidence-explain.md).
 
 `evidence neighbors --page wiki/example.md` lists nearby pages over links, dependencies, supersession and shared evidence; proximity is not support. `evidence premises` lists pages whose declared dependencies changed, went missing or were retired, so that someone can review them; it edits nothing and does not judge their conclusions. See [neighbors](docs/evidence-neighbors.md) and [premises](docs/evidence-premises.md).
 
-`obsidian-second-brain changes create --name before-review --vault "$VAULT" --json` records content hashes of the wiki pages, and `changes since --name before-review` later lists added, modified, deleted and moved pages, however they were edited. It is CLI-only, needs no Git repository and stores no page text. See [checkpoints and changes](docs/changes.md).
+`obsidian-second-brain changes create --name before-review --vault "$VAULT" --json` records content hashes of the wiki pages, and `changes since --name before-review` later lists added, modified, deleted and moved pages, however they were edited. Creating and deleting checkpoints is CLI-only; the opt-in MCP tool `wiki_report` can show the changes. It needs no Git repository and stores no page text. See [checkpoints and changes](docs/changes.md).
 
 `obsidian-second-brain export` copies selected pages into a new directory outside the vault. It shows a preview with dependency and retrieval-policy warnings first, and writes only the plan you confirm. See [export selected pages](docs/export.md).
 
@@ -307,7 +307,7 @@ CLI-only `evidence identity|impact|trace|explain|neighbors|premises` reports ins
 
 To keep a page out of retrieval, add `x-osb-retrieval: no-recall`, `no-search` or `withdrawn` to its frontmatter. This controls what the package returns; it is not access control and does not erase anything. See [retrieval policy](docs/retrieval-policy.md).
 
-For a read-only advisory structural report, run `obsidian-second-brain maintenance --vault "$VAULT" --json` through the CLI; it is not an MCP or Pi tool. Review findings rather than treating them as automatic edits. Prefer consolidating current knowledge in canonical pages over appending unbounded dated updates. Explicit, reviewed opt-in frontmatter corrections are part of the existing `okf-upgrade` workflow, never automatic. See [maintenance](docs/maintenance.md) and [frontmatter corrections](docs/maintenance-autofix.md).
+For a read-only advisory structural report, run `obsidian-second-brain maintenance --vault "$VAULT" --json` through the CLI, or use the opt-in MCP tool `wiki_report` (`--tools read,reports`). Review findings rather than treating them as automatic edits. Prefer consolidating current knowledge in canonical pages over appending unbounded dated updates. Explicit, reviewed opt-in frontmatter corrections are part of the existing `okf-upgrade` workflow, never automatic. See [maintenance](docs/maintenance.md) and [frontmatter corrections](docs/maintenance-autofix.md).
 
 When search misses or has no index, `wiki_catalog` lists visible page paths directly from disk, independently of generated indexes. Narrow by directory prefix and follow its snapshot-bound continuation; a scan-limit error is not proof of absence. The CLI equivalent is `catalog --vault <absolute-vault-root> --json`. See [the catalog contract](docs/pi-tools.md).
 
@@ -321,13 +321,14 @@ server with no extra dependency; see [the MCP server guide](docs/mcp.md). The
 Claude Code plugin declares that server itself (read-only profile, launched from
 the plugin's own root with no `npx` or `PATH` lookup), so Claude lists the five
 tools with no extra setup; Pi and omp keep their native tools. For agents
-without lifecycle hooks, `obsidian-second-brain mcp --tools all` adds three
-reviewed write tools, `wiki_batch_inspect`, `wiki_batch_apply`, and
-`wiki_batch_recover`. They wrap the existing plan-hash batch flow: the agent
+without lifecycle hooks, `obsidian-second-brain mcp --tools all` adds
+`wiki_recall` and four reviewed write tools, `wiki_batch_inspect`, `wiki_batch_apply`,
+`wiki_batch_recover`, and `wiki_batch_rollback`. The write tools wrap the existing plan-hash batch flow: the agent
 shows you the inspect summary, you approve, and only then does apply publish
 the pages (never `index.md` or `log.md`, never a Git write). Interrupted
 applies are recovered with the plan hash. See
-[the MCP guide](docs/mcp.md#reviewed-batch-writes---tools-all).
+[the MCP guide](docs/mcp.md#reviewed-batch-writes---tools-all), and
+[what each client can do](docs/capabilities.md) for every tool and CLI-only command.
 
 When the `obsidian-second-brain` bin is on `PATH`, use the package-owned CLI
 for read-only structured search and doctor commands from any folder:

@@ -28,12 +28,13 @@ try {
   });
   // doctor (the not-ready recall notice) loads the connect adapters.
   fs.cpSync(path.resolve(path.dirname(source), "../scripts/connect_adapters"), path.join(tmp, "scripts/connect_adapters"), { recursive: true });
+  fs.copyFileSync(path.resolve(path.dirname(source), "../scripts/wiki-tools.json"), path.join(tmp, "scripts/wiki-tools.json"));
   process.env.OBSIDIAN_AGENT_CONFIG = path.join(tmp, "properties.json");
   fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, JSON.stringify({ vaultPath: path.join(tmp, "other-vault") }));
   process.env.OBSIDIAN_VAULT_PATH = vault;
   const importLine = 'import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";';
   const typeImport = 'import { Type } from "typebox";';
-  const typeStub = `const Type = { Object: (properties, options) => ({ kind: "object", properties, options }), String: (options) => ({ kind: "string", options }), Boolean: () => ({ kind: "boolean" }), Record: (key, value) => ({ kind: "record", key, value }), Unknown: () => ({ kind: "unknown" }), Optional: (schema) => ({ kind: "optional", schema }), Integer: (options) => ({ kind: "integer", options }), Number: (options) => ({ kind: "number", options }), Union: (schemas) => ({ kind: "union", schemas }), Null: () => ({ kind: "null" }), Literal: (value) => ({ kind: "literal", value }) };`;
+  const typeStub = `const Type = { Object: (properties, options) => ({ kind: "object", properties, options }), String: (options) => ({ kind: "string", options }), Boolean: () => ({ kind: "boolean" }), Record: (key, value) => ({ kind: "record", key, value }), Unknown: () => ({ kind: "unknown" }), Optional: (schema) => ({ kind: "optional", schema }), Integer: (options) => ({ kind: "integer", options }), Number: (options) => ({ kind: "number", options }), Union: (schemas) => ({ kind: "union", schemas }), Null: () => ({ kind: "null" }), Literal: (value) => ({ kind: "literal", value }), Unsafe: (schema) => schema };`;
   const text = fs.readFileSync(source, "utf8");
   assert.ok(text.includes(importLine));
   assert.ok(text.includes(typeImport));
@@ -60,13 +61,13 @@ try {
     assert.equal(tool.exposure, undefined, "default direct exposure leaves user's other selection alone");
     assert.deepEqual(tool.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
     assert.equal(tool.outputSchema.options.additionalProperties, false);
-    assert.equal(tool.parameters.options.additionalProperties, false);
+    assert.equal(tool.parameters.additionalProperties, false);
     assert.equal(typeof tool.execute, "function");
   }
-  assert.deepEqual(registeredTools.map((tool) => tool.parameters.properties.vault.kind), ["optional", "optional", "optional", "optional", "optional"]);
+  for (const tool of registeredTools) assert.ok(tool.parameters.properties.vault && !tool.parameters.required?.includes("vault"), `${tool.name} vault is optional`);
   const nativeSearch = registeredTools.find((tool) => tool.name === "wiki_search");
-  assert.equal(nativeSearch.parameters.properties.filters.kind, "optional");
-  assert.deepEqual(Object.keys(nativeSearch.parameters.properties.filters.schema.properties), ["type", "path", "status", "project", "date_from", "date_to"]);
+  assert.deepEqual(nativeSearch.parameters.required, ["query"], "filters are optional");
+  assert.deepEqual(Object.keys(nativeSearch.parameters.properties.filters.properties), ["type", "path", "status", "project", "date_from", "date_to"]);
   const alreadyAborted = new AbortController();
   alreadyAborted.abort();
   const preAbortedResult = await nativeSearch.execute("pre-aborted", { query: "fixture" }, alreadyAborted.signal, undefined, { cwd: vault });
@@ -1341,7 +1342,7 @@ try {
   fs.mkdirSync(path.join(spyRoot, "extensions"), { recursive: true });
   fs.mkdirSync(path.join(spyRoot, "hooks"), { recursive: true });
   fs.mkdirSync(path.join(spyRoot, "scripts"), { recursive: true });
-  for (const script of ["config_contract.py", "hook_json.py", "semantic_profiles.py", "loopback_url.py"]) fs.copyFileSync(path.resolve(path.dirname(source), `../scripts/${script}`), path.join(spyRoot, "scripts", script));
+  for (const script of ["config_contract.py", "hook_json.py", "semantic_profiles.py", "loopback_url.py", "wiki-tools.json"]) fs.copyFileSync(path.resolve(path.dirname(source), `../scripts/${script}`), path.join(spyRoot, "scripts", script));
   fs.writeFileSync(path.join(spyRoot, "hooks/wiki-session.sh"), `#!/usr/bin/env bash\nprintf '%s %s\\n' "$1" "$2" >> ${JSON.stringify(spyLog)}\n`);
   fs.writeFileSync(path.join(spyRoot, "extensions/wiki.ts"), fixtureSource);
   const spyName = "Caf\u00e9";

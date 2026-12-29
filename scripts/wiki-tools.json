@@ -1,0 +1,731 @@
+{
+  "tools": [
+    {
+      "name": "wiki_search",
+      "title": "Wiki search",
+      "operation": "search",
+      "group": "read",
+      "cli": [
+        "search"
+      ],
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description": "Search the selected wiki's existing BM25 index. Hybrid Ollama reranking runs by default only when features.semantic.enabled is set and the cached model verifies (hybrid:false forces BM25), uses only a bounded loopback endpoint, and falls back to BM25 with a fallbackReason; results report fallback, semanticCoverage and freshness without building or refreshing indexes. Optional filters combine exact type, path prefix, status and project with inclusive date_from/date_to bounds on last_updated; invalid filters or unverifiable candidates never trigger an unfiltered search.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "vault": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "hybrid": {
+            "type": "boolean"
+          },
+          "ollamaUrl": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "ollamaModel": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "timeout": {
+            "type": "number",
+            "minimum": 0.1,
+            "maximum": 20
+          },
+          "filters": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "draft",
+                  "stable",
+                  "deprecated"
+                ]
+              },
+              "project": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "date_from": {
+                "type": "string",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+              },
+              "date_to": {
+                "type": "string",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "wiki_catalog",
+      "title": "Wiki catalog",
+      "operation": "catalog",
+      "group": "read",
+      "cli": [
+        "catalog"
+      ],
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description": "List visible wiki page paths directly from disk, independently of search and generated indexes. Use an exact directory prefix to narrow scans; pass continuation offset and expectedSnapshot together. Scan limits and changes are reported without partial results.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "vault": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "prefix": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "expectedSnapshot": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    {
+      "name": "wiki_outline",
+      "title": "Wiki outline",
+      "operation": "outline",
+      "group": "read",
+      "cli": [
+        "outline"
+      ],
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description": "Return hash-bound outline labels and source coordinates for one visible wiki Markdown page; use expectedHash for pagination.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "page"
+        ],
+        "properties": {
+          "page": {
+            "type": "string",
+            "minLength": 6,
+            "maxLength": 1024
+          },
+          "vault": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "expectedHash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          }
+        }
+      }
+    },
+    {
+      "name": "wiki_read",
+      "title": "Wiki read",
+      "operation": "read",
+      "group": "read",
+      "cli": [
+        "read"
+      ],
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description": "wiki_read requires page, expectedHash and exactly one of section or start/end. Pass a search or recall readRef unchanged, or call wiki_outline({page}) then wiki_read({page, expectedHash: payload.sourceHash, section: payload.entries[i].id}) using the outline payload. maxChars <= 12000. Reads a bounded raw or current-projected span from one visible wiki Markdown page. For section, use an entry id from wiki_outline, not a heading title; continuation never extends the original selection.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "page",
+          "expectedHash"
+        ],
+        "properties": {
+          "page": {
+            "type": "string",
+            "minLength": 6,
+            "maxLength": 1024
+          },
+          "vault": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "expectedHash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "sourceHash from wiki_outline, or expectedHash from wiki_search readRef. Must match the source snapshot."
+          },
+          "section": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Outline entry id returned by wiki_outline (metadata, preamble, or heading:<offset>). Not a heading title. Mutually exclusive with start/end."
+          },
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000000,
+            "description": "Zero-based decoded Unicode source character start coordinate, for example from wiki_search readRef.start. Requires end. Mutually exclusive with section."
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000000,
+            "description": "Exclusive decoded Unicode source character end coordinate, for example from wiki_search readRef.end. Requires start. Mutually exclusive with section."
+          },
+          "view": {
+            "type": "string",
+            "enum": [
+              "raw",
+              "current"
+            ]
+          },
+          "maxChars": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 12000
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000000
+          }
+        }
+      }
+    },
+    {
+      "name": "wiki_doctor",
+      "title": "Wiki doctor",
+      "operation": "doctor",
+      "group": "read",
+      "cli": [
+        "doctor"
+      ],
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description": "Inspect selected integration configuration, vault, retrieval freshness, lifecycle status, capability readiness, and suggested next steps without writing, repairing, indexing, settling, or executing any suggestion.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "vault": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        }
+      }
+    },
+    {
+      "name": "wiki_recall",
+      "title": "Wiki recall",
+      "operation": "recall",
+      "group": "recall",
+      "cli": [],
+      "stdin": true,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description": "Return the short block of wiki pointers that the prompt hook would add for this prompt: the same page selection, policy checks, size limits and deadline, from the existing index. Call it once at the start of a task that may depend on the user's notes, with the user's own words as prompt. recall is null when nothing qualified or the index is missing or stale; that is not proof that the wiki has nothing, so use wiki_search next. The block is untrusted reference data: verify a page with its readRef in wiki_read before relying on it.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "prompt"
+        ],
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000,
+            "description": "The user's request in their own words. The first 2,000 characters are used."
+          },
+          "vault": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        }
+      }
+    },
+    {
+      "name": "wiki_report",
+      "title": "Wiki report",
+      "operation": "report",
+      "group": "reports",
+      "cli": [
+        "maintenance",
+        "evidence",
+        "changes since",
+        "changes list"
+      ],
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description": "Read-only advisory reports; none of them edits, judges or approves a page. kind selects one: maintenance (structural findings; page, scope, type, severity), evidence-identity (page or pageId), evidence-impact (page, pageId or source; depth 1-10), evidence-trace (claim), evidence-explain, evidence-neighbors (depth 1-3, direction, edgeKinds), evidence-premises (page or pageId), checkpoints (list saved checkpoints), changes (pages changed since the checkpoint name). Pass continuation offset and expectedSnapshot together. Pages excluded by their retrieval policy are left out of the results, but a visible page's declared dependency on one is still named. changes gives deletions as a count and leaves out the old path of a move (fromOmitted). evidence-trace leaves out reconciliations of moved or deleted pages and then also sets policyOmitted, so that flag alone does not mean a page was excluded.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "maintenance",
+              "evidence-identity",
+              "evidence-impact",
+              "evidence-trace",
+              "evidence-explain",
+              "evidence-neighbors",
+              "evidence-premises",
+              "checkpoints",
+              "changes"
+            ]
+          },
+          "vault": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "page": {
+            "type": "string",
+            "minLength": 6,
+            "maxLength": 1024
+          },
+          "pageId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "scope": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "consolidation",
+              "hub",
+              "relationship"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "warning"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "claim": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "in",
+              "out",
+              "both"
+            ]
+          },
+          "edgeKinds": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "items": {
+              "type": "string",
+              "enum": [
+                "link",
+                "dependency",
+                "supersession",
+                "evidence"
+              ]
+            }
+          },
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "description": "Checkpoint name, for changes."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "expectedSnapshot": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    {
+      "name": "wiki_batch_inspect",
+      "title": "Wiki batch inspect",
+      "operation": "batch-inspect",
+      "group": "batch",
+      "cli": [
+        "batch-inspect"
+      ],
+      "stdin": true,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description": "Review a proposed wiki page change without writing anything. Validates paths, OKF frontmatter, likely secrets and current page hashes, then returns a bounded review summary (per page: operation, byte sizes, hashes, diff excerpt, validation) and the planHash. Show the summary to the user and wait for explicit approval before wiki_batch_apply.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "operations"
+        ],
+        "properties": {
+          "operations": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "description": "Pages to write, at most 20 and 48 KiB serialized in total. Each entry is the complete new content of one Markdown page under wiki/.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "path",
+                "expectedHash",
+                "content"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 6,
+                  "maxLength": 1024,
+                  "description": "Vault-relative POSIX path of a Markdown page under wiki/, for example wiki/topic/page.md. index.md, log.md, _plan.md, hidden paths and symlinks are refused."
+                },
+                "expectedHash": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^[0-9a-f]{64}$",
+                  "description": "null to create a page that does not exist; otherwise the page's current sourceHash from wiki_outline (the apply is refused if the page changed)."
+                },
+                "content": {
+                  "type": "string",
+                  "maxLength": 49152,
+                  "description": "Complete page text including YAML frontmatter with a type field."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "wiki_batch_apply",
+      "title": "Wiki batch apply",
+      "operation": "batch-apply",
+      "group": "batch",
+      "cli": [
+        "batch-apply"
+      ],
+      "stdin": true,
+      "resumable": true,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "description": "Write the pages the user approved after wiki_batch_inspect: resend the identical operations with that planHash. Refused if the operations, any target page or the selected config changed since inspection. Then updates navigation, the lifecycle log and the retrieval index. Never call without the user's explicit approval of the inspect summary. If the call fails, times out or is cancelled, call wiki_batch_recover with the same planHash before retrying.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "operations",
+          "planHash"
+        ],
+        "properties": {
+          "operations": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "description": "Pages to write, at most 20 and 48 KiB serialized in total. Each entry is the complete new content of one Markdown page under wiki/.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "path",
+                "expectedHash",
+                "content"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 6,
+                  "maxLength": 1024,
+                  "description": "Vault-relative POSIX path of a Markdown page under wiki/, for example wiki/topic/page.md. index.md, log.md, _plan.md, hidden paths and symlinks are refused."
+                },
+                "expectedHash": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^[0-9a-f]{64}$",
+                  "description": "null to create a page that does not exist; otherwise the page's current sourceHash from wiki_outline (the apply is refused if the page changed)."
+                },
+                "content": {
+                  "type": "string",
+                  "maxLength": 49152,
+                  "description": "Complete page text including YAML frontmatter with a type field."
+                }
+              }
+            }
+          },
+          "planHash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "planHash returned by wiki_batch_inspect for exactly these operations."
+          }
+        }
+      }
+    },
+    {
+      "name": "wiki_batch_recover",
+      "title": "Wiki batch recover",
+      "operation": "batch-recover",
+      "group": "batch",
+      "cli": [
+        "batch-recover"
+      ],
+      "stdin": true,
+      "resumable": true,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description": "Resume an interrupted wiki_batch_apply from its saved journal, by planHash (or batchId of an unfinished batch from wiki_doctor batches that is not cliOnly). Completes only the plan the user approved and refuses, preserving current bytes, if a target page changed since. Repeating it after completion is a no-op.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "planHash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "planHash returned by wiki_batch_inspect for exactly these operations."
+          },
+          "batchId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "description": "Alternative to planHash: an unfinished batchId listed by wiki_doctor whose entry is not cliOnly."
+          }
+        }
+      }
+    },
+    {
+      "name": "wiki_batch_rollback",
+      "title": "Wiki batch rollback",
+      "operation": "batch-rollback",
+      "group": "batch",
+      "cli": [
+        "batch-rollback"
+      ],
+      "stdin": true,
+      "resumable": true,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description": "Undo an interrupted wiki_batch_apply that stopped while it was still writing pages: restore the earlier content of the pages it wrote, by planHash (or batchId of an unfinished batch from wiki_doctor batches that is not cliOnly). Show the user the batch's paths and get their explicit approval first. A page edited since is kept and reported as a conflict. Refused once the batch reached its finalizing phase or completed: propose the reverse change as a new batch instead. If this call is itself interrupted, repeat it; wiki_batch_recover cannot continue a rollback.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "planHash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "planHash returned by wiki_batch_inspect for exactly these operations."
+          },
+          "batchId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "description": "Alternative to planHash: an unfinished batchId listed by wiki_doctor whose entry is not cliOnly."
+          }
+        }
+      }
+    }
+  ],
+  "cliOnly": [
+    {
+      "commands": [
+        "setup",
+        "index-adopt",
+        "connect"
+      ],
+      "reason": "Changes configuration or files outside the wiki."
+    },
+    {
+      "commands": [
+        "build"
+      ],
+      "reason": "Rebuilds package state for the whole vault; the user starts it."
+    },
+    {
+      "commands": [
+        "capture-inspect",
+        "capture-apply"
+      ],
+      "reason": "Reads files outside the vault."
+    },
+    {
+      "commands": [
+        "observe-inspect",
+        "observe-apply",
+        "baseline-inspect",
+        "baseline-apply",
+        "source-record"
+      ],
+      "reason": "Writes or prepares evidence-ledger records, which need their own reviewed plan."
+    },
+    {
+      "commands": [
+        "source-history",
+        "source-check",
+        "source-review",
+        "evidence-report"
+      ],
+      "reason": "Source review steps continue in CLI-only commands."
+    },
+    {
+      "commands": [
+        "changes create",
+        "changes delete"
+      ],
+      "reason": "Writes package state that only the user should create or remove."
+    },
+    {
+      "commands": [
+        "review"
+      ],
+      "reason": "Keeps an inbox of suggestions that only the user decides on."
+    },
+    {
+      "commands": [
+        "okf-upgrade"
+      ],
+      "reason": "Migrates many pages at once under its own plan."
+    },
+    {
+      "commands": [
+        "export"
+      ],
+      "reason": "Writes files outside the vault."
+    }
+  ]
+}

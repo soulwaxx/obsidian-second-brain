@@ -58,6 +58,10 @@ A claim is selected by ID, so no page is named by the user. A `no-search` or
 contributes no passage, and reconciliation rows for its baselines are left out;
 `policyOmitted: true` says so.
 
+Over MCP (`wiki_report`), reconciliation rows for pages that were moved or deleted
+since are left out as well, with the same flag, because the old path may be that of
+an excluded page.
+
 Ledger records are not wiki pages and are **still shown** for a claim that a
 withdrawn page cites: the claim statement and uncertainty, support and
 contradiction source IDs, locators, hashes and freshness, and observations with

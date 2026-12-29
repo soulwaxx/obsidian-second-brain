@@ -13,7 +13,7 @@ const python = process.env.PYTHON || "python3";
 const clients = new Set();
 const sha = (text) => createHash("sha256").update(text).digest("hex");
 const page = (title, body = "") => `---\ntype: Note\n---\n# ${title}\n${body}`;
-const BATCH_TOOLS = ["wiki_batch_inspect", "wiki_batch_apply", "wiki_batch_recover"];
+const BATCH_TOOLS = ["wiki_batch_inspect", "wiki_batch_apply", "wiki_batch_recover", "wiki_batch_rollback"];
 
 function snapshot(...directories) {
   const entries = [];
@@ -100,9 +100,9 @@ subprocess.run = run
   const client = open();
   const init = await client.initialize();
 
-  // Profile surface: `all` lists seven tools with the right hints; `read` never lists or accepts the batch tools.
+  // Profile surface: `all` lists ten tools with the right hints; `read` never lists or accepts the batch tools.
   const listed = (await client.request("tools/list")).result.tools;
-  assert.deepEqual(listed.map((tool) => tool.name), ["wiki_search", "wiki_catalog", "wiki_outline", "wiki_read", "wiki_doctor", ...BATCH_TOOLS]);
+  assert.deepEqual(listed.map((tool) => tool.name), ["wiki_search", "wiki_catalog", "wiki_outline", "wiki_read", "wiki_doctor", "wiki_recall", ...BATCH_TOOLS]);
   const byName = Object.fromEntries(listed.map((tool) => [tool.name, tool]));
   assert.deepEqual(byName.wiki_batch_inspect.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
   assert.deepEqual(byName.wiki_batch_apply.annotations, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false });
@@ -173,7 +173,7 @@ subprocess.run = run
     await readOnly.close();
   }
   const extension = fs.readFileSync(path.join(root, "extensions/wiki.ts"), "utf8");
-  assert.doesNotMatch(extension, /wiki_batch|batch-inspect|batch-apply|batch-recover/, "the batch tools are never Pi tools");
+  assert.doesNotMatch(extension, /wiki_batch|batch-inspect|batch-apply|batch-recover|batch-rollback/, "the batch tools are never Pi tools");
 
   // Inspect: bounded review summary, shared plan hash with the CLI, bridge parity, and no write.
   const created = { path: "wiki/topic/tea.md", expectedHash: null, content: page("Tea", "Green tea.\n") };
@@ -398,10 +398,23 @@ subprocess.run = run
   const again = open();
   await again.initialize();
   const blocked = await again.callTool("wiki_batch_recover", { planHash: conflictedHash });
-  await again.close();
   assert.equal(blocked.result.isError, true);
   assert.match(structured(blocked).message, /recovery preflight conflict|preserving/);
   assert.equal(fs.readFileSync(path.join(vault, conflicted.path), "utf8"), page("Conflicted", "Someone else edited this.\n"), "the conflicting edit is preserved");
+
+  // This interruption reached the finalizing phase, so rollback is refused too and the edit stays (tests/test_mcp_parity.py covers the rest).
+  assert.equal(byName.wiki_batch_rollback.annotations.destructiveHint, true);
+  const kept = structured(await again.callTool("wiki_batch_rollback", { planHash: conflictedHash }));
+  assert.deepEqual([kept.ok, kept.code], [false, "batch-refused"]);
+  assert.match(kept.message, /finalization may have published/);
+  assert.equal(fs.readFileSync(path.join(vault, conflicted.path), "utf8"), page("Conflicted", "Someone else edited this.\n"), "rollback keeps the conflicting edit");
+  // A completed batch is refused, and so are arguments that do not name exactly one batch.
+  assert.equal(structured(await again.callTool("wiki_batch_rollback", { planHash: interruptedHash })).code, "batch-refused");
+  assert.equal(fs.readFileSync(path.join(vault, interrupted.path), "utf8"), interrupted.content);
+  for (const input of [{}, { planHash: conflictedHash, batchId: recovered.payload.batchId }, { planHash: "short" }]) {
+    assert.equal(structured(await again.callTool("wiki_batch_rollback", input)).code, "invalid-request", JSON.stringify(input));
+  }
+  await again.close();
 
   // No Git writes: the workflow only queried Git; nothing was staged or committed.
   const gitCommands = fs.existsSync(gitLog) ? new Set(fs.readFileSync(gitLog, "utf8").split("\n").filter(Boolean)) : new Set();

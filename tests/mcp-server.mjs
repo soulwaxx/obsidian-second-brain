@@ -12,6 +12,7 @@ const root = path.resolve(path.dirname(launcher), "..");
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "mcp-server-")));
 const python = process.env.PYTHON || "python3";
 const READ_TOOLS = ["wiki_search", "wiki_catalog", "wiki_outline", "wiki_read", "wiki_doctor"];
+const ALL_TOOLS = ["wiki_recall", "wiki_batch_inspect", "wiki_batch_apply", "wiki_batch_recover", "wiki_batch_rollback"]; // added by `all`
 const clients = new Set();
 const processGroups = new Set();
 
@@ -188,6 +189,8 @@ socket.getaddrinfo = _block("getaddrinfo", socket.getaddrinfo)
   const extensionFile = path.join(tmp, "extensions/wiki.ts");
   fs.mkdirSync(path.dirname(extensionFile));
   fs.writeFileSync(extensionFile, extensionSource);
+  fs.mkdirSync(path.join(tmp, "scripts"), { recursive: true });
+  fs.copyFileSync(path.join(root, "scripts/wiki-tools.json"), path.join(tmp, "scripts/wiki-tools.json"));
   const piTools = [];
   await (await import(pathToFileURL(extensionFile).href)).default({ on: () => {}, registerTool: (tool) => piTools.push(tool) });
   assert.deepEqual(piTools.map((tool) => tool.name), READ_TOOLS);
@@ -538,6 +541,7 @@ print(json.dumps({"algorithm": module.ALGORITHM, "inputScheme": module.INPUT_SCH
 
   // Profiles: read is the default; `all` adds the batch write tools (tests/mcp-batch.mjs); nothing goes to stdout on refusal.
   for (const [flags, message] of [[["--tools", "write"], /unknown --tools profile/], [["--tools=bogus"], /unknown --tools profile/],
+    [["--tools", "recall"], /unknown --tools profile/], [["--tools", "read,batch"], /unknown --tools profile/],
     [["--bogus"], /unsupported arguments/], [["--tools"], /unsupported arguments/]]) {
     const refused = spawnSync(process.execPath, [launcher, "mcp", ...flags], { cwd, encoding: "utf8", timeout: 5000, env: { ...process.env, ...baseEnv } });
     assert.equal(refused.status, 2, flags.join(" "));
@@ -551,8 +555,29 @@ print(json.dumps({"algorithm": module.ALGORITHM, "inputScheme": module.INPUT_SCH
   }
   for (const flags of [["--tools", "all"], ["--tools=all"]]) {
     const everything = open({ args: ["mcp", ...flags] });
-    assert.deepEqual((await everything.request("tools/list")).result.tools.map((tool) => tool.name), [...READ_TOOLS, "wiki_batch_inspect", "wiki_batch_apply", "wiki_batch_recover"]);
+    assert.deepEqual((await everything.request("tools/list")).result.tools.map((tool) => tool.name), [...READ_TOOLS, ...ALL_TOOLS]);
     await everything.close();
+  }
+  // Recall and reports are additions to a base; `read` stays at five tools without them.
+  for (const [profile, names] of [["read,recall", [...READ_TOOLS, "wiki_recall"]], ["read,reports", [...READ_TOOLS, "wiki_report"]],
+    ["all,recall,reports", [...READ_TOOLS, "wiki_recall", "wiki_report", ...ALL_TOOLS.slice(1)]]]) {
+    const extended = open({ args: ["mcp", "--tools", profile] });
+    const { instructions } = (await extended.initialize()).result;
+    assert.deepEqual((await extended.request("tools/list")).result.tools.map((tool) => tool.name), names, profile);
+    for (const name of ["wiki_recall", "wiki_report"]) assert.equal(instructions.includes(name), names.includes(name), `${profile} instructions and ${name}`);
+    // Through the whole transport: recall reads stdin, a report reads argv, and both equal the bridge result.
+    if (names.includes("wiki_recall")) {
+      const recalled = (await extended.callTool("wiki_recall", { prompt: "espresso" })).result;
+      assert.equal(recalled.isError, false, JSON.stringify(recalled));
+      assert.deepEqual(Object.keys(recalled.structuredContent.payload).sort(), ["recall", "status"]);
+    }
+    if (names.includes("wiki_report")) {
+      const reported = (await extended.callTool("wiki_report", { kind: "maintenance" })).result;
+      assert.deepEqual(reported.structuredContent, bridge("report", { kind: "maintenance" }));
+      assert.equal(reported.structuredContent.payload.report.operation, "maintenance");
+      assert.equal((await extended.callTool("wiki_report", { kind: "changes", name: "missing" })).result.structuredContent.code, "report-refused");
+    }
+    await extended.close();
   }
 
   // Deadline overrun, cancellation and EOF with an unresponsive Python process.

@@ -13,7 +13,9 @@ obsidian-second-brain changes list --vault /path/to/vault --json
 obsidian-second-brain changes delete --name before-review --vault /path/to/vault --json
 ```
 
-This is CLI-only, not an MCP or Pi tool. It never writes a wiki page and never
+Creating and deleting checkpoints is CLI-only. The opt-in MCP tool `wiki_report`
+can list them and show changes, without the paths of excluded and deleted pages
+(see [the MCP guide](mcp.md#reports)). Pi has no tool for this. It never writes a wiki page and never
 writes to Git. **A change says that bytes differ, not that anything is wrong.**
 
 A name is 1–64 characters from `a-z`, `0-9`, `.`, `_` and `-`, starting with a

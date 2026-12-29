@@ -978,11 +978,12 @@ def batch_status(vault: Path, limit: int = 20) -> dict:
         os.close(dir_fd)
 
 
-def batch_for_plan(vault: Path, plan_hash: str, *, field: str = "planHash", authority: str = "wiki-page") -> str:
+def batch_for_plan(vault: Path, plan_hash: str, *, field: str = "planHash", authority: str = "wiki-page",
+                   terminal: tuple[str, ...] = ("complete",)) -> str:
     """Batch ID of the unique unfinished journal of `authority` for an approved plan hash (else its completed one), for MCP recovery.
 
     `field` names the journal key holding the hash: `planHash`, or `cliPlanHash` for the CLI approval hash of
-    a batch applied with a CLI binding (`okf-upgrade`).
+    a batch applied with a CLI binding (`okf-upgrade`). `terminal` lists the finished phases to fall back to, in order.
     """
     vault = Path(vault).resolve(strict=True)
     try:
@@ -1004,7 +1005,7 @@ def batch_for_plan(vault: Path, plan_hash: str, *, field: str = "planHash", auth
     unfinished = [item for item in matches if item["phase"] not in {"complete", "rolled-back"}]
     if len(unfinished) > 1:
         raise BatchError("several unfinished batches share this plan hash; recover one by batchId")
-    chosen = unfinished or [item for item in matches if item["phase"] == "complete"][:1]
+    chosen = unfinished or [item for phase in terminal for item in matches if item["phase"] == phase][:1]
     if not chosen:
         raise BatchError("no recoverable batch journal exists for this plan hash")
     return chosen[0]["batchId"]
@@ -1510,7 +1511,7 @@ def recover(vault: Path, batch_id: str, config: Path | None = None, *, on_locked
         return {"batchId": batch_id, "phase": journal["phase"], "applied": True, "noop": False}
 
 
-def rollback(vault: Path, batch_id: str, config: Path | None = None) -> dict:
+def rollback(vault: Path, batch_id: str, config: Path | None = None, *, on_locked=None) -> dict:
     # Rollback is preimage cleanup, not forward execution of the approved plan;
     # require a valid current config but do not require its old content identity.
     vault = Path(vault).resolve(strict=True)
@@ -1518,6 +1519,8 @@ def rollback(vault: Path, batch_id: str, config: Path | None = None) -> dict:
     require_valid_config(config or Path(initial["config"]["path"]))
     require_state_agreement(vault, config or Path(initial["config"]["path"]))
     with _locked(vault):
+        if on_locked is not None:
+            on_locked()  # as in recover: the MCP deadline covers only the lock wait
         journal = _load_journal(vault, batch_id)
         require_valid_config(config or Path(journal["config"]["path"]))
         if journal["version"] == 1:

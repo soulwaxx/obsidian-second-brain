@@ -165,7 +165,7 @@ class ApplyTests(CodexCase):
             "command": str(self.node),  # pinned absolute node
             "args": [str(ROOT / "scripts/obsidian-second-brain.mjs"), "mcp", "--tools", "all"],  # absolute package root
             "env": {"PYTHON": sys.executable, "OBSIDIAN_AGENT_CONFIG": str(self.config)},
-            "tool_timeout_sec": 120, "tools": {tool: {"approval_mode": "prompt"} for tool in ("wiki_batch_apply", "wiki_batch_recover")},
+            "tool_timeout_sec": 120, "tools": {tool: {"approval_mode": "prompt"} for tool in ("wiki_batch_apply", "wiki_batch_recover", "wiki_batch_rollback")},
         }}})
         text = self.config_toml.read_text(encoding="utf-8")
         self.assertTrue(text.startswith(TOML_START + "\n[mcp_servers.obsidian-wiki]\n"))
