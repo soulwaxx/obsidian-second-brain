@@ -1,0 +1,11 @@
+{
+  "comment": "One set of page writes that every adapter must treat the same way: tests/adapter-contract.mjs (Claude hook, Pi extension, MCP) and tests/roam-plugin.test.ts. SECRET is replaced at run time.",
+  "cases": [
+    { "name": "new page", "path": "wiki/contract/new.md", "content": "---\ntype: note\n---\n# New\n\nBody.\n", "outcome": "finalized" },
+    { "name": "existing page", "path": "wiki/contract/existing.md", "content": "---\ntype: note\n---\n# Existing\n\nChanged.\n", "outcome": "finalized" },
+    { "name": "generated index", "path": "wiki/index.md", "content": "---\ntype: note\n---\nx\n", "outcome": "refused" },
+    { "name": "log in another case", "path": "wiki/contract/Log.md", "content": "---\ntype: note\n---\nx\n", "outcome": "refused" },
+    { "name": "likely secret", "path": "wiki/contract/leak.md", "content": "---\ntype: note\n---\ntoken SECRET\n", "outcome": "refused" },
+    { "name": "page without a type", "path": "wiki/contract/untyped.md", "content": "---\ntitle: x\n---\n# Untyped\n", "outcome": "not-finalized" }
+  ]
+}

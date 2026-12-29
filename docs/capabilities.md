@@ -1,12 +1,12 @@
 # What each client can do
 
-The tool list lives in one file, `scripts/wiki-tools.json`. The MCP server and the
-Pi extension both read it, and a test compares it with this page and with the CLI's
+The tool list lives in one file, `scripts/wiki-tools.json`. The MCP server, the
+Pi extension and the Pi Roam plugin read it, and a test compares it with this page and with the CLI's
 commands.
 
 ## Tools
 
-| Tool | CLI command | MCP `--tools` | Pi native tool |
+| Tool | CLI command | MCP `--tools` | Pi and Pi Roam |
 | --- | --- | --- | --- |
 | `wiki_search` | `search` | always | yes |
 | `wiki_catalog` | `catalog` | always | yes |
@@ -43,14 +43,15 @@ These commands are not tools in any client.
 ## What the client has to provide
 
 An MCP server only answers calls. It cannot see a prompt, a file write or the end
-of a run in the client. The package's hooks cover those in Claude Code and Pi:
+of a run in the client. The package's hooks cover those in Claude Code, Pi and
+[Pi Roam](roam.md), which has limits of its own:
 
-- **Recall before each prompt:** Claude Code and Pi can add it automatically
+- **Recall before each prompt:** Claude Code, Pi and Pi Roam can add it automatically
   (`features.autoRecall`). An MCP client has to call `wiki_recall` itself. The
   server's instructions ask for that, but nothing enforces it.
-- **Checks on file writes:** Claude Code and Pi check writes made with their file
+- **Checks on file writes:** Claude Code, Pi and Pi Roam check writes made with their file
   tools. An MCP client's own file tools are not checked. The server's instructions
   tell the agent to change the wiki only with the batch tools. To enforce that, deny
   the client's file and shell tools write access to the vault.
-- **Navigation, log and search index after a change:** Claude Code and Pi do this at
+- **Navigation, log and search index after a change:** Claude Code, Pi and Pi Roam do this at
   the end of a run. Over MCP, `wiki_batch_apply` does it for its own pages.

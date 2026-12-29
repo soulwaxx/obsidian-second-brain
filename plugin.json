@@ -1,0 +1,7 @@
+{
+  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+  "name": "soulwaxx.wiki",
+  "version": "0.1.0",
+  "title": "obsidian-second-brain",
+  "description": "Gives AI agents your Obsidian wiki as an Open Knowledge Format knowledge base: search, skills, recall and checked writes in Claude Code, Pi, Pi Roam and MCP clients"
+}

@@ -118,14 +118,18 @@ jobs:
           PI_VERSION: '1.12.0'
           # renovate: datasource=npm depName=@anthropic-ai/claude-code
           CLAUDE_VERSION: '2.1.358'
+          # renovate: datasource=npm depName=@earendil-works/pi-roam
+          ROAM_VERSION: '1.12.0'
         run: |
           npm install --global --strict-allow-scripts \
             --allow-scripts=@anthropic-ai/claude-code,@google/genai,protobufjs \
             "@earendil-works/pi-coding-agent@$PI_VERSION" "@anthropic-ai/claude-code@$CLAUDE_VERSION"
+          npm install --prefix "$RUNNER_TEMP/pi-roam" --ignore-scripts --no-package-lock --no-fund "@earendil-works/pi-roam@$ROAM_VERSION"
       - name: Validate plugin and isolated installation
         if: matrix.part == 'clients'
         run: |
           npm run test:pi-runtime -- --require-runtime
+          PI_ROAM_MODULES="$RUNNER_TEMP/pi-roam/node_modules" node tests/roam-plugin.mjs --require-runtime
           node tests/claude-effort-contract.mjs
           claude plugin validate .
           bash tests/install-smoke.sh

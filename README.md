@@ -63,6 +63,12 @@ pi install npm:@soulwaxx/obsidian-second-brain
 To track unreleased source instead, use
 `pi install git:github.com/soulwaxx/obsidian-second-brain`.
 
+For [Pi Roam](docs/roam.md), which does not load Pi packages:
+
+```sh
+pi-roam plugin install npm:@soulwaxx/obsidian-second-brain
+```
+
 For Claude Code:
 
 ```sh
@@ -405,6 +411,7 @@ manual-only agents, advises when a newer package is installed elsewhere, and rep
 | --- | --- | --- |
 | Claude Code | Plugin: hooks, skills, read-only MCP server | live-validated |
 | Pi | Package: extension, hooks, skills | live-validated |
+| Pi Roam | [Plugin](docs/roam.md): hooks, skills and native read tools; install it with `pi-roam plugin install npm:@soulwaxx/obsidian-second-brain` | tested in a real Pi Roam 1.12.0 server with a scripted model |
 | Codex CLI | `connect` adapter `codex`: MCP entry in `~/.codex/config.toml`, rules in `~/.codex/AGENTS.md`, skills in `~/.agents/skills`, which Pi also reads and ranks above its package skills (preview note and doctor `skillsShadowed` when the Pi package is installed) ([details](docs/agents.md#codex-cli)) | fixture-tested (live-unverified) |
 | GitHub Copilot CLI and VS Code's Copilot harness | `connect` adapter `copilot-cli`: MCP entry in `~/.copilot/mcp-config.json`, rules in `~/.copilot/copilot-instructions.md`, skills; one connection covers both ([details](docs/agents.md#github-copilot)) | fixture-tested (live-unverified) |
 | Cursor | `connect` adapter `cursor`: MCP entry in `~/.cursor/mcp.json`, skill copies in `~/.cursor/skills`; no user rules file (Cursor keeps them in its settings), project rule printed as a snippet | fixture-tested (live-unverified) |
@@ -552,6 +559,7 @@ npm test
 npm run test:release
 npm run test:package
 npm run test:pi-runtime -- --require-runtime
+node tests/roam-plugin.mjs --require-runtime
 claude plugin validate .
 bash tests/install-smoke.sh
 bash -n hooks/wiki-session.sh tests/install-smoke.sh

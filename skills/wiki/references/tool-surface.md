@@ -1,6 +1,6 @@
 # Tool Surface by Client
 
-The wiki skills work in Claude Code, Pi, omp, and MCP-only agents (for example
+The wiki skills work in Claude Code, Pi, Pi Roam, omp, and MCP-only agents (for example
 Codex CLI, GitHub Copilot, Cursor, OpenCode). What a client can read, write, and
 run differs, so choose the route by the capabilities you actually have, not by
 assumption. This guide maps clients to tools and holds the details of the batch
@@ -25,7 +25,7 @@ trailing `wiki_*` name. Claude Code lists the plugin's tools as
 
 | Tool | Purpose | Where it exists |
 | --- | --- | --- |
-| `wiki_search`, `wiki_catalog`, `wiki_outline`, `wiki_read`, `wiki_doctor` | Read-only search, path catalog, outline, bounded read, diagnostics | Pi native; MCP `read` and `all` profiles |
+| `wiki_search`, `wiki_catalog`, `wiki_outline`, `wiki_read`, `wiki_doctor` | Read-only search, path catalog, outline, bounded read, diagnostics | Pi and Pi Roam native; MCP `read` and `all` profiles |
 | `wiki_recall` | The short block of page pointers that the prompt hook adds for a prompt | MCP `all` profile, or `read,recall` (never Pi, never the Claude plugin) |
 | `wiki_report` | Read-only maintenance, evidence and change reports | MCP, only when the profile adds `reports` |
 | `wiki_batch_inspect`, `wiki_batch_apply`, `wiki_batch_recover`, `wiki_batch_rollback` | Reviewed, recoverable wiki-page writes | MCP `all` profile only (never Pi, never the Claude plugin) |
@@ -35,6 +35,7 @@ trailing `wiki_*` name. Claude Code lists the plugin's tools as
 | Class | Read | Write |
 | --- | --- | --- |
 | **Pi / omp** with the package extension | Native `wiki_*` read tools; otherwise the package CLI | The client's file tools, guarded by the vault hook (omp through the Pi extension; runtime unverified) |
+| **Pi Roam** with the plugin | Native `wiki_*` read tools, called from a `codemode` script | The `write` and `edit` tools, guarded by the vault hook, while working on the server's machine |
 | **Claude Code** with the plugin | The plugin's MCP read tools when listed; otherwise the package-relative CLI | The client's file tools, guarded by the vault hook |
 | **MCP-only agents** (no hook session locator) | MCP read tools | MCP `wiki_batch_*` tools only, and only when the server runs with `--tools all` |
 
@@ -50,7 +51,8 @@ client's name, or your model's identity:
   drive) or `sync is local-only` (a vault that is not synced); the rest of the
   line is identical and it is the same locator. The Claude plugin's hook
   injects it at session start; the Pi/omp extension injects it as a hidden
-  "Obsidian wiki locator" message. That message is delivered to the model with
+  "Obsidian wiki locator" message; the Pi Roam plugin puts it in the `obsidian_wiki`
+  section of the system prompt. Pi's message is delivered to the model with
   the user role and may be sent again after compaction or when the vault
   changes. It still counts: classify by where the line comes from, not by its
   role. You are a hook-guarded client even when this
@@ -127,7 +129,7 @@ matches.
 
 ## Writing
 
-**Hook-guarded clients (Claude Code, Pi, omp).** Write with the client's file
+**Hook-guarded clients (Claude Code, Pi, Pi Roam, omp).** Write with the client's file
 tools, as the contract describes. A reviewed batch for a larger coordinated change
 goes through the package CLI; see [reviewed batches](focused-workflows.md#reviewed-batches).
 

@@ -12,7 +12,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 function fixture(t) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "obsidian-release-"));
   t.after(() => fs.rmSync(work, { recursive: true, force: true }));
-  for (const file of ["package.json", ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", ".github/release-tools/release.mjs"]) {
+  for (const file of ["package.json", ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", "plugin.json", ".github/release-tools/release.mjs"]) {
     fs.mkdirSync(path.dirname(path.join(work, file)), { recursive: true });
     fs.copyFileSync(path.join(root, file), path.join(work, file));
   }
@@ -42,7 +42,7 @@ test("version checks need neither tags nor manual release documents", (t) => {
 
 test("plugin version drift fails", (t) => {
   const { work, run } = fixture(t);
-  for (const file of [".claude-plugin/plugin.json"]) {
+  for (const file of [".claude-plugin/plugin.json", "plugin.json"]) {
     const target = path.join(work, file);
     const original = fs.readFileSync(target, "utf8");
     fs.writeFileSync(target, original.replace(/"version": "[^"]+"/, '"version": "99.0.0"'));
@@ -56,7 +56,7 @@ test("npm preparation versions the artifact without pinning the Git catalog", (t
   const sha = git("rev-parse", "HEAD");
   execFileSync("npm", ["version", "1.2.3", "--no-git-tag-version", "--allow-same-version"],
     { cwd: work, env, stdio: ["ignore", "pipe", "pipe"] });
-  for (const file of ["package.json", ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"]) {
+  for (const file of ["package.json", ".claude-plugin/plugin.json", "plugin.json", ".claude-plugin/marketplace.json"]) {
     const manifest = JSON.parse(fs.readFileSync(path.join(work, file), "utf8"));
     if (file.endsWith("marketplace.json")) assert.ok(!Object.hasOwn(manifest.plugins[0], "version"));
     else assert.equal(manifest.version, "1.2.3");
@@ -68,7 +68,7 @@ test("npm preparation versions the artifact without pinning the Git catalog", (t
   const packed = path.join(work, "packed");
   fs.mkdirSync(packed);
   execFileSync("tar", ["-xzf", path.join(work, archive.filename), "-C", packed]);
-  for (const file of ["package.json", ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"]) {
+  for (const file of ["package.json", ".claude-plugin/plugin.json", "plugin.json", ".claude-plugin/marketplace.json"]) {
     const manifest = JSON.parse(fs.readFileSync(path.join(packed, "package", file), "utf8"));
     if (file.endsWith("marketplace.json")) assert.ok(!Object.hasOwn(manifest.plugins[0], "version"));
     else assert.equal(manifest.version, "1.2.3");
