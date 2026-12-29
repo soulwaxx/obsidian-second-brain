@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseNpmArchive } from "./npm-pack.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const name = "@earendil-works/pi-roam";
@@ -27,7 +28,7 @@ if (!found) {
 const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "osb-roam-")));
 try {
   const plugin = path.join(work, "plugin");
-  const [{ files }] = JSON.parse(execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
+  const { files } = parseNpmArchive(execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
   for (const file of files) {
     fs.mkdirSync(path.dirname(path.join(plugin, file.path)), { recursive: true });
     fs.copyFileSync(path.join(root, file.path), path.join(plugin, file.path));
