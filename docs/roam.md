@@ -51,14 +51,18 @@ are refused.
   tools, MCP servers and your own edits are not. A shell command that names the wiki
   adds a warning.
 - **The vault must be on the machine of the Pi Roam server.** An agent working on
-  another machine can read the wiki but is told that it cannot write to it.
+  another machine can read the wiki and is told that it cannot write to it, but its
+  file tools there are not checked or blocked. This matters if that machine can reach
+  the vault, for example through a shared folder.
+- **Another plugin can change a write after the check.** Pi Roam runs the hooks of
+  plugins in the order they were installed.
 - **One vault per server**, the one in the configuration. A workspace cannot choose
   another.
 - **The tools cannot be switched off one by one** in Pi Roam's settings.
 - **Messages for you** about shell changes or a pending index go to the session
   worker's log, not to the page.
-- If a worker restarts in the middle of a run, pages that a shell command changed
-  before the restart may not be logged.
+- **After a worker restart**, pages that a shell command changed earlier in the same
+  run may not be logged, and earlier messages lose their recall block.
 
 ## How it works
 
@@ -71,7 +75,7 @@ into the events that Claude Code sends and passes them to `hooks/wiki-session.sh
 | `beforeRequest`, on a new user message | `recall` |
 | `beforeTool` | `prewrite`, `finalize-read`, `bash-pre` |
 | `afterTool` | `postwrite` |
-| `onYield`, or `onRunEnd` after a failed or stopped run | `stop` |
+| `onYield`, or `onRunEnd` for a run that ended without it | `stop` |
 
 `node tests/roam-plugin.mjs` runs the plugin in a real Pi Roam test server with a
 scripted model and a disposable vault. It needs an installed Pi Roam.

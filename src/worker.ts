@@ -3,8 +3,10 @@
 // finalize and recall stay in one place. It holds no wiki logic of its own.
 //
 // Everything runs on the machine of the Roam server, where the vault is. File hooks therefore apply only while the
-// conversation works on that machine; a remote conversation gets the read tools and is told that it cannot write.
+// conversation works on that machine. One that works on another machine gets the read tools and is told that it cannot
+// write to the wiki; its file tools are neither checked nor blocked.
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -19,6 +21,7 @@ import {
 	hook,
 	NodeExecutionEnv,
 	ToolTask,
+	type UserMessage,
 	WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
 import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
@@ -108,7 +111,8 @@ function configStamp(): string | undefined {
 	}
 }
 
-const isLocal = (env: ExecutionEnv | undefined) => env instanceof NodeExecutionEnv;
+/** The server's machine, also when Roam reaches it through its own daemon as a remote one (`node:local`). */
+const isLocal = (env: ExecutionEnv | undefined) => env instanceof NodeExecutionEnv || env?.id === "node:local";
 
 /** The skills as Pi lists them. Roam has no list for skills that a plugin brings. */
 function skillsText(): string {
@@ -164,7 +168,7 @@ export default defineFacet((host) => {
 		/** Where a conversation works now; undefined when that is not known. */
 		const envOf: EnvOf = async (id, context) => {
 			const open = harness.value;
-			const location = open?.locations.value[conversationKey(id)];
+			const location = await open?.location(conversationKey(id), context); // its own, or its owner's for a subagent
 			return location && (await open?.env(location, context));
 		};
 		part.contribute(HarnessPlugins, [wiki(session, envOf)]);
@@ -176,6 +180,8 @@ type EnvOf = (id: ConversationId, context: Context) => Promise<ExecutionEnv | un
 /** What one conversation holds between hooks. A restarted worker starts empty; pending pages are on disk. */
 type Conversation = {
 	started?: { stamp: string; text: string };
+	/** Whether a run is under way whose pages are not settled yet. */
+	running: boolean;
 	/** The last user message seen, and the recall given for each message, so earlier requests keep the same text. */
 	prompt?: string;
 	recalls: Map<string, string>;
@@ -192,7 +198,7 @@ function wiki(session: string, envOf: EnvOf) {
 		const key = String(id);
 		let found = conversations.get(key);
 		if (!found) {
-			found = { recalls: new Map(), writes: new Map(), warnings: new Map() };
+			found = { running: false, recalls: new Map(), writes: new Map(), warnings: new Map() };
 			conversations.set(key, found);
 		}
 		return found;
@@ -208,7 +214,8 @@ function wiki(session: string, envOf: EnvOf) {
 			// `compact`: a worker can restart in the middle of a run, whose page snapshot must survive. A new prompt
 			// drops a snapshot that an interrupted run left behind.
 			const { output, error } = await lifecycle("start", { session_id: sessionId(id), source: "compact" });
-			conversation.started = { stamp, text: output || (error ? `The Obsidian wiki is not available: ${error}` : "") };
+			if (error && !output) return `The Obsidian wiki is not available: ${error}`; // tried again at the next request
+			conversation.started = { stamp, text: output };
 		}
 		return conversation.started.text || undefined;
 	}
@@ -216,6 +223,7 @@ function wiki(session: string, envOf: EnvOf) {
 	/** Finalize the pages of a run. The text to continue with when the agent still has to act. */
 	async function settle(id: ConversationId): Promise<string | undefined> {
 		const conversation = of(id);
+		conversation.running = false;
 		conversation.writes.clear();
 		conversation.warnings.clear();
 		if (configStamp() === undefined) return undefined;
@@ -250,16 +258,23 @@ function wiki(session: string, envOf: EnvOf) {
 				beforeRequest: async ({ messages }, api) => {
 					if (configStamp() === undefined) return undefined;
 					const conversation = of(api.conversationId);
+					const starts = !conversation.running;
+					conversation.running = true;
 					const last = messages.findLast((message) => message.role === "user");
 					if (last === undefined) return undefined;
-					const keyOf = (message: (typeof messages)[number]) => `${message.timestamp}`;
-					const texts = typeof last.content === "string" ? [last.content] : last.content.flatMap((part) => (part.type === "text" ? [part.text] : []));
+					const textsOf = ({ content }: UserMessage) => (typeof content === "string" ? [content] : content.flatMap((part) => (part.type === "text" ? [part.text] : [])));
+					// Messages placed together have one timestamp, so their text is part of what tells them apart.
+					const keyOf = (message: UserMessage) => createHash("sha256").update(JSON.stringify([message.timestamp, textsOf(message)])).digest("hex");
+					const texts = textsOf(last);
 					if (conversation.prompt !== keyOf(last) && (conversation.continued === undefined || !texts.includes(conversation.continued))) {
 						conversation.prompt = keyOf(last);
 						conversation.continued = undefined;
-						// Roam puts who sent a message, and chat before it, in blocks of their own.
-						const prompt = texts.filter((text) => !/^\s*<(sender|chat)\b/.test(text)).join("\n");
-						const { specific } = await lifecycle("recall", { session_id: sessionId(api.conversationId), prompt });
+						// Roam puts who sent a message first, then the chat before it, if any, then what was said.
+						const said = /^\s*<sender\b/.test(texts[0] ?? "") ? texts.slice(1) : texts;
+						const prompt = (said.length > 1 && /^\s*<chat\b/.test(said[0]) ? said.slice(1) : said).join("\n");
+						// With a session ID the hook also drops the page snapshot of an interrupted run. A message sent while the
+						// agent works belongs to the run under way, whose snapshot must stay.
+						const { specific } = await lifecycle("recall", { prompt, ...(starts ? { session_id: sessionId(api.conversationId) } : {}) });
 						if (typeof specific.additionalContext === "string") conversation.recalls.set(keyOf(last), specific.additionalContext);
 						if (conversation.recalls.size > 50) conversation.recalls.delete(conversation.recalls.keys().next().value!);
 					}
@@ -280,9 +295,12 @@ function wiki(session: string, envOf: EnvOf) {
 					conversation.continued = text;
 					return { kind: "continue", continue: text };
 				},
-				// A run that answered was settled in `onYield`; one that failed or was stopped is settled here.
-				onRunEnd: async (end, api) => {
-					if (end.kind === "unanswered") await settle(api.conversationId);
+				// Some runs end without `onYield`: a failed or stopped one, a subagent that ends with its `reply` tool, or one
+				// whose `onYield` another plugin answered first. Nobody is left to repair a page then.
+				onRunEnd: async (_end, api) => {
+					if (!of(api.conversationId).running) return;
+					const problem = await settle(api.conversationId);
+					if (problem !== undefined) console.warn(`obsidian wiki: ${problem}`);
 				},
 			}),
 			hook(ToolTask, {
@@ -314,8 +332,9 @@ function wiki(session: string, envOf: EnvOf) {
 					const refusal = denied(specific);
 					if (refusal) return refusal;
 					conversation.writes.set(call.id, target);
-					// The tool must open exactly the file that was checked, whatever other spellings it would try.
-					return { arguments: { ...call.arguments, path: target } };
+					// The tool must open exactly the file that was checked, whatever other spellings it would try. Without such a
+					// file `edit` fails on the path as given.
+					return call.name === "write" || existsSync(target) ? { arguments: { ...call.arguments, path: target } } : undefined;
 				},
 				afterTool: async (call, result, api, context) => {
 					const conversation = of(api.conversationId);
@@ -357,12 +376,13 @@ async function resolved(env: ExecutionEnv, given: string, existing: boolean, con
 		return result.ok ? result.value : undefined;
 	};
 	const written = await absolute(given);
-	if (!existing || written === undefined || existsSync(written) || given.startsWith("file://")) return written;
+	if (!existing || written === undefined || existsSync(written)) return written;
+	const base = given.startsWith("file://") ? written : given; // the tools vary the decoded path of a URL
 	const forms = (name: string) => {
 		const decomposed = name.normalize("NFD");
 		return [name, name.replace(/ (AM|PM)\./gi, "\u202F$1."), decomposed, name.replace(/'/g, "\u2019"), decomposed.replace(/'/g, "\u2019")];
 	};
-	for (const spelling of new Set([...forms(given), ...forms(given.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " "))])) {
+	for (const spelling of new Set([...forms(base), ...forms(base.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " "))])) {
 		const candidate = await absolute(spelling);
 		if (candidate !== undefined && existsSync(candidate)) return candidate;
 	}

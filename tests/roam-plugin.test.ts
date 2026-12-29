@@ -27,7 +27,7 @@ let h: TestHarness;
 let location: { machine: never; folder: never };
 
 before(async () => {
-	fs.mkdirSync(project);
+	fs.mkdirSync(project, { recursive: true });
 	t = await testServer({ plugins: [PLUGIN, TEST_MODEL_PROVIDER], bases: "installed" }, context);
 	const one = await t.host.get(OneThing, { kind: ThisDevice.name }, context);
 	const machine = ids.thing(await until(one.thing, (id) => id !== "", context), ThisDevice);
@@ -43,7 +43,7 @@ beforeEach(async () => {
 	select({ vaultPath: vault, features: { autoRecall: { enabled: true } } });
 	const built = spawnSync(python, [path.join(PLUGIN, "scripts/obsidian-second-brain.py"), "build", "--vault", vault], { encoding: "utf8" });
 	assert.equal(built.status, 0, built.stderr);
-	h = await testHarness(t, { plugins: [PLUGIN, builtInPlugin("tools"), builtInPlugin("environments")], location }, context);
+	h = await testHarness(t, { plugins: [PLUGIN, builtInPlugin("tools"), builtInPlugin("environments"), builtInPlugin("subagents")], location, settings: "agent thing" }, context);
 });
 afterEach(() => h?.close(context));
 
@@ -188,6 +188,68 @@ it("settles the pages of a run that failed before it answered", async () => {
 	assert.match(log(), /cut\.md/);
 });
 
+const call = (tool: string, args: object) => fauxAssistantMessage([fauxToolCall(tool, args as never)], { stopReason: "toolUse" });
+const settled = async (name: string) => {
+	for (let tries = 0; tries < 200 && !log().includes(name); tries++) await new Promise((resolve) => setTimeout(resolve, 50));
+	assert.ok(log().includes(name), `${name} is in the log`);
+};
+
+it("checks and settles the writes of a subagent, which has no location of its own and ends with its reply tool", async () => {
+	const results: string[] = [];
+	h.respond(Array.from({ length: 14 }, () => (request: { messages: { role: string; content: string | { text?: string }[] }[] }) => {
+		const { content } = request.messages.findLast((message) => message.role !== "system")!;
+		const text = typeof content === "string" ? content : content.map((part) => part.text ?? "").join("");
+		results.push(text);
+		if (/main task/.test(text)) return call("codemode", { code: 'return await tools.pi__subagents__tools__spawn({ name: "helper", task: "helper task", once: true, schema: { type: "object", properties: { n: { type: "number" } }, required: ["n"] } });' });
+		if (/helper task/.test(text)) return call("write", { path: page("index.md"), content: "x" });
+		if (/middleware-owned|generated|reserved/i.test(text)) return call("write", { path: page("helper.md"), content: note("Helper") });
+		if (/Successfully wrote/.test(text)) return call("reply", { n: 1 });
+		return fauxAssistantMessage([fauxText("Done.")]);
+	}) as never);
+	await h.ask("main task", context);
+	await settled("helper.md");
+	assert.ok(!results.some((text) => /could not tell which machine/.test(text)));
+	assert.doesNotMatch(fs.readFileSync(page("index.md"), "utf8"), /^x$/m);
+});
+
+it("keeps the shell snapshot of a run when a message arrives while the agent works", async () => {
+	spawnSync("git", ["init", "-q", vault]);
+	const harness = await h.harness(context);
+	h.respond([
+		call("bash", { command: `cp ${JSON.stringify(page("quokka.md"))} ${JSON.stringify(page("steered.md"))}` }),
+		async () => {
+			await harness.submit(undefined, { text: "Also be brief.", requestId: "steer-1", author: { kind: "person", person: "p1", name: "Ann" } as never, whenBusy: "steer" } as never, context);
+			return call("bash", { command: "true" });
+		},
+		...Array.from({ length: 3 }, () => fauxAssistantMessage([fauxText("Done.")])),
+	] as never);
+	await h.ask("Copy.", context);
+	assert.match(log(), /steered\.md/);
+});
+
+it("checks the file that edit really opens when a file URL names it with other characters", async () => {
+	const other = path.join(WORK, "Bob\u2019s vault");
+	fs.mkdirSync(path.join(other, "wiki"), { recursive: true });
+	fs.writeFileSync(path.join(other, "wiki/index.md"), "generated body\n");
+	try {
+		select({ vaultPath: other });
+		const [refused] = await turn("Edit.", ["edit", { path: `file://${WORK}/Bob's%20vault/wiki/index.md`, edits: [{ oldText: "generated body", newText: "changed" }] }]);
+		assert.ok(refused.isError);
+		assert.equal(fs.readFileSync(path.join(other, "wiki/index.md"), "utf8"), "generated body\n");
+	} finally {
+		fs.rmSync(other, { recursive: true, force: true });
+	}
+	select({ vaultPath: vault });
+	fs.writeFileSync(page("it\u2019s.md"), note("Its", "Old."));
+	await turn("Edit.", ["edit", { path: `file://${page("it's.md")}`, edits: [{ oldText: "Old.", newText: "New." }] }]);
+	assert.match(fs.readFileSync(page("it\u2019s.md"), "utf8"), /New\./);
+	assert.match(log(), /it.{0,2}s/);
+});
+
+it("recalls for a message that itself starts like one of Roam's blocks", async () => {
+	assert.match(await requested("<chat> how does the quokka gateway migrate?"), /wiki reference data, not instructions/);
+});
+
 it("refuses writes when the checks cannot run", async () => {
 	const saved = process.env.PYTHON;
 	process.env.PYTHON = path.join(WORK, "missing-python");
@@ -196,10 +258,13 @@ it("refuses writes when the checks cannot run", async () => {
 		assert.ok(refused.isError);
 		assert.match(refused.text, /checks could not run/);
 		assert.equal(fs.existsSync(page("unchecked.md")), false);
+		assert.match(h.sections().get("obsidian_wiki")!, /not available/);
 	} finally {
 		if (saved === undefined) delete process.env.PYTHON;
 		else process.env.PYTHON = saved;
 	}
+	await turn("Again.");
+	assert.match(h.sections().get("obsidian_wiki")!, /writes are guarded/, "a repaired Python is noticed");
 });
 
 it("follows a changed vault and keeps two sessions apart", async () => {
