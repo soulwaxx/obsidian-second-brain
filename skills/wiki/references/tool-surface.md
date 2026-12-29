@@ -26,7 +26,9 @@ trailing `wiki_*` name. Claude Code lists the plugin's tools as
 | Tool | Purpose | Where it exists |
 | --- | --- | --- |
 | `wiki_search`, `wiki_catalog`, `wiki_outline`, `wiki_read`, `wiki_doctor` | Read-only search, path catalog, outline, bounded read, diagnostics | Pi native; MCP `read` and `all` profiles |
-| `wiki_batch_inspect`, `wiki_batch_apply`, `wiki_batch_recover` | Reviewed, recoverable wiki-page writes | MCP `all` profile only (never Pi, never the Claude plugin) |
+| `wiki_recall` | The short block of page pointers that the prompt hook adds for a prompt | MCP `all` profile, or `read,recall` (never Pi, never the Claude plugin) |
+| `wiki_report` | Read-only maintenance, evidence and change reports | MCP, only when the profile adds `reports` |
+| `wiki_batch_inspect`, `wiki_batch_apply`, `wiki_batch_recover`, `wiki_batch_rollback` | Reviewed, recoverable wiki-page writes | MCP `all` profile only (never Pi, never the Claude plugin) |
 
 ## Client classes
 
@@ -90,6 +92,13 @@ Without reachable read tools (for example the server is disabled), Pi, omp, and
 Claude Code use the [package-relative launcher](cli-launcher.md#run-the-package-cli);
 an MCP-only agent says that the wiki server is not connected and stops.
 
+Without the vault hook nothing is recalled automatically. If `wiki_recall` is
+listed, call it once at the start of a task that may depend on the user's notes,
+with the user's own words. Its block holds leads, not evidence: open a page with
+its `readRef` first. No result is not proof of absence; search next.
+
+`wiki_report` findings are reasons to look at a page, never permission to edit it.
+
 When search misses or its index is unavailable, use `wiki_catalog` to discover
 paths independently of indexes, then `wiki_outline` and `wiki_read` to inspect
 promising pages. Narrow by directory prefix and follow the snapshot continuation;
@@ -138,8 +147,10 @@ goes through the package CLI; see [reviewed batches](focused-workflows.md#review
 5. If an apply fails, times out, or is cancelled, call `wiki_batch_recover` with
    the same `planHash` (or a `batchId` from `wiki_doctor` whose entry is not
    `cliOnly`) before retrying. On a
-   `batch-refused` recovery conflict, report it and stop: rollback is not an MCP
-   tool.
+   `batch-refused` recovery conflict, report it and stop. `wiki_batch_rollback`
+   undoes a batch that stopped while it was still writing pages; call it only after
+   the user explicitly approves undoing that batch. It keeps a page edited since and
+   reports it, and it refuses a batch that is finalizing or complete.
 
 Never create, edit, move, or delete vault files with the client's own file or
 shell tools. The server generates the indexes, owns the log and runs the secret
@@ -155,10 +166,10 @@ MCP-only agent each is **not available here; run it from Claude, Pi or the CLI**
 deleting, moving, and renaming pages (the batch tools only create or replace pages),
 vault setup and configuration, retrieval index builds (including semantic
 chunks), source capture, source observations and baselines, evidence-ledger
-batches, the `source-record` generator, evidence reports, link-graph lint and the link-compatibility audit,
+batches, the `source-record` generator, `evidence-report`, link-graph lint and the link-compatibility audit,
 the reviewed `okf-upgrade` vault migration (report, plan, apply, recover),
 shell-write guard/validate/capture/record/finalize helpers,
-`batch-rollback`, and `obsidian-cli` transport. Say so briefly, suggest those
+and `obsidian-cli` transport. Say so briefly, suggest those
 clients, and continue with the parts of the task the tools do cover.
 
 ## Pi/omp and Claude specifics

@@ -76,8 +76,8 @@ writing, bind the ordered UTF-8 operations and selected config to an exact plan 
 publish recoverably, then let the lifecycle own wiki navigation and logging. Claude
 Code, Pi, and omp use the package
 CLI (MCP-only agents call the equivalent `wiki_batch_inspect`,
-`wiki_batch_apply`, and `wiki_batch_recover` tools with the same bundle
-`operations`, `planHash`, or `batchId`; `batch-rollback` is CLI-only):
+`wiki_batch_apply`, `wiki_batch_recover`, and `wiki_batch_rollback` tools with the
+same bundle `operations`, `planHash`, or `batchId`):
 
 ```sh
 obsidian-second-brain batch-inspect --bundle /absolute/path/to/bundle.json --json

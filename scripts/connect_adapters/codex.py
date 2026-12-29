@@ -28,7 +28,7 @@ def codex_home(home, env):
 
 def _entry(command, env):
     return {"command": command[0], "args": command[1:], "env": env, "tool_timeout_sec": 120,
-            "tools": {tool: {"approval_mode": "prompt"} for tool in ("wiki_batch_apply", "wiki_batch_recover")}}
+            "tools": {tool: {"approval_mode": "prompt"} for tool in ("wiki_batch_apply", "wiki_batch_recover", "wiki_batch_rollback")}}
 
 
 ADAPTER = Adapter(

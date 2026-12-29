@@ -17,6 +17,7 @@ import uuid
 
 import page_identity
 import retrieval_filters
+import retrieval_policy
 import retrieval_reads
 import wiki_catalog
 import wiki_lifecycle
@@ -390,7 +391,26 @@ def _missing(name, layout):
     return ValueError(f'checkpoint-missing: no checkpoint named {name!r} for this vault{hint}')
 
 
-def since(vault, name, check_layout, *, limit=10, offset=0, expected_snapshot=None):
+def _visible(vault, changes):
+    """Changes an agent may see: those whose live page is discoverable, plus how many deletions are not named.
+
+    A checkpoint records no policy, so a deleted page may have been an excluded one."""
+    shown, omitted, deleted = [], False, 0
+    for change in changes:
+        if change['kind'] == 'deleted':
+            deleted += 1
+            continue
+        raw, digest = retrieval_reads.read_snapshot(vault, change['page'])
+        if digest != change['hash']:
+            raise ValueError('wiki changed during the scan; run the command again')
+        if retrieval_policy.discoverable(raw.decode('utf-8-sig', 'replace')):
+            shown.append(change)
+        else:
+            omitted = True
+    return shown, omitted, deleted
+
+
+def since(vault, name, check_layout, *, limit=10, offset=0, expected_snapshot=None, visible_only=False):
     layout = check_layout()
     _require_wiki(vault)
     directory = layout.lifecycle / DIRECTORY
@@ -414,6 +434,18 @@ def since(vault, name, check_layout, *, limit=10, offset=0, expected_snapshot=No
     check_layout()
     changes = compare(data['pages'], current)
     _mark_present(vault, changes, current)
+    counts = Counter(change['kind'] for change in changes)
+    warnings = []
+    if data['pages'] and counts['deleted'] == len(data['pages']):
+        warnings.append('no-recorded-page-remains: no recorded page is visible by path, ID or content; '
+                        'check that this is the same vault before treating them as deleted')
+    pages = {'pages': {'checkpoint': len(data['pages']), 'current': len(current)}}
+    if visible_only:
+        changes, omitted, deleted = _visible(vault, changes)
+        counts = Counter(change['kind'] for change in changes)
+        counts['deleted'] = deleted
+        # Page totals would reveal how many pages are excluded.
+        pages = {'deletedPathsOmitted': bool(deleted), **({'policyOmitted': True} if omitted else {})}
     snapshot = hashlib.sha256(json.dumps([VERSION, str(vault), hashlib.sha256(raw).hexdigest(), changes],
                                          ensure_ascii=True, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     if expected_snapshot is not None and snapshot != expected_snapshot:
@@ -421,13 +453,8 @@ def since(vault, name, check_layout, *, limit=10, offset=0, expected_snapshot=No
     if offset > len(changes):
         raise ValueError('invalid offset')
     end = min(offset + limit, len(changes))
-    counts = Counter(change['kind'] for change in changes)
-    warnings = []
-    if data['pages'] and counts['deleted'] == len(data['pages']):
-        warnings.append('no-recorded-page-remains: no recorded page is visible by path, ID or content; '
-                        'check that this is the same vault before treating them as deleted')
     return {'operation': 'changes since', 'warnings': warnings, 'advisory': True, 'name': name, 'created': data['created'],
-            'pages': {'checkpoint': len(data['pages']), 'current': len(current)},
+            **pages,
             'counts': {kind: counts[kind] for kind in KINDS}, 'total': len(changes), 'changes': changes[offset:end],
             'snapshot': snapshot,
             'continuation': {'offset': end, 'expectedSnapshot': snapshot} if end < len(changes) else None}
@@ -526,7 +553,7 @@ def _check_arguments(args):
         raise ValueError('continuation requires expected snapshot')
 
 
-def main(argv, *, config_path, resolve_vault, load_config, state_agreement):
+def main(argv, *, config_path, resolve_vault, load_config, state_agreement, visible_only=False):
     try:
         args = _parser().parse_args(argv)
         _check_arguments(args)
@@ -568,7 +595,7 @@ def main(argv, *, config_path, resolve_vault, load_config, state_agreement):
             output = create(vault, args.name, check_layout)
         elif args.command == 'since':
             output = since(vault, args.name, check_layout, limit=args.limit, offset=args.offset,
-                           expected_snapshot=args.expected_snapshot)
+                           expected_snapshot=args.expected_snapshot, visible_only=visible_only)
         elif args.command == 'list':
             output = listing(vault, check_layout)
         else:

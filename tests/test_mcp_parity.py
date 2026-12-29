@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""MCP recall, reports and batch rollback, and the capability matrix, against disposable vaults."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import unittest
+from unittest import mock
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests")]
+from module_loading import load_source
+import test_auto_recall as recall_fixture
+import test_policy_reports as policy_fixture
+
+SURFACE = json.loads((ROOT / "scripts/wiki-tools.json").read_text(encoding="utf-8"))
+BRIDGE = ROOT / "scripts/pi_wiki_tools.py"
+
+
+def call(env, operation, params):
+    """One bridge call as the launcher makes it."""
+    stdin = operation in {"recall", "batch-rollback"}
+    encoded = json.dumps(params)
+    result = subprocess.run([sys.executable, "-B", str(BRIDGE), operation, *([] if stdin else [encoded])],
+                            input=encoded if stdin else None, env=env, text=True, capture_output=True, check=True)
+    return json.loads(result.stdout)
+
+
+class ReportTests(policy_fixture.Base):
+    def report(self, kind, ok=True, **params):
+        result = call(self.env, "report", {"kind": kind, **params})
+        self.assertEqual(result["ok"], ok, result)
+        return (result["payload"]["report"] if ok else result), json.dumps(result)
+
+    def test_reports_equal_the_cli(self):
+        self.write("wiki/a.md", "[[b]]", meta="type: concept\nx-page-id: page-a")
+        self.write("wiki/b.md", policy_fixture.UPDATES)
+        self.call("changes", "create", "--name", "start")
+        self.write("wiki/c.md", "New.")
+        before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
+        for kind, params, argv in (
+                ("maintenance", {"type": "consolidation", "limit": 5}, ["maintenance", "--type", "consolidation", "--limit", "5"]),
+                ("evidence-identity", {"page": "wiki/a.md"}, ["evidence", "identity", "--page", "wiki/a.md"]),
+                ("evidence-impact", {"pageId": "page-a", "depth": 2}, ["evidence", "impact", "--page-id", "page-a", "--depth", "2", "--limit", "10"]),
+                ("evidence-explain", {"page": "wiki/a.md"}, ["evidence", "explain", "--page", "wiki/a.md", "--limit", "10"]),
+                ("evidence-neighbors", {"page": "wiki/a.md", "direction": "out", "edgeKinds": ["link", "dependency"]},
+                 ["evidence", "neighbors", "--page", "wiki/a.md", "--direction", "out", "--kind", "link", "--kind", "dependency", "--limit", "10"]),
+                ("evidence-premises", {}, ["evidence", "premises", "--limit", "10"]),
+                ("checkpoints", {}, ["changes", "list"])):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.report(kind)[0] if not params else self.report(kind, **params)[0], self.call(*argv)[0])
+        changes, _ = self.report("changes", name="start")
+        self.assertEqual([(c["kind"], c["page"]) for c in changes["changes"]], [("added", "wiki/c.md")])
+        self.assertEqual(before, {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}, "reports write nothing")
+
+    def test_changes_leave_out_excluded_and_deleted_paths(self):
+        for policy in policy_fixture.POLICIES:
+            with self.subTest(policy=policy):
+                self.write("wiki/gone.md", "Gone.")
+                self.secret(None)
+                self.call("changes", "create", "--name", policy)
+                self.secret(policy)
+                (self.vault / "wiki/gone.md").unlink()
+                self.write(f"wiki/{policy}-new.md", "New.")
+                output, text = self.report("changes", name=policy)
+                pages = [c["page"] for c in output["changes"]]
+                self.assertIn(f"wiki/{policy}-new.md", pages)
+                self.assertEqual((output["counts"]["deleted"], output["deletedPathsOmitted"]), (1, True))
+                self.assertNotIn("gone.md", text)
+                self.assertNotIn("pages", output, "page totals would count the excluded pages")
+                if policy == "no-recall":
+                    self.assertIn(policy_fixture.SECRET, pages)
+                    self.assertNotIn("policyOmitted", output)
+                else:
+                    self.assert_unnamed(text)
+                    self.assertTrue(output["policyOmitted"])
+                    # A page excluded at the checkpoint and deleted since is counted, never named.
+                    (self.vault / policy_fixture.SECRET).unlink()
+                    self.assert_unnamed(self.report("changes", name=policy)[1])
+
+    def test_other_reports_keep_the_policy(self):
+        self.write("wiki/visible.md", "[[zzsecretpath]]")
+        for policy in policy_fixture.HIDDEN:
+            self.secret(policy, policy_fixture.UPDATES)
+            for kind in ("maintenance", "evidence-premises"):
+                with self.subTest(policy=policy, kind=kind):
+                    self.assert_unnamed(self.report(kind)[1])
+        refused, _ = self.report("evidence-explain", ok=False, page=policy_fixture.SECRET)
+        self.assertIn("withdrawn", refused["message"])
+
+    def test_parameters_are_checked_per_kind(self):
+        self.write("wiki/a.md", "A.")
+        for params in ({}, {"kind": "create"}, {"kind": "changes delete"}, {"kind": "maintenance", "name": "x"},
+                       {"kind": "checkpoints", "limit": 1}, {"kind": "maintenance", "limit": "5"},
+                       {"kind": "maintenance", "type": "bogus"}, {"kind": "evidence-trace"},
+                       {"kind": "evidence-neighbors", "edgeKinds": []}, {"kind": "maintenance", "config": "/x"}):
+            with self.subTest(params=params):
+                result = call(self.env, "report", params)
+                self.assertEqual((result["ok"], result["code"]), (False, "invalid-request"), result)
+        # Refused by the report command itself, and a leading dash is a value, never an option.
+        for params in ({"kind": "maintenance", "limit": 101}, {"kind": "changes", "name": "missing"},
+                       {"kind": "evidence-identity", "page": "--config=/x"}):
+            with self.subTest(params=params):
+                self.assertEqual(call(self.env, "report", params)["code"], "report-refused")
+
+
+class RecallTests(recall_fixture.AutoRecallTests):
+    # Only the fixture is reused; the inherited cases run in tests/test_auto_recall.py.
+    def test_recall_on_request_equals_the_hook_and_works_while_the_hook_is_off(self):
+        hook = json.loads(subprocess.run(
+            ["bash", str(recall_fixture.HOOK), "recall"], input=json.dumps({"prompt": recall_fixture.QUERY, "cwd": str(self.root)}),
+            env=self.env, text=True, capture_output=True, check=True).stdout)["hookSpecificOutput"]["additionalContext"]
+        before = recall_fixture.tree_snapshot(self.vault)
+        result = call(self.env, "recall", {"prompt": recall_fixture.QUERY})
+        self.assertEqual(result["payload"], {"recall": hook.rstrip("\n"), "status": "completed"})
+        self.write_config({"enabled": False, "maxResults": 5})
+        self.assertEqual(call(self.env, "recall", {"prompt": recall_fixture.QUERY})["payload"], result["payload"])
+        self.assertEqual(recall_fixture.tree_snapshot(self.vault), before)
+
+    def test_no_recall_pages_stale_index_and_invalid_input(self):
+        for number in range(5):
+            path = self.vault / f"wiki/gateway-{number}.md"
+            path.write_text(path.read_text().replace("type: note", "type: note\nx-osb-retrieval: no-recall"), encoding="utf-8")
+        self.assertIsNone(call(self.env, "recall", {"prompt": recall_fixture.QUERY})["payload"]["recall"], "stale index")
+        self.build_index()
+        self.assertIsNone(call(self.env, "recall", {"prompt": recall_fixture.QUERY})["payload"]["recall"], "no-recall pages")
+        self.write_config({"enabled": True, "maxResults": 999})
+        self.assertEqual(call(self.env, "recall", {"prompt": "x"})["code"], "invalid-config")
+        for params in ({}, {"prompt": " "}, {"prompt": "x" * 4001}, {"prompt": "x", "limit": 1}):
+            self.assertEqual(call(self.env, "recall", params)["code"], "invalid-request")
+
+
+for name in dir(recall_fixture.AutoRecallTests):
+    if name.startswith("test_") and name not in vars(RecallTests):
+        setattr(RecallTests, name, None)
+
+
+class RollbackTests(policy_fixture.Base):
+    def interrupted(self):
+        """An apply of two pages that stopped after publishing the first."""
+        batch = load_source("mcp_parity_batch", str(ROOT / "scripts/wiki_batch.py"))
+        config = Path(self.env["OBSIDIAN_AGENT_CONFIG"])
+        old = self.write("wiki/one.md", "Old.")
+        content = "---\ntype: concept\n---\nApproved.\n"
+        bundle = {"version": 1, "operations": [{"path": "wiki/one.md", "expectedHash": old, "content": content},
+                                               {"path": "wiki/two.md", "expectedHash": None, "content": content}]}
+        save = batch._save_journal
+
+        def stop(vault, journal):
+            save(vault, journal)
+            if [entry["state"] for entry in journal["entries"]] == ["published", "pending"]:
+                raise OSError("interrupted")
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            plan = batch.inspect(self.vault, bundle, config)["planHash"]
+            with mock.patch.object(batch, "_save_journal", stop), self.assertRaises(OSError):
+                batch.apply(self.vault, bundle, config, plan)
+        return plan
+
+    def test_restores_pages_of_an_apply_that_stopped_while_writing(self):
+        plan = self.interrupted()
+        self.assertIn("Approved.", (self.vault / "wiki/one.md").read_text())
+        result = call(self.env, "batch-rollback", {"planHash": plan})
+        self.assertEqual((result["ok"], result["payload"]["phase"]), (True, "rolled-back"), result)
+        self.assertIn("Old.", (self.vault / "wiki/one.md").read_text())
+        self.assertFalse((self.vault / "wiki/two.md").exists())
+        self.assertEqual(call(self.env, "batch-rollback", {"planHash": plan}), result, "a repeated rollback is a no-op")
+        self.assertFalse(call(self.env, "batch-rollback", {"planHash": "0" * 64})["ok"])
+
+    def test_a_later_edit_is_kept_and_reported(self):
+        plan = self.interrupted()
+        self.write("wiki/one.md", "Edited by the user.")
+        result = call(self.env, "batch-rollback", {"planHash": plan})
+        self.assertEqual((result["ok"], result["code"], result["payload"]["conflicts"]), (False, "rollback-conflict", ["wiki/one.md"]))
+        self.assertIn("Edited by the user.", (self.vault / "wiki/one.md").read_text())
+
+
+class MatrixTests(unittest.TestCase):
+    def test_every_cli_command_is_a_tool_or_has_a_reason(self):
+        source = (ROOT / "scripts/obsidian-second-brain.py").read_text(encoding="utf-8")
+        choices = re.search(r'add_argument\("command", choices=\((.*?)\)\)', source)[1]
+        commands = set(re.findall(r'"([a-z-]+)"', choices)) | set(re.findall(r'sys\.argv\[1:2\] == \["([a-z-]+)"\]', source))
+        # `changes` mixes reports with commands that write, so its subcommands are listed one by one.
+        changes = load_source("mcp_parity_changes", str(ROOT / "scripts/wiki_changes.py"))
+        actions = [action for action in changes._parser()._actions if action.choices]
+        commands = commands - {"changes"} | {f"changes {name}" for name in actions[0].choices}
+        listed = [command for tool in SURFACE["tools"] for command in tool["cli"]]
+        listed += [command for entry in SURFACE["cliOnly"] for command in entry["commands"]]
+        self.assertEqual(len(listed), len(set(listed)), "a command is listed twice")
+        self.assertEqual(set(listed), commands)
+
+    def test_published_matrix_matches_the_tool_list(self):
+        text = (ROOT / "docs/capabilities.md").read_text(encoding="utf-8")
+        rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in text.splitlines() if line.startswith("| `")]
+        where = {"read": "always", "recall": "`all` or `recall`", "reports": "`reports`", "batch": "`all`"}
+        expected = [[f"`{tool['name']}`", ", ".join(f"`{c}`" for c in tool["cli"]) or "none", where[tool["group"]],
+                     "yes" if tool["group"] == "read" else "no"] for tool in SURFACE["tools"]]
+        expected += [[", ".join(f"`{c}`" for c in entry["commands"]), entry["reason"]] for entry in SURFACE["cliOnly"]]
+        self.assertEqual(rows, expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

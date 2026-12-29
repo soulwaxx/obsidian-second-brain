@@ -56,7 +56,7 @@ def _entry(command: list[str], env: dict[str, str]) -> dict:
 
 # An existing `ask` or `deny` for the same key is already safe and stays the user's.
 _ASK = tuple(ExtraEntry(("permission",), f"{SERVER_NAME}_{tool}", "ask", accept=("ask", "deny"))
-             for tool in ("wiki_batch_apply", "wiki_batch_recover"))
+             for tool in ("wiki_batch_apply", "wiki_batch_recover", "wiki_batch_rollback"))
 
 ADAPTER = Adapter(
     name="opencode",
@@ -66,7 +66,7 @@ ADAPTER = Adapter(
     rules=RulesTarget(path=lambda home, env: _config_dir(home, env) / "AGENTS.md", create_unless=".claude/CLAUDE.md"),
     skills=SkillsTarget(path=lambda home, env: _config_dir(home, env) / "skills", also_read=(".claude/skills", ".agents/skills")),
     notes=(
-        "connect writes `ask` rules for `wiki_batch_apply` and `wiki_batch_recover` into the `permission` object, because OpenCode allows MCP tool calls by default. "
+        "connect writes `ask` rules for `wiki_batch_apply`, `wiki_batch_recover` and `wiki_batch_rollback` into the `permission` object, because OpenCode allows MCP tool calls by default. "
         "The last matching rule wins, so a rule of yours placed after them (or in a project config, an agent definition or a V2 `permissions` list) still overrides them; "
         "an existing `allow` for one of those keys is refused instead of overridden.",
         "connect writes the `mcp.obsidian-wiki` entry in the shape OpenCode 1.x documents; OpenCode 2.x (`@opencode/cli`) still reads it and migrates it to `mcp.servers`. "

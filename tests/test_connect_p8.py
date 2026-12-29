@@ -37,7 +37,7 @@ class P8Tests(ConnectCase):
         self.registry[:] = ['connect_adapters.opencode']
         path = self.home / '.config/opencode/opencode.json'
         path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({'permission': {f'obsidian-wiki_{tool}': 'ask' for tool in ('wiki_batch_apply', 'wiki_batch_recover')}}))
+        path.write_text(json.dumps({'permission': {f'obsidian-wiki_{tool}': 'ask' for tool in ('wiki_batch_apply', 'wiki_batch_recover', 'wiki_batch_rollback')}}))
         self.apply('opencode')
         doc = json.loads(path.read_text())
         doc['permission']['obsidian-wiki_wiki_batch_apply'] = 'allow'
