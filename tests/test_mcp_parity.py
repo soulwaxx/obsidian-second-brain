@@ -13,6 +13,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests")]
 from module_loading import load_source
+import evidence_ledger
 import test_auto_recall as recall_fixture
 import test_policy_reports as policy_fixture
 
@@ -95,7 +96,6 @@ class ReportTests(policy_fixture.Base):
                     name, target = f"case-{number}-{int(remains)}", f"wiki/reused-{number}-{int(remains)}.md"
                     self.secret(before)
                     self.call("changes", "create", "--name", name)
-                    old = (self.vault / policy_fixture.SECRET).read_text()
                     # The ID moves to a visible page while the old page is excluded or gone.
                     if remains:
                         self.write(policy_fixture.SECRET, "Hidden now.", policy="withdrawn")
@@ -103,15 +103,46 @@ class ReportTests(policy_fixture.Base):
                         (self.vault / policy_fixture.SECRET).unlink()
                     self.write(target, "Public.", meta="type: concept\nx-page-id: secret-id")
                     self.assertNotIn("zzsecretpath", moved(name)[1])
-                    if remains and before is None:  # the exact old bytes at a new path, with the old page now withdrawn
-                        (self.vault / target).write_text(old)
-                        self.assertNotIn("zzsecretpath", moved(name)[1])
                     (self.vault / target).unlink()
-        # A plain rename keeps its old path.
+        # Not even a plain rename: another page may have held these bytes while it was excluded.
         self.write("wiki/plain.md", "Plain.")
         self.call("changes", "create", "--name", "rename")
         (self.vault / "wiki/plain.md").rename(self.vault / "wiki/renamed.md")
-        self.assertIn("wiki/plain.md", [c.get("from") for c in moved("rename")[0]["changes"]])
+        output, text = moved("rename")
+        self.assertNotIn("wiki/plain.md", text)
+        self.assertTrue(all(c["fromOmitted"] for c in output["changes"] if c["kind"] == "moved"))
+        self.assertIn("wiki/plain.md", self.call("changes", "since", "--name", "rename")[1], "the CLI still names it")
+
+    def test_trace_does_not_name_a_page_that_moved_or_was_deleted(self):
+        content = b"source"
+        source = evidence_ledger.make_source("local:root/a.txt", content)
+        asset = evidence_ledger.make_asset("asset-one", "root", "a.txt")
+        observation = evidence_ledger.make_observation(asset, source, "2026-01-01T00:00:00Z")
+        for record in (source, asset, observation,
+                       evidence_ledger.make_claim("claim-one", "A statement.", support=[source["id"]])):
+            self.record(record)
+        digest = self.secret("withdrawn")
+        self.record(evidence_ledger.make_baseline(policy_fixture.SECRET, "asset-one", [{
+            "observationId": observation["id"], "sourceId": source["id"], "contentHash": source["contentHash"],
+            "pageHash": f"sha256:{digest}", "pageBatchId": "batch-1", "reconciledAt": "2026-01-02T00:00:00Z", "outcome": "updated"}]))
+        page = self.vault / policy_fixture.SECRET
+        for step in ("live", "moved", "deleted"):
+            with self.subTest(step=step):
+                if step == "moved":
+                    page = page.rename(self.vault / "wiki/elsewhere.md")
+                elif step == "deleted":
+                    page.unlink()
+                output, text = self.report("evidence-trace", claim="claim-one")
+                self.assertEqual((output["reconciliations"], output["policyOmitted"]), ([], True))
+                self.assert_unnamed(text)
+        self.assertIn("zzsecretpath", self.call("evidence", "trace", "--claim", "claim-one")[1], "the CLI is unchanged")
+
+    def test_a_stray_ledger_file_is_not_named(self):
+        self.write("wiki/a.md", "A.")
+        self.secret("withdrawn", path="wiki/meta/evidence/zzsecretpath.md")
+        refused, text = self.report("evidence-premises", ok=False)
+        self.assertEqual(refused["code"], "report-refused")
+        self.assert_unnamed(text)
 
     def test_a_refused_scan_does_not_name_the_page(self):
         self.write("wiki/a.md", "A.")

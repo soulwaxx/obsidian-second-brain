@@ -91,7 +91,7 @@ Any other value is refused with an error (exit status 2, nothing on stdout). A t
 
 The parameters are the CLI's options in camel case; `edgeKinds` is the `--kind` of `evidence neighbors`. A parameter that a kind does not use is refused. `limit` defaults to 10. A value that the report itself refuses gives the code `report-refused`.
 
-`changes` differs from the CLI. The CLI command is the owner's own audit and names every page, including pages with a [retrieval policy](retrieval-policy.md). The tool leaves out `no-search` and `withdrawn` pages and sets `policyOmitted`. It leaves out the old path of a moved page (`fromOmitted`) unless the page moved unchanged and nothing is at the old path now. It gives deletions only as a count (`counts.deleted`, `deletedPathsOmitted`), because a deleted page can no longer show whether it was excluded. `total` counts the listed changes only. `checkpoints` leaves out the page totals.
+`changes` differs from the CLI. The CLI command is the owner's own audit and names every page, including pages with a [retrieval policy](retrieval-policy.md). The tool leaves out `no-search` and `withdrawn` pages and sets `policyOmitted`. It leaves out the old path of a moved page (`fromOmitted`). It gives deletions only as a count (`counts.deleted`, `deletedPathsOmitted`), because an old path can no longer show whether its page was excluded. `total` counts the listed changes only. `checkpoints` leaves out the page totals. For the same reason, `evidence-trace` leaves out reconciliations of pages that were moved or deleted since and sets `policyOmitted`.
 
 ## Reviewed batch writes (`--tools all`)
 

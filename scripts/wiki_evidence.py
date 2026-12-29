@@ -21,6 +21,11 @@ MAX_LEDGER_BYTES = 16 * 1024 * 1024
 MAX_OUTPUT_BYTES = 1024 * 1024
 
 
+class LedgerNameError(ValueError):
+    """``unnamed`` leaves out the file name, which may be that of an excluded page."""
+    unnamed = "unrecognized evidence ledger entry"
+
+
 def _fingerprint(info):
     return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
@@ -53,7 +58,7 @@ def _ledger(vault):
             if name == ".DS_Store":  # Finder metadata, never a record
                 continue
             if not name.endswith(".json"):
-                raise ValueError(f"unrecognized evidence ledger entry: {name}")
+                raise LedgerNameError(f"unrecognized evidence ledger entry: {name}")
             # Reject special files before opening them, then recheck the descriptor.
             listed = os.stat(name, dir_fd=directory, follow_symlinks=False)
             if not stat.S_ISREG(listed.st_mode):
@@ -91,7 +96,7 @@ def _module(name):
     return load_source("wiki_cli_" + name, str(Path(__file__).with_name(name + ".py")))
 
 
-def main(argv, *, config_path, resolve_vault, load_config):
+def main(argv, *, config_path, resolve_vault, load_config, visible_only=False):
     parser = argparse.ArgumentParser(prog="obsidian-second-brain evidence", description=__doc__)
     sub = parser.add_subparsers(dest="operation", required=True)
     for name in ("identity", "impact", "trace", "explain", "neighbors", "premises"):
@@ -138,7 +143,8 @@ def main(argv, *, config_path, resolve_vault, load_config):
             output = _module("evidence_impact").impact(pages, hashes, page=args.page, page_id=args.page_id,
                                                        source=args.source, limit=args.limit, depth=args.depth)
         elif args.operation == "trace":
-            output = _module("evidence_trace").trace(vault, records, claim=args.claim, limit=args.limit, pages=pages, hashes=hashes)
+            output = _module("evidence_trace").trace(vault, records, claim=args.claim, limit=args.limit, pages=pages, hashes=hashes,
+                                                     visible_only=visible_only)
         elif args.operation == "neighbors":
             output = _module("evidence_neighbors").neighbors(
                 vault, records, pages, hashes, page=args.page, page_id=args.page_id, depth=args.depth,
@@ -160,7 +166,8 @@ def main(argv, *, config_path, resolve_vault, load_config):
         return 0
     except (ValueError, OSError, UnicodeError, RecursionError) as exc:
         if args.json:
-            print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+            message = exc.unnamed if visible_only and isinstance(exc, LedgerNameError) else str(exc)
+            print(json.dumps({"error": message}, ensure_ascii=False))
         else:
             print(f"obsidian-second-brain: {exc}", file=sys.stderr)
         return 1

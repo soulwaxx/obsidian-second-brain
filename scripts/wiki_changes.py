@@ -399,11 +399,11 @@ def _missing(name, layout):
     return ValueError(f'checkpoint-missing: no checkpoint named {name!r} for this vault{hint}')
 
 
-def _visible(vault, changes, current):
+def _visible(vault, changes):
     """Changes an agent may see: those whose live page is discoverable, plus how many deletions are not named.
 
-    A checkpoint records no policy, so a deleted page, or the old path of a move, may have been an excluded one. An
-    old path is safe only when nothing is there now and the visible page still has its exact bytes, policy included."""
+    A checkpoint records no policy, so a deleted page, or the old path of a move, may be that of an
+    excluded one."""
     shown, omitted, deleted = [], False, 0
     for change in changes:
         if change['kind'] == 'deleted':
@@ -413,7 +413,7 @@ def _visible(vault, changes, current):
         if digest != change['hash']:
             raise ValueError('wiki changed during the scan; run the command again')
         if retrieval_policy.discoverable(raw.decode('utf-8-sig', 'replace')):
-            if change['kind'] == 'moved' and (change['contentChanged'] or change['from'] in current):
+            if change['kind'] == 'moved':
                 change = {key: value for key, value in change.items() if key != 'from'} | {'fromOmitted': True}
             shown.append(change)
         else:
@@ -452,7 +452,7 @@ def since(vault, name, check_layout, *, limit=10, offset=0, expected_snapshot=No
                         'check that this is the same vault before treating them as deleted')
     pages = {'pages': {'checkpoint': len(data['pages']), 'current': len(current)}}
     if visible_only:
-        changes, omitted, deleted = _visible(vault, changes, current)
+        changes, omitted, deleted = _visible(vault, changes)
         counts = Counter(change['kind'] for change in changes)
         counts['deleted'] = deleted
         # Page totals would reveal how many pages are excluded.

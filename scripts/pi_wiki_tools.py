@@ -217,9 +217,10 @@ def run_report(vault: Path, params: dict[str, Any]) -> dict[str, Any]:
     for name, value in options.items():
         flag = "kind" if name == "edgeKinds" else re.sub(r"[A-Z]", lambda match: "-" + match[0].lower(), name)
         argv += [f"--{flag}={item}" for item in (value if isinstance(value, list) else [value])]
-    extra: dict[str, Any] = {}
+    # maintenance already leaves out excluded pages for every caller; the other two name more to the owner.
+    extra: dict[str, Any] = {} if command[0] == "maintenance" else {"visible_only": True}
     if command[0] == "changes":
-        extra = {"state_agreement": cli.state_agreement, "visible_only": True}
+        extra["state_agreement"] = cli.state_agreement
     module = load_source(f"pi_wiki_{command[0]}", str(Path(__file__).with_name(
         {"maintenance": "maintenance.py", "evidence": "wiki_evidence.py", "changes": "wiki_changes.py"}[command[0]])))
     output = io.StringIO()

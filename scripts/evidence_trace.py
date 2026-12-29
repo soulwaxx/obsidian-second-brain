@@ -17,12 +17,14 @@ MAX_PASSAGE = 2000
 MAX_RESULT_BYTES = 512 * 1024
 
 
-def trace(vault: Path, records: dict, *, claim: str, pages: dict, hashes: dict, limit: int = 50) -> dict:
+def trace(vault: Path, records: dict, *, claim: str, pages: dict, hashes: dict, limit: int = 50,
+          visible_only: bool = False) -> dict:
     """Trace explicit ledger edges and current claim-linked page passages.
 
     ``records`` is an already-read ledger snapshot keyed by record id. Its
     acquisition and revalidation belong to the caller. ``pages`` and ``hashes``
-    are the validated snapshot from maintenance.scan for the same vault.
+    are the validated snapshot from maintenance.scan for the same vault. ``visible_only`` also leaves out
+    reconciliations of pages that are no longer there: the old path may be that of an excluded page.
     """
     if not isinstance(vault, Path) or not all(isinstance(x, dict) for x in (records, pages, hashes)):
         raise ValueError('vault must be a Path and records, pages and hashes must be dicts')
@@ -116,7 +118,7 @@ def trace(vault: Path, records: dict, *, claim: str, pages: dict, hashes: dict, 
     for record in sorted(records.values(), key=lambda x: x['id']):
         if record['kind'] != 'baseline':
             continue
-        if record['page'] in pages and page_identity.hidden(pages[record['page']]):
+        if page_identity.hidden(pages[record['page']]) if record['page'] in pages else visible_only:
             # The ledger record names an excluded page, so none of its reconciliations are shown.
             policy_omitted = policy_omitted or any(entry['sourceId'] in linked for entry in record['history'])
             continue
