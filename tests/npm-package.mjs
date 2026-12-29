@@ -21,7 +21,7 @@ try {
   for (const resource of [
     "package.json", "requirements.txt", "README.md", "LICENSE", "NOTICE.md", "properties.example.json",
     ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json",
-    "extensions/wiki.ts", "scripts/wiki-tools.json", "hooks/wiki-session.sh", "hooks/hooks.json",
+    "extensions/wiki.ts", "scripts/wiki-tools.json", "plugin.json", "src/plugin.ts", "src/worker.ts", "hooks/wiki-session.sh", "hooks/hooks.json",
     "agents/pi/wiki-vault.md", "agents/pi/nicobailon/wiki-vault.md", "agents/wiki-vault.md",
     "scripts/module_loading.py", "scripts/config_contract.py", "scripts/hook_json.py", "scripts/semantic_profiles.py", "scripts/loopback_url.py", "scripts/semantic_refresh.py", "scripts/semantic-chunks.py", "scripts/auto_recall.py", "scripts/wiki_lifecycle.py", "scripts/bash_wiki_warning.py", "scripts/bootstrap-vault.py",
     "scripts/bm25-index.py", "scripts/bm25_history.py", "scripts/bm25_postings.py", "scripts/bm25_sources.py",
@@ -55,8 +55,8 @@ try {
   for (const file of files) {
     assert.doesNotMatch(file, /(^|\/)(tests|\.github|node_modules|__pycache__|\.vault-meta)(\/|$)|\.pyc$|\.tgz$|(^|\/)AGENTS\.md$|^(?!scripts\/obsidian-second-brain\.mjs$)scripts\/.*\.mjs$/);
     assert.ok(
-      /^(package\.json|requirements\.txt|README\.md|LICENSE|NOTICE\.md|properties\.example\.json)$/.test(file)
-      || /^(\.claude-plugin|agents|docs|extensions|hooks|scripts|skills)\//.test(file),
+      /^(package\.json|requirements\.txt|README\.md|LICENSE|NOTICE\.md|plugin\.json|properties\.example\.json)$/.test(file)
+      || /^(\.claude-plugin|agents|docs|extensions|hooks|scripts|skills|src)\//.test(file),
       `unexpected npm resource: ${file}`,
     );
   }

@@ -48,7 +48,7 @@ try {
   assert.match(notes, /verify release tooling/);
   assert.match(notes, /Detailed features and limitations survive squash merging/);
   restoreEnvironment();
-  for (const file of ["package.json", ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", ".github/release-tools/release.mjs"]) {
+  for (const file of ["package.json", ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", "plugin.json", ".github/release-tools/release.mjs"]) {
     fs.mkdirSync(path.dirname(path.join(work, file)), { recursive: true });
     fs.copyFileSync(file, path.join(work, file));
   }
@@ -57,7 +57,7 @@ try {
       npm_config_ignore_scripts: "false", npm_config_dry_run: "false" },
     stdout: process.stdout, stderr: process.stderr, nextRelease: { version: "9.8.7" },
   });
-  for (const file of ["package.json", ".claude-plugin/plugin.json"]) {
+  for (const file of ["package.json", ".claude-plugin/plugin.json", "plugin.json"]) {
     assert.equal(JSON.parse(fs.readFileSync(path.join(work, file), "utf8")).version, "9.8.7");
   }
 } finally {

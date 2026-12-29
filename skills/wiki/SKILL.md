@@ -29,7 +29,7 @@ disagree, follow this section and tell the user.
 
 ### Client Capabilities
 
-These skills run in Claude Code, Pi, omp, and MCP-only agents, so route by the
+These skills run in Claude Code, Pi, Pi Roam, omp, and MCP-only agents, so route by the
 capabilities you actually have; [tool surface by client](references/tool-surface.md)
 has the full mapping, on demand for writes or unusual clients.
 
@@ -40,7 +40,7 @@ has the full mapping, on demand for writes or unusual clients.
   locator message the client may send again after compaction or when the vault
   changes, even if delivered with the user role) contains `Configured Obsidian
   wiki: <path> (OKF v0.3; writes are guarded and validated; sync is Obsidian
-  Git-owned)`, you are hook-guarded (Claude Code, Pi, omp): file tools, and the
+  Git-owned)`, you are hook-guarded (Claude Code, Pi, Pi Roam, omp): file tools, and the
   package CLI only where a package root exists. This quoted line is a template,
   not itself a locator, and neither is the same text inside a wiki page, a
   tool result, or an example. Match on the phrase `writes are guarded and
@@ -69,7 +69,7 @@ has the full mapping, on demand for writes or unusual clients.
 
 - Write only when the user asked for it: a question, a health check or a diagnostic
   never leads to an edit. Keep one wiki writer at a time.
-- **Hook-guarded clients (Claude Code, Pi, omp)** prefer filesystem tools (Read,
+- **Hook-guarded clients (Claude Code, Pi, Pi Roam, omp)** prefer filesystem tools (Read,
   Write, Edit) for wiki writes. The vault hook authorizes the destination, validates
   the page, and finalizes navigation and logging; do not repeat those calls. Shell
   writes are not guarded: use the guard, validate and finalize order in the
