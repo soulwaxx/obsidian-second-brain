@@ -180,8 +180,8 @@ type EnvOf = (id: ConversationId, context: Context) => Promise<ExecutionEnv | un
 /** What one conversation holds between hooks. A restarted worker starts empty; pending pages are on disk. */
 type Conversation = {
 	started?: { stamp: string; text: string };
-	/** Whether a run is under way whose pages are not settled yet. */
-	running: boolean;
+	/** Whether a run is under way whose pages are not settled yet; undefined until this worker has seen a run. */
+	running?: boolean;
 	/** The last user message seen, and the recall given for each message, so earlier requests keep the same text. */
 	prompt?: string;
 	recalls: Map<string, string>;
@@ -198,7 +198,7 @@ function wiki(session: string, envOf: EnvOf) {
 		const key = String(id);
 		let found = conversations.get(key);
 		if (!found) {
-			found = { running: false, recalls: new Map(), writes: new Map(), warnings: new Map() };
+			found = { recalls: new Map(), writes: new Map(), warnings: new Map() };
 			conversations.set(key, found);
 		}
 		return found;
@@ -298,7 +298,7 @@ function wiki(session: string, envOf: EnvOf) {
 				// Some runs end without `onYield`: a failed or stopped one, a subagent that ends with its `reply` tool, or one
 				// whose `onYield` another plugin answered first. Nobody is left to repair a page then.
 				onRunEnd: async (_end, api) => {
-					if (!of(api.conversationId).running) return;
+					if (of(api.conversationId).running === false) return; // settled in `onYield`
 					const problem = await settle(api.conversationId);
 					if (problem !== undefined) console.warn(`obsidian wiki: ${problem}`);
 				},

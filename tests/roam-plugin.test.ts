@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { after, afterEach, before, beforeEach, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/pi-roam/v1";
+import { stopConversation } from "@earendil-works/pi-roam/v1/worker/sessions";
 import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { OneThing } from "@earendil-works/pi-roam/v1/server";
 import { builtInPlugin, ids, TEST_MODEL_PROVIDER, type TestHarness, type TestServer, testHarness, testServer } from "@earendil-works/pi-roam/v1/testing";
@@ -13,7 +14,9 @@ import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi
 
 const WORK = process.env.OSB_TEST_WORK!;
 const PLUGIN = process.env.OSB_TEST_PLUGIN!;
-const vault = path.join(WORK, "vault");
+// A new one for every test: a run of the last test may still be settling its pages.
+let vault = "";
+let vaults = 0;
 const project = path.join(WORK, "project");
 const config = path.join(WORK, "properties.json");
 process.env.OBSIDIAN_AGENT_CONFIG = config;
@@ -35,7 +38,7 @@ before(async () => {
 });
 after(() => t?.close(context));
 beforeEach(async () => {
-	fs.rmSync(vault, { recursive: true, force: true });
+	vault = path.join(WORK, `vault-${process.pid}-${vaults++}`);
 	fs.mkdirSync(path.join(vault, "wiki/topic"), { recursive: true });
 	fs.writeFileSync(path.join(vault, ".gitignore"), ".vault-meta/\n");
 	for (let n = 0; n < 30; n++) fs.writeFileSync(page(`filler-${n}.md`), note(`Filler ${n}`, "Generic text shared by every page."));
@@ -108,7 +111,7 @@ it("gives the locator, the skills and the five read tools under their own names"
 	const answer = JSON.parse(result.text.slice(result.text.indexOf("{")));
 	assert.deepEqual(answer, { ok: true, first: "wiki/quokka.md", names: ["wiki_catalog", "wiki_doctor", "wiki_outline", "wiki_read", "wiki_search"] });
 	const section = h.sections().get("obsidian_wiki")!;
-	assert.match(section, /Configured Obsidian wiki: .*\/vault\/wiki \(OKF v0\.3; writes are guarded and validated/);
+	assert.match(section, /Configured Obsidian wiki: .*\/vault-[\d-]+\/wiki \(OKF v0\.3; writes are guarded and validated/);
 	const skills = [...section.matchAll(/<name>(.*?)<\/name><description>(.+?)<\/description><location>(.*?)<\/location>/gs)];
 	assert.deepEqual(skills.map(([, name]) => name), ["wiki", "wiki-query", "wiki-save", "wiki-ingest", "wiki-research", "wiki-health"]);
 	for (const [, name, description, file] of skills) assert.ok(description.length > 30 && fs.readFileSync(file, "utf8").includes(`name: ${name}`), name);
@@ -184,23 +187,29 @@ it("settles the pages of a run that failed before it answered", async () => {
 	// The model has no answer after the write, so the run ends without one and `onYield` never runs.
 	h.respond([fauxAssistantMessage([fauxToolCall("write", { path: page("cut.md"), content: note("Cut") })], { stopReason: "toolUse" })]);
 	assert.equal((await h.ask("Save.", context)).status, "unanswered");
-	for (let tries = 0; tries < 200 && !/cut\.md/.test(log()); tries++) await new Promise((resolve) => setTimeout(resolve, 50));
-	assert.match(log(), /cut\.md/);
+	await settled("cut.md");
 });
 
 const call = (tool: string, args: object) => fauxAssistantMessage([fauxToolCall(tool, args as never)], { stopReason: "toolUse" });
-const settled = async (name: string) => {
-	for (let tries = 0; tries < 200 && !log().includes(name); tries++) await new Promise((resolve) => setTimeout(resolve, 50));
-	assert.ok(log().includes(name), `${name} is in the log`);
+const pending = () => {
+	const state = path.join(vault, ".vault-meta/lifecycle/state.json");
+	return fs.existsSync(state) ? Object.keys(JSON.parse(fs.readFileSync(state, "utf8")).pending).length : 0;
 };
+const waitFor = async (what: string, done: () => boolean) => {
+	for (let tries = 0; tries < 400 && !done(); tries++) await new Promise((resolve) => setTimeout(resolve, 50));
+	assert.ok(done(), what);
+};
+/** The page is in the log and nothing waits to be finalized. */
+const settled = (name: string) => waitFor(`${name} is settled`, () => log().includes(name) && pending() === 0);
+const said = (message: { content: string | { text?: string }[] }) => (typeof message.content === "string" ? message.content : message.content.map((part) => part.text ?? "").join(""));
+const SPAWN = 'return await tools.pi__subagents__tools__spawn({ name: "helper", task: "helper task", once: true, schema: { type: "object", properties: { n: { type: "number" } }, required: ["n"] } });';
 
 it("checks and settles the writes of a subagent, which has no location of its own and ends with its reply tool", async () => {
 	const results: string[] = [];
-	h.respond(Array.from({ length: 14 }, () => (request: { messages: { role: string; content: string | { text?: string }[] }[] }) => {
-		const { content } = request.messages.findLast((message) => message.role !== "system")!;
-		const text = typeof content === "string" ? content : content.map((part) => part.text ?? "").join("");
+	h.respond(Array.from({ length: 14 }, () => (request: { messages: { role: string; content: string }[] }) => {
+		const text = said(request.messages.findLast((message) => message.role !== "system")!);
 		results.push(text);
-		if (/main task/.test(text)) return call("codemode", { code: 'return await tools.pi__subagents__tools__spawn({ name: "helper", task: "helper task", once: true, schema: { type: "object", properties: { n: { type: "number" } }, required: ["n"] } });' });
+		if (/main task/.test(text)) return call("codemode", { code: SPAWN });
 		if (/helper task/.test(text)) return call("write", { path: page("index.md"), content: "x" });
 		if (/middleware-owned|generated|reserved/i.test(text)) return call("write", { path: page("helper.md"), content: note("Helper") });
 		if (/Successfully wrote/.test(text)) return call("reply", { n: 1 });
@@ -210,6 +219,30 @@ it("checks and settles the writes of a subagent, which has no location of its ow
 	await settled("helper.md");
 	assert.ok(!results.some((text) => /could not tell which machine/.test(text)));
 	assert.doesNotMatch(fs.readFileSync(page("index.md"), "utf8"), /^x$/m);
+});
+
+it("settles a run that is stopped after its worker restarted, so that other clients can write", async () => {
+	let helping = false;
+	h.respond(Array.from({ length: 20 }, () => async (request: { messages: { role: string; content: string }[] }) => {
+		const users = request.messages.filter((message) => message.role === "user").map(said).join("\n");
+		const last = said(request.messages.findLast((message) => message.role !== "system")!);
+		if (/helper task/.test(users) && !/main task/.test(users)) {
+			helping = true;
+			await new Promise((resolve) => setTimeout(resolve, 20_000).unref()); // the main agent waits for this
+			return call("reply", { n: 1 });
+		}
+		if (/main task/.test(last)) return call("write", { path: page("stopped.md"), content: note("Stopped") });
+		if (/Successfully wrote/.test(last)) return call("codemode", { code: SPAWN });
+		return fauxAssistantMessage([fauxText("Done.")]);
+	}) as never);
+	h.ask("main task", context).catch(() => {}); // the restart ends this wait
+	await waitFor("the subagent works", () => helping && pending() === 1);
+	await h.restart(context);
+	await stopConversation(await h.harness(context), "1" as never, context);
+	await settled("stopped.md");
+	const other = spawnSync("bash", [path.join(PLUGIN, "hooks/wiki-session.sh"), "prewrite"], { encoding: "utf8", cwd: project,
+		input: JSON.stringify({ session_id: "another", tool_use_id: "t1", tool_name: "Write", tool_input: { file_path: page("other.md"), content: note("Other") } }) });
+	assert.equal(other.stdout + other.stderr, "", "another client may write");
 });
 
 it("keeps the shell snapshot of a run when a message arrives while the agent works", async () => {

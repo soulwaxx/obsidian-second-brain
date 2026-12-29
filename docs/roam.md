@@ -56,6 +56,9 @@ are refused.
   the vault, for example through a shared folder.
 - **Another plugin can change a write after the check.** Pi Roam runs the hooks of
   plugins in the order they were installed.
+- **One writer at a time.** After an agent has changed a wiki page, other agents,
+  its own subagents included, cannot change wiki pages until its run ends. This is
+  the same in Claude Code.
 - **One vault per server**, the one in the configuration. A workspace cannot choose
   another.
 - **The tools cannot be switched off one by one** in Pi Roam's settings.
