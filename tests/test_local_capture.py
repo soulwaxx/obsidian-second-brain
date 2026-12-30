@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from unittest import mock
 
@@ -62,6 +63,41 @@ class LocalCaptureTests(unittest.TestCase):
         repeated = MODULE.apply(self.vault, [self.source], self.config, reviewed["planHash"], ["wiki/topic.md"])
         self.assertTrue(repeated["noop"])
         self.assertEqual(payload.read_bytes(), self.source.read_bytes())
+
+    def test_linked_page_stored_nfd_is_found_by_either_spelling_and_recorded_as_stored(self):
+        stored = "wiki/Re\u0301sume\u0301/Cafe\u0301.md"  # NFD, as some drives and macOS tools store names
+        requested = unicodedata.normalize("NFC", stored)
+        page = self.vault / stored
+        page.parent.mkdir()
+        page.write_text("---\ntype: note\n---\n\n# Caf\u00e9\n", encoding="utf-8")
+
+        reviewed = MODULE.inspect(self.vault, [self.source], self.config, [requested])
+        self.assertEqual(reviewed["linkedPageHashes"], [MODULE.sha(page.read_bytes())])
+        self.assertEqual(MODULE.inspect(self.vault, [self.source], self.config, [stored])["planHash"], reviewed["planHash"])
+        self.assertEqual(MODULE.inspect(self.vault, [self.source], self.config, [requested, stored])["linkedPageCount"], 1)
+        MODULE.apply(self.vault, [self.source], self.config, reviewed["planHash"], [requested])
+        record = next((self.vault / ".raw/agent-captures").glob("*.md")).read_text(encoding="utf-8")
+        self.assertIn(f"[[{stored[:-3]}]]", record)
+        self.assertIn(f'"path":"{stored}"', record)
+        self.assertTrue(MODULE.inspect(self.vault, [self.source], self.config, [requested])["noop"])
+
+    def test_linked_page_normalization_match_still_refuses_case_collision_and_symlink(self):
+        (self.vault / "wiki/Cafe\u0301.md").write_text("# Caf\u00e9\n", encoding="utf-8")
+        with self.assertRaisesRegex(MODULE.CaptureError, "collision"):
+            MODULE.inspect(self.vault, [self.source], self.config, ["wiki/caf\u00e9.md"])
+        listdir = MODULE.os.listdir
+
+        def with_twin(path):  # only some filesystems can hold both spellings, so list the second one
+            names = listdir(path)
+            return names + ["Caf\u00e9.md"] if "Cafe\u0301.md" in names else names
+
+        with mock.patch.object(MODULE.os, "listdir", with_twin):
+            for spelling in ("wiki/Caf\u00e9.md", "wiki/Cafe\u0301.md"):
+                with self.subTest(spelling=ascii(spelling)), self.assertRaisesRegex(MODULE.CaptureError, "collision"):
+                    MODULE.inspect(self.vault, [self.source], self.config, [spelling])
+        (self.vault / "wiki/Li\u0301nk.md").symlink_to(self.page)
+        with self.assertRaisesRegex(MODULE.CaptureError, "symlink"):
+            MODULE.inspect(self.vault, [self.source], self.config, ["wiki/L\u00ednk.md"])
 
     def test_source_and_linked_page_drift_invalidate_review(self):
         source_review = MODULE.inspect(self.vault, [self.source], self.config, ["wiki/topic.md"])
