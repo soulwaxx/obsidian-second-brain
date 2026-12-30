@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -167,6 +168,14 @@ class ConflictCopyTests(Base):
                          ["wiki/sub/q (4).md", "wiki/x (1).md"])
         with mock.patch.object(DH.bm25_sources, "scan", side_effect=AssertionError("no directory walk")):
             self.assertEqual(DH.conflict_copy_pages(self.vault, ["wiki/x (1).md"]), ["wiki/x (1).md"])
+
+    def test_lifecycle_commands_run_without_the_middleware_folder(self):
+        package = self.root / "package"
+        shutil.copytree(Path(DH.__file__).parent, package / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        self.page("x.md")
+        result = subprocess.run([sys.executable, str(package / "scripts/wiki_lifecycle.py"), "pending", "--vault", str(self.vault)],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "clean"), result.stderr)
 
     def test_conflict_copy_pages_match_like_the_full_scan_on_an_exact_spelling_filesystem(self):
         self.page("Cafe\u0301.md")  # NFD base, NFC copy
