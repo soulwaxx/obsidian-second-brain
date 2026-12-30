@@ -130,6 +130,14 @@ leniently.
   other value fails validation and counts as `withdrawn`. Set, change or remove
   it only when the user asks. It is not access control or erasure: the file,
   Git history, backups and quoting pages still hold the content.
+- `x-page-id` — optional stable ID: 1–128 ASCII letters, digits, `.`, `_` or
+  `-`, starting with a letter or digit, and unique in the wiki. Validation
+  refuses a malformed ID; `maintenance` reports duplicates.
+- `x-evidence-dependencies` — optional list of the pages or ledger sources this
+  page's evidence depends on. Each entry is `{page: wiki/...md}` with optional
+  `pageId` and `hash`, or `{source: source-...}`. A bare path is invalid.
+  Validation refuses a malformed list, because one invalid list stops the
+  evidence reports for the whole wiki.
 
 **Timestamps.** `generated.at`, `verified[].at`, `stale_after`,
 `sources[].last_modified`, and `usage_window.from`/`to` take a date-only value

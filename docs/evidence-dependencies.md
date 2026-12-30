@@ -20,6 +20,9 @@ repeated paths, page IDs or source IDs, unknown fields, and malformed values
 are rejected. Path length and depth are bounded by the wiki catalog limits.
 Parsing checks syntax only: it does not prove that a page or ledger record exists,
 that an ID or hash matches, or that a dependency is accurate or complete.
+Checked page writes refuse a malformed declaration. One written another way stops
+impact, neighbors and premises until it is repaired; [maintenance](maintenance.md#page-ids-and-evidence-dependencies)
+names the page.
 
 These are **evidence** edges, not ordinary wiki links, generated navigation,
 `related` metadata, or implied by citation text. A link does not create an

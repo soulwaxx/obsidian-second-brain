@@ -291,7 +291,7 @@ def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str
             if config_differences:
                 writes[str(config)] = {"content": json.dumps(migrated, indent=2) + "\n",
                                        "preimage": config.read_text(encoding="utf-8")}
-            config_status = {"configuredForVault": True, "migration": True}
+            config_status = {"configuredForVault": True, "migration": bool(config_differences)}
     elif configure:
         config_differences = {"vaultPath": {"from": "<missing>", "to": str(vault)}}
         if sync_owner in EXTERNAL_OWNERS:
@@ -447,7 +447,7 @@ def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str
         external_plan["syncOwner"] = {
             "owner": owner["effective"],
             "from": owner["stored"] if owner["stored"] else "<no config>",
-            "configUpdated": configure,
+            "configUpdated": str(config) in writes,
             "stateDirectory": str(owner["root"]),
             "marker": str(owner["root"] / state_layout.MARKER_NAME),
             "markerAction": owner["markerAction"]}

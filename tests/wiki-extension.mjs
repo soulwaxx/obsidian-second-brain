@@ -1069,7 +1069,7 @@ try {
     assert.ok(line.length < 200, `${label}: hint stays short`);
     const guide = content.split("\n").at(-1);
     assert.match(guide, /^wiki_read requires page, expectedHash and exactly one of section or start\/end\./);
-    assert.match(guide, /search or recall readRef unchanged/);
+    assert.match(guide, /fields of a search or recall readRef as separate arguments, unchanged/);
     assert.ok(guide.includes("wiki_outline({page}) then wiki_read({page, expectedHash: payload.sourceHash, section: payload.entries[i].id})"));
     assert.match(guide, /maxChars <= 12000/);
     assert.equal(content, `${hintBaseline.content}\n${line}\n${guide}`, `${label}: only discovery and read guidance follow the unchanged toc`);

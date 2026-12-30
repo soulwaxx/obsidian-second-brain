@@ -204,7 +204,7 @@
         "idempotentHint": true,
         "openWorldHint": false
       },
-      "description": "wiki_read requires page, expectedHash and exactly one of section or start/end. Pass a search or recall readRef unchanged, or call wiki_outline({page}) then wiki_read({page, expectedHash: payload.sourceHash, section: payload.entries[i].id}) using the outline payload. maxChars <= 12000. Reads a bounded raw or current-projected span from one visible wiki Markdown page. For section, use an entry id from wiki_outline, not a heading title; continuation never extends the original selection.",
+      "description": "wiki_read requires page, expectedHash and exactly one of section or start/end. Pass the fields of a search or recall readRef as separate arguments, unchanged (there is no readRef argument), or call wiki_outline({page}) then wiki_read({page, expectedHash: payload.sourceHash, section: payload.entries[i].id}) using the outline payload. maxChars <= 12000. Reads a bounded raw or current-projected span from one visible wiki Markdown page. For section, use an entry id from wiki_outline, not a heading title; continuation never extends the original selection.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -392,7 +392,8 @@
             "enum": [
               "consolidation",
               "hub",
-              "relationship"
+              "relationship",
+              "evidence"
             ]
           },
           "severity": {

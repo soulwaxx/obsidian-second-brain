@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const configPath = path.resolve(resolveHome(process.env.OBSIDIAN_AGENT_CONFIG?.trim()) || path.join(os.homedir(), ".config/obsidian-second-brain/properties.json"));
 type Config = { vaultPath?: string | null; features?: { guard?: boolean | null; retrievalRefresh?: boolean | null } };
-const readGuide = "wiki_read requires page, expectedHash and exactly one of section or start/end. Pass a search or recall readRef unchanged, or call wiki_outline({page}) then wiki_read({page, expectedHash: payload.sourceHash, section: payload.entries[i].id}) using the outline payload. maxChars <= 12000.";
+const readGuide = "wiki_read requires page, expectedHash and exactly one of section or start/end. Pass the fields of a search or recall readRef as separate arguments, unchanged (there is no readRef argument), or call wiki_outline({page}) then wiki_read({page, expectedHash: payload.sourceHash, section: payload.entries[i].id}) using the outline payload. maxChars <= 12000.";
 
 type PiToolSettings = { toolExposure: "direct" | "codemode" | "deferred"; error: string | null };
 type PiDoctorSettings = PiToolSettings & { runtimeToolExposure?: PiToolSettings["toolExposure"]; runtimeFallback?: "indirect-tools-inactive" | null };
@@ -597,7 +597,7 @@ export default async function (pi: ExtensionAPI) {
 				: active.includes("tool_search")
 					? "Wiki read tools: `wiki_search`, `wiki_catalog`, `wiki_outline`, `wiki_read`, `wiki_doctor`; load them with `tool_search` (query \"wiki search\")."
 					: "";
-			locator = "Obsidian wiki locator (load wiki/WIKI.md and relevant wiki/index.md only when this task needs the wiki):\n\n" + toc + (hint ? `\n${hint}\n${readGuide}` : "");
+			locator = "Obsidian wiki locator (load wiki/WIKI.md when present and relevant wiki/index.md only when this task needs the wiki):\n\n" + toc + (hint ? `\n${hint}\n${readGuide}` : "");
 		}
 		const prompt = "prompt" in event ? event.prompt : undefined;
 		const recall = autoRecallEnabled && typeof prompt === "string" && prompt.trim() ? await runRecall(prompt, ctx.cwd, knownVault) : "";

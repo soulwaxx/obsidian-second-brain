@@ -475,6 +475,11 @@ class HybridDefaultTests(Base):
         self.write_config(self.semantic(ollamaUrl="http://127.0.0.1:9"))
         down = self.search("alpha")
         self.assertEqual((down["fallback"], down["fallbackReason"]), ("bm25", "endpoint-unavailable"))
+        requests = Ollama.tags_requests + len(Ollama.embeds)
+        remote = self.search("alpha", "--hybrid", "--ollama-url", "http://example.com:11434")
+        self.assertEqual((remote["fallback"], remote["fallbackReason"]), ("bm25", "invalid-endpoint"))
+        self.assertIsNotNone(remote["semanticCoverage"])
+        self.assertEqual(Ollama.tags_requests + len(Ollama.embeds), requests)
         self.write_config(self.semantic(queryTimeout=0.3))
         Ollama.tags_stall = 1.5
         started = time.monotonic()

@@ -106,6 +106,26 @@ class SyncOwnerSetupTests(unittest.TestCase):
         # Scaffold-only never creates a config, so it needs no owner.
         self.assertEqual(self.cli()[0].returncode, 0)
 
+    def test_preview_is_judged_for_the_requested_owner(self):
+        (self.vault / "wiki").mkdir(parents=True)
+        (self.vault / "wiki/index.md").write_text("# Files\n")
+        for owner in ("none", "external"):
+            output = self.preview("--configure", "--sync-owner", owner)
+            workflow = next(stage for stage in output["readiness"]["stages"] if stage["name"] == "workflow")
+            self.assertEqual((workflow["syncOwner"], workflow["reason"]), (owner, "config-missing"))
+            self.assertNotIn("obsidian-git", json.dumps(output["readiness"]))
+            action = output["nextActions"][0]
+            self.assertEqual((action["code"], action["manual"], action["argv"][-2:]), ("preview-configure", False, ["--sync-owner", owner]))
+
+    def test_an_unchanged_configure_reports_no_update(self):
+        first = self.preview("--configure", "--sync-owner", "none")["plan"]
+        self.assertTrue(first["syncOwner"]["configUpdated"])
+        self.apply("--configure", "--sync-owner", "none")
+        again = self.preview("--configure")["plan"]
+        self.assertEqual((again["writes"], again["syncOwner"]["configUpdated"], again["configStatus"]["migration"]), ([], False, False))
+        changed = self.preview("--configure", "--sync-owner", "external")["plan"]
+        self.assertEqual((changed["syncOwner"]["configUpdated"], changed["configStatus"]["migration"]), (True, True))
+
     def test_existing_config_keeps_its_value_and_never_gains_the_key(self):
         self.vault.mkdir()
         plugin = self.vault / ".obsidian/plugins/obsidian-git"

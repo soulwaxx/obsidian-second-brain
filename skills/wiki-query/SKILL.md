@@ -21,7 +21,7 @@ For an existing-knowledge question:
 
 1. Use the read-only `wiki_*` tools, starting with `wiki_search`. If Pi does not list them, discover them through `codemode` or `tool_search`. For exact metadata, use the search filters in the tool surface.
 2. If search fails or misses, use `wiki_catalog` for paths independent of indexes: narrow its directory `prefix` and follow its snapshot continuation. A catalog failure is not proof of absence.
-3. Read the best candidates with `wiki_outline` and `wiki_read`, or pass a result's `readRef` unchanged. Read sections, not whole pages. If a read returns `page-withdrawn`, report that and do not open the page another way.
+3. Read the best candidates with `wiki_outline` and `wiki_read`, or pass the fields of a result's `readRef` to `wiki_read` as separate arguments, unchanged. Read sections, not whole pages. If a read returns `page-withdrawn`, report that and do not open the page another way.
 4. Answer with the wiki paths you used, and separate facts from inference.
 
 When the tools cannot be reached, the contract says who may use the package-relative launcher procedure ([CLI launcher](../wiki/references/cli-launcher.md)). Search and reads change nothing; do not modify the wiki unless filing was explicitly requested.

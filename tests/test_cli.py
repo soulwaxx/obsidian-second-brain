@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -39,6 +40,28 @@ class CliTests(unittest.TestCase):
             [sys.executable, str(CLI), *args], cwd=cwd or self.root,
             env=self.env, text=True, capture_output=True,
         )
+
+    def test_help_names_every_command(self):
+        tools = json.loads((ROOT / "scripts/wiki-tools.json").read_text(encoding="utf-8"))
+        commands = [c for tool in tools["tools"] for c in tool["cli"]] + [c for entry in tools["cliOnly"] for c in entry["commands"]]
+        shown = self.run_cli("--help").stdout
+        for command in {name.split()[0] for name in commands} | {"mcp"}:
+            self.assertRegex(shown, rf"(?<![\w-]){re.escape(command)}(?![\w-])")
+        epilog = shown.split("commands with their own options")[1]
+        for command in ("maintenance", "evidence", "changes", "review", "source-review", "export", "okf-upgrade"):
+            self.assertRegex(epilog, rf"(?m)^  {command} ")
+
+    def test_search_limit_never_claims_that_nothing_matches(self):
+        self.assertEqual(self.run_cli("build").returncode, 0)
+        negative = self.run_cli("search", "espresso", "--limit", "-3", "--json")
+        self.assertEqual((negative.returncode, json.loads(negative.stdout)["code"]), (2, "invalid-arguments"))
+        none = json.loads(self.run_cli("search", "espresso", "--limit", "0", "--json").stdout)
+        self.assertEqual((none["results"], none["reason"]), ([], "limit is 0, so no results were requested"))
+        missed = json.loads(self.run_cli("search", "zzzabsent", "--json").stdout)
+        self.assertIn("no indexed matches", missed["reason"])
+        for limit in ("1", "1000"):
+            found = json.loads(self.run_cli("search", "espresso", "--limit", limit, "--json").stdout)
+            self.assertEqual([item["path"] for item in found["results"]], ["wiki/coffee.md"])
 
     def test_doctor_json_is_read_only_and_reports_ready_state(self):
         before = sorted(str(path.relative_to(self.vault)) for path in self.vault.rglob("*"))

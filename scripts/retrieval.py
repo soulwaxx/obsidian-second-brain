@@ -179,7 +179,7 @@ def _valid_semantic_pages(vault, model, endpoint, timeout, coverage=None, prompt
     When ``coverage`` is a dict it is filled with the page counts of ``_coverage``. ``prompt`` is the prompt
     profile the caller embeds queries with (its digest is part of the cache namespace). A ``status`` dict
     receives ``model``/``prompt`` (the identity actually used to verify and to embed the query), ``reason``
-    when nothing is usable (``cache-missing``, ``timeout``, ``endpoint-unavailable``, ``model-unverified``,
+    when nothing is usable (``cache-missing``, ``timeout``, ``invalid-endpoint``, ``endpoint-unavailable``, ``model-unverified``,
     ``cache-incompatible``) and ``serving`` when ``follow_cache`` switched to the cache's own identity
     because it was built for another model or profile (a pending migration keeps the old vectors in use)."""
     chunk_module = _chunk_module()
@@ -214,6 +214,10 @@ def _valid_semantic_pages(vault, model, endpoint, timeout, coverage=None, prompt
     status.update({"model": model, "prompt": prompt})
     try:
         endpoint = chunk_module.local_endpoint(endpoint)
+    except ValueError:
+        status["reason"] = "invalid-endpoint"
+        return report({}, cache["pages"])
+    try:
         why = {}
         model_digest = chunk_module.model_digest(endpoint, model, timeout=timeout, why=why)
     except Exception:

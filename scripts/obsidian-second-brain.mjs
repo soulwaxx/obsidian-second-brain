@@ -278,7 +278,7 @@ function serveMcp() {
         if (!statSync(vault).isDirectory()) return done(null);
         // Paths are quoted so a directory name with newlines cannot inject instruction text.
         done(`Configured Obsidian wiki: ${JSON.stringify(`${vault}/wiki`)} (OKF v0.3; selected integration config: ${JSON.stringify(configPath)}). `
-          + "Load wiki/WIKI.md and the relevant wiki/index.md only when a task needs the wiki; call wiki_doctor for readiness state. ");
+          + "Load wiki/WIKI.md (when present) and the relevant wiki/index.md only when a task needs the wiki; call wiki_doctor for readiness state. ");
       } catch { done(null); }
     });
   });

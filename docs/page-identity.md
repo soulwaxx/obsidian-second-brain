@@ -5,6 +5,8 @@ title, and contents. An ID is 1–128 ASCII characters: the first must be a
 letter or digit, and the rest may also contain `.`, `_`, or `-`. IDs are
 case-sensitive and must be unique across the scanned wiki. The package does
 not assign IDs, infer them from names, or rewrite pages or dependencies.
+Checked page writes refuse a malformed ID but do not check uniqueness;
+[maintenance](maintenance.md#page-ids-and-evidence-dependencies) reports both.
 
 ## Look up a page
 
