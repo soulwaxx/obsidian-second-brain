@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { after, afterEach, before, beforeEach, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/pi-roam/v1";
@@ -18,7 +19,8 @@ const PLUGIN = process.env.OSB_TEST_PLUGIN!;
 let vault = "";
 let vaults = 0;
 const project = path.join(WORK, "project");
-const config = path.join(WORK, "properties.json");
+// HOME is a temporary directory and the server runs in WORK (tests/roam-plugin.mjs).
+const config = path.join(os.homedir(), "properties.json");
 process.env.OBSIDIAN_AGENT_CONFIG = config;
 const note = (title: string, body = "") => `---\ntype: note\n---\n# ${title}\n\n${body}\n`;
 const page = (name: string) => path.join(vault, "wiki", name);
@@ -182,6 +184,67 @@ it("does nothing without a configuration, and refuses wiki writes with an invali
 	assert.ok(refused.isError);
 	assert.equal(fs.existsSync(page("refused.md")), false);
 });
+
+/** Runs `body` with these variables in the environment of the Pi Roam server. */
+async function withEnv(values: Record<string, string>, body: () => Promise<void>) {
+	const saved = Object.keys(values).map((name) => [name, process.env[name]] as const);
+	Object.assign(process.env, values);
+	try {
+		await body();
+	} finally {
+		for (const [name, value] of saved) {
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+		}
+	}
+}
+/** The wiki is announced and readable, `index.md` is refused and left alone, and a page is finalized. */
+async function guarded() {
+	const [refused, saved, found] = await turn("Write.", ["write", { path: page("index.md"), content: "x" }], ["write", { path: page("saved.md"), content: note("Saved") }],
+		["codemode", { code: 'return (await tools.wiki_search({ query: "quokka gateway" })).ok;' }]);
+	assert.match(h.sections().get("obsidian_wiki") ?? "", /Configured Obsidian wiki: /);
+	assert.ok(refused.isError, refused.text);
+	assert.notEqual(fs.existsSync(page("index.md")) && fs.readFileSync(page("index.md"), "utf8"), "x");
+	assert.equal(saved.isError, false, saved.text);
+	assert.match(log(), /saved\.md/);
+	assert.match(found.text, /true$/);
+}
+const underHome = (file: string) => `~/${path.relative(os.homedir(), file)}`;
+const serverRelative = (file: string) => path.relative(process.cwd(), file);
+
+for (const [form, written] of [["absolute", () => config], ["relative to the server", () => serverRelative(config)], ["under ~", () => underHome(config)]] as const) {
+	it(`guards the wiki with a configuration path that is ${form}`, () => withEnv({ OBSIDIAN_AGENT_CONFIG: written() }, guarded));
+}
+
+it("takes a blank configuration path as the default one", async () => {
+	assert.ok(os.homedir().startsWith(WORK));
+	const standard = path.join(os.homedir(), ".config/obsidian-second-brain/properties.json");
+	fs.mkdirSync(path.dirname(standard), { recursive: true });
+	fs.renameSync(config, standard);
+	try {
+		await withEnv({ OBSIDIAN_AGENT_CONFIG: "  " }, guarded);
+	} finally {
+		fs.rmSync(standard);
+	}
+});
+
+it("stays off without a configuration, however its path is written", async () => {
+	select(null);
+	await withEnv({ OBSIDIAN_AGENT_CONFIG: underHome(config) }, async () => {
+		const [free] = await turn("Write.", ["write", { path: page("index.md"), content: "x" }]);
+		assert.equal(free.isError, false, free.text);
+		assert.equal(h.sections().has("obsidian_wiki"), false);
+	});
+});
+
+it("takes a blank vault override as unset", () => withEnv({ OBSIDIAN_VAULT_PATH: "  " }, guarded));
+
+for (const [form, written] of [["absolute", (dir: string) => dir], ["relative to the server", serverRelative], ["under ~", underHome]] as const) {
+	it(`guards the vault of an override that is ${form}`, async () => {
+		select({ vaultPath: null });
+		await withEnv({ OBSIDIAN_VAULT_PATH: written(vault) }, guarded);
+	});
+}
 
 it("settles the pages of a run that failed before it answered", async () => {
 	// The model has no answer after the write, so the run ends without one and `onYield` never runs.

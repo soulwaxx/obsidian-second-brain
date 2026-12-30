@@ -38,6 +38,19 @@ const TIMEOUTS = { start: 10, recall: 5, prewrite: 10, "finalize-read": 30, "bas
 type HookName = keyof typeof TIMEOUTS;
 type Json = Record<string, unknown>;
 
+/**
+ * A path from the server's environment as one absolute path, so that the programs started here, which run in other
+ * directories, mean the same file; "" when blank.
+ */
+function selectedPath(value: string | undefined): string {
+	const text = value?.trim() ?? "";
+	if (!text) return "";
+	return path.resolve(text === "~" || text.startsWith("~/") ? os.homedir() + text.slice(1) : text);
+}
+
+const configFile = () =>
+	selectedPath(process.env.OBSIDIAN_AGENT_CONFIG) || path.join(os.homedir(), ".config/obsidian-second-brain/properties.json");
+
 /** Run a program with `input` on stdin, bounded in time and output; its process group ends with it. */
 function run(command: string, args: string[], input: string, seconds: number, cwd: string, signal?: AbortSignal) {
 	return new Promise<{ output: string; error?: string }>((resolve) => {
@@ -48,7 +61,12 @@ function run(command: string, args: string[], input: string, seconds: number, cw
 			cwd,
 			detached: true,
 			stdio: ["pipe", "pipe", "pipe"],
-			env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+			env: {
+				...process.env,
+				PYTHONDONTWRITEBYTECODE: "1",
+				OBSIDIAN_AGENT_CONFIG: configFile(),
+				OBSIDIAN_VAULT_PATH: selectedPath(process.env.OBSIDIAN_VAULT_PATH),
+			},
 		});
 		const stop = (reason: string) => {
 			failure ||= reason;
@@ -96,9 +114,6 @@ async function lifecycle(name: HookName, event: Json, cwd = os.homedir()) {
 	}
 	return { output: output.trim(), error, answer, specific: (answer.hookSpecificOutput ?? {}) as Json };
 }
-
-const configFile = () =>
-	process.env.OBSIDIAN_AGENT_CONFIG?.trim() || path.join(os.homedir(), ".config/obsidian-second-brain/properties.json");
 
 /** Changes when the selected configuration does; undefined while nothing is configured, which turns the hooks off. */
 function configStamp(): string | undefined {
