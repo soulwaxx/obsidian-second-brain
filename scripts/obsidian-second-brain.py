@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only doctor and search commands for an Obsidian second-brain vault."""
+"""Search, read, check and set up an Obsidian second-brain vault; commands that write need a reviewed plan or an explicit request."""
 from __future__ import annotations
 
 import argparse
@@ -293,12 +293,17 @@ def public_doctor(checks: dict[str, Any], client: str, config: dict[str, Any] | 
     return checks
 
 
+SERVICE_NOT_PROBED = "the loopback embedding service is not probed"
+
+
 def add_semantic_probe(output: dict[str, Any], url: str, model: str, timeout: float) -> None:
     """Opt-in (`doctor --probe-semantic`): one bounded loopback embedding request. Default doctor never calls it."""
     chunks = load_source("wiki_cli_semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
     probe = chunks.probe_model(url, model, timeout)
     capability = output["capabilities"]["semanticRerank"]
     capability["probe"] = probe
+    if probe["loads"] and capability["reason"] == "service-not-probed":
+        capability.update({"reason": None, "detail": capability["detail"].replace(SERVICE_NOT_PROBED, "the loopback embedding service answered this probe")})
     # A refused endpoint says nothing about the model; only an embed or load failure relabels the state.
     if not probe["loads"] and probe["code"] != "invalid-endpoint" and capability["state"] in {"supported", "stale"}:
         capability.update({"state": "unavailable", "reason": "model-load-failed",
@@ -465,18 +470,22 @@ def _git_worktree_root(vault: Path) -> bool:
         return False
 
 
-def _configure_new_config(python: str, cli: str, vault: Path | None, env: dict[str, str]) -> dict[str, Any]:
+def _configure_new_config(python: str, cli: str, vault: Path | None, env: dict[str, str], sync_owner: str) -> dict[str, Any]:
     """The preview for a missing config: a new config needs an explicit ``--sync-owner`` (``sync-owner-required``).
 
     A Git worktree root with a ready Obsidian Git plugin is the Obsidian Git workflow, so that owner is filled in.
     Anything else is the user's choice (``external`` and ``none`` keep state outside the vault), so the action is
-    manual and its argv stops at ``--sync-owner`` with the options in ``choices``.
+    manual and its argv stops at ``--sync-owner`` with the options in ``choices``. A setup preview that already
+    names ``external`` or ``none`` keeps that choice.
     """
     code, anchor = "preview-configure", "4-preview-the-configuration-profile"
     argv = [python, cli, "setup", "--vault", str(vault), "--configure", "--sync-owner"]
-    if vault is not None and _git_worktree_root(vault) and not obsidian_git_diagnostics(vault):
+    chosen = sync_owner if sync_owner in EXTERNAL_SYNC_OWNERS else None
+    if not chosen and vault is not None and _git_worktree_root(vault) and not obsidian_git_diagnostics(vault):
+        chosen = "obsidian-git"
+    if chosen:
         return _action(code, "Preview the reviewed configuration plan for the selected vault; apply only its reviewed plan hash.",
-                       anchor, [*argv, "obsidian-git"], env=env)
+                       anchor, [*argv, chosen], env=env)
     return _action(code, "A new config needs an explicit sync owner: choose obsidian-git, external or none, add it after --sync-owner, "
                          "then preview; apply only its reviewed plan hash.", anchor, argv, env=env, manual=True,
                    choices=list(SYNC_OWNERS))
@@ -497,7 +506,7 @@ def _next_actions(reason: str, vault: Path | None, config_file: Path, sync_owner
     build = _action("build-index", "Rebuild the derived BM25 cache after reviewing pending changes (explicit, derived-state write).",
                     "local-retrieval", [python, str(PACKAGE_ROOT / "scripts/obsidian-second-brain.py"), "build", "--vault", str(vault)],
                     mutates=True, review=True)
-    new_config = _configure_new_config(python, cli, vault, env) if reason == "config-missing" else None  # runs git, so only when needed
+    new_config = _configure_new_config(python, cli, vault, env, sync_owner) if reason == "config-missing" else None  # runs git, so only when needed
     actions = {
         "python-unsupported": [_action("select-python", "Select a Python 3.14+ environment for both clients.", "1-prepare-tools-and-select-paths", manual=True)],
         "pyyaml-missing": [_action("install-requirements", "Install the shipped requirements into this Python environment.",
@@ -765,7 +774,7 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
                                    f"{coverage['missing']} not indexed); the rest is BM25-only in --hybrid; rebuild with build --semantic-chunks",
                                    "semanticRerank", coverage=coverage)
         else:
-            detail = "cache present; the loopback embedding service is not probed; --hybrid keeps BM25 results on failure"
+            detail = f"cache present; {SERVICE_NOT_PROBED}; --hybrid keeps BM25 results on failure"
             semantic = _capability("supported", "service-not-probed",
                                    detail if coverage else f"{COVERAGE_UNKNOWN_DETAIL if measured else COVERAGE_SKIPPED_DETAIL}; {detail}",
                                    "semanticRerank", coverage=coverage)
@@ -947,6 +956,9 @@ def setup(vault_arg: str, configure: bool, apply: bool, confirm: str | None, syn
         except (OSError, ValueError) as exc:
             raise SetupError(getattr(exc, "code", "setup-refused"), str(exc)) from exc
     config, error = load_config(config_file)
+    if configure and not apply and not error and sync_owner in EXTERNAL_SYNC_OWNERS:
+        # Judge the previewed owner: the Obsidian Git checks of the current one do not apply to it.
+        config = {**(config or {}), "sync": {**((config or {}).get("sync") or {}), "owner": sync_owner}}
     readiness = dict(doctor(config_file, config, error, vault)["readiness"])
     next_actions = readiness.pop("nextActions")
     return {"operation": "setup", "phase": "configure" if configure else "scaffold",
@@ -1319,7 +1331,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
         if _recall_snapshot is not None:
             _recall_snapshot.update({"index": index, "identity": index_identity, "data": data})
         response.update({"results": safe, "fallback": ("hybrid" if use_hybrid else "bm25") if safe else "navigation",
-                         "freshness": freshness_state, "reason": None if safe else "no indexed matches; use wiki/index.md navigation"})
+                         "freshness": freshness_state, "reason": None if safe else "no indexed matches; use wiki/index.md navigation" if result_limit else "limit is 0, so no results were requested"})
         if semantic_error:
             response["semanticError"] = semantic_error
         if not use_hybrid:
@@ -1377,6 +1389,20 @@ def recall_terminal_item(vault, query, source_item, snapshot, budget):
     start, end = lines[line_start - 1][0], lines[line_end - 1][1]
     return {'path': page, 'lineStart': line_start, 'lineEnd': line_end, 'excerpt': excerpt,
             '_recallArchive': assessment.get('archive', False), 'readRef': {'page': page, 'expectedHash': digest, 'view': 'current', 'start': start, 'end': end}}
+
+
+# Commands that main() hands to their own parser before the shared one is built.
+COMMANDS_HELP = """commands with their own options (COMMAND --help):
+  connect        wire another agent to the wiki
+  index-adopt    adopt an existing generated index
+  maintenance    advisory structural report
+  evidence       reports on page IDs, dependencies and ledger claims
+  changes        checkpoints and the pages changed since one
+  review         advisory suggestions and their inbox
+  source-review  guide through one source review
+  export         copy selected pages to a new directory
+  okf-upgrade    migrate the wiki to a newer OKF version
+  mcp            start the stdio MCP server"""
 
 
 def main() -> int:
@@ -1462,13 +1488,13 @@ def main() -> int:
         # `okf-upgrade` (CLI only: no MCP or Pi tool) has its own options and mutually exclusive modes.
         return load_source("wiki_cli_okf_upgrade", str(Path(__file__).with_name("okf_upgrade.py"))).main(
             sys.argv[2:], config_path=config_path, resolve_vault=resolve_vault, load_config=load_config)
-    parser = CliParser(description=__doc__, epilog="mcp: start the stdio MCP server (mcp --help for options)")
+    parser = CliParser(description=__doc__, epilog=COMMANDS_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=("connect", "index-adopt", "setup", "doctor", "search", "read", "outline", "catalog", "build", "evidence-report", "batch-inspect", "batch-apply", "batch-recover", "batch-rollback", "capture-inspect", "capture-apply", "observe-inspect", "observe-apply", "baseline-inspect", "baseline-apply", "source-history", "source-check", "source-record"))
     parser.add_argument("query", nargs="?", help="search terms (required for search)")
     parser.add_argument("--vault", help="explicit vault root; overrides OBSIDIAN_VAULT_PATH and config")
     parser.add_argument("--config", help="config JSON path (default: OBSIDIAN_AGENT_CONFIG or standard user config)")
     parser.add_argument("--json", action="store_true", help="print machine-readable JSON")
-    parser.add_argument("--limit", type=int, default=10, help="maximum search results or outline entries (outline: 1–100)")
+    parser.add_argument("--limit", type=int, default=10, help="maximum search results (0–100; a larger value returns 100) or outline entries (outline: 1–100)")
     parser.add_argument("--offset", type=int, default=0, help="outline or catalog entry offset")
     parser.add_argument("--prefix", help="catalog: exact wiki-relative directory prefix (default: wiki)")
     parser.add_argument("--expected-snapshot", help="catalog: snapshot token for a paginated continuation")
@@ -1791,6 +1817,8 @@ def main() -> int:
                             raise source_module.SourceBaselineError("approval hash does not bind current selection, root mapping, config, or ledger plan")
                         result = batch_module.apply(vault, bundle, config_file, reviewed["planHash"], "wiki-ledger",
                                                     cli_binding=approval_binding, cli_plan_hash=outer_hash)
+                        # Name the hash the user approved, not the inner ledger plan it binds.
+                        result = {**result, "planHash": outer_hash}
             print(json.dumps(result, ensure_ascii=False, sort_keys=True))
             return 0
         except (OSError, UnicodeError, ValueError, json.JSONDecodeError,
@@ -1862,6 +1890,8 @@ def main() -> int:
             return fail(str(exc))
     if args.command == "search" and not args.query:
         parser.error("search requires query terms")
+    if args.command == "search" and args.limit < 0:
+        parser.error("search --limit must not be negative")
     if args.command != "search" and args.query is not None:
         parser.error(f"{args.command} does not accept query terms")
     if args.semantic_chunks and args.command != "build":

@@ -9,7 +9,7 @@ obsidian-second-brain maintenance --page wiki/concepts/example.md
 obsidian-second-brain maintenance --json --limit 20 --offset 20 --expected-snapshot SNAPSHOT
 ```
 
-Filters combine with AND: `--page` is an exact vault-relative page, `--scope` a canonical directory prefix, `--type` is `consolidation`, `hub`, or `relationship`, and `--severity` is `info` or `warning`. Results are sorted deterministically. JSON reports `findings`, `total`, `snapshot` and a `continuation` with the next offset and expected snapshot. Keep the same filters when continuing. The snapshot binds the vault, source contents, filters and findings; any change refuses the continuation rather than returning a mixed report. Start over after a change. Limit is 1–100 (default 10).
+Filters combine with AND: `--page` is an exact vault-relative page, `--scope` a canonical directory prefix, `--type` is `consolidation`, `hub`, `relationship`, or `evidence`, and `--severity` is `info` or `warning`. Results are sorted deterministically. JSON reports `findings`, `total`, `snapshot` and a `continuation` with the next offset and expected snapshot. Keep the same filters when continuing. The snapshot binds the vault, source contents, filters and findings; any change refuses the continuation rather than returning a mixed report. Start over after a change. Limit is 1–100 (default 10).
 
 The scan refuses rather than returning partial results above 1,000 pages, 256 KiB per page, 16 MiB total source reads (including verification), 10,000 findings, or the catalog's directory and path limits. Hidden, reserved, ambiguous, symlinked and hardlinked pages are not visible. Link targets are visible Markdown pages and [verified generated indexes](#links-to-generated-indexes): attachments and other unavailable targets are counted as unresolved, so hub findings require human review. Neither a clean report nor a missing finding proves a wiki is healthy.
 
@@ -35,6 +35,18 @@ A hub link to a generated `index.md` under `wiki/` is not a missing reference wh
 A marker alone is not evidence. Committed bytes show that the generator may own the file under the sync rules, not that `sync.py` produced them: a marked index that was edited by hand and then committed is accepted. Without the journal (a copy on another device, or a fresh clone before the index is committed or in a vault below another repository's root) the link stays `hub-missing-references`, even if the file was generated. `sync.py` records an index that is identical to what it would generate; see [recovering ownership](setup.md#recover-generated-index-ownership-on-a-second-device) for others. Verification does not check that the listing is current.
 
 A verified index is not a page: it gets no findings, is absent from the hub's links and never affects freshness. Its bytes count toward the 16 MiB source limit, and it is read again before publishing; a change to it, or an added or removed `index.md`, refuses the report.
+
+## Page IDs and evidence dependencies
+
+Findings of type `evidence` name pages whose metadata the `evidence` reports refuse:
+
+| Code | Meaning |
+| --- | --- |
+| `evidence-invalid-dependencies` | [`x-evidence-dependencies`](evidence-dependencies.md) is malformed. `evidence impact`, `neighbors` and `premises` refuse every report until it is repaired. |
+| `evidence-invalid-page-id` | [`x-page-id`](page-identity.md) is malformed. |
+| `evidence-duplicate-page-id` | Another page declares the same `x-page-id`. Excluded pages count, but are not named. |
+
+Page writes refuse the two malformed forms. They can still exist in pages written before that check, or by Obsidian, a shell or a sync tool. A write does not check that an ID is unique.
 
 See the [consolidation](maintenance-consolidation.md), [hub](maintenance-hubs.md), and [relationship](maintenance-relationships.md) heuristics and the separate [autofix guide](maintenance-autofix.md). The report does not apply fixes. The separate `okf-upgrade` command handles version migration.
 

@@ -83,7 +83,9 @@ class SourceReviewTests(unittest.TestCase):
         plan = json.loads(self.cli(*argv).stdout)
         if approve:
             argv[0] = argv[0].replace("-inspect", "-apply")
-            return json.loads(self.cli(*argv, "--plan-hash", plan["planHash"]).stdout)
+            applied = json.loads(self.cli(*argv, "--plan-hash", plan["planHash"]).stdout)
+            self.assertEqual(applied["planHash"], plan["planHash"], "apply names the approved hash")
+            return applied
         return plan
 
     def observe(self, when="2026-01-02T10:00:00Z", **kwargs):

@@ -600,6 +600,7 @@ class SourceBaselinePublicationTests(unittest.TestCase):
         first_apply = run([*cli, "observe-apply", "--selection", str(selection), *common,
                            "--plan-hash", first_plan["planHash"]], text=True, capture_output=True, env=env)
         self.assertEqual(first_apply.returncode, 0, first_apply.stderr + first_apply.stdout)
+        self.assertEqual(json.loads(first_apply.stdout)["planHash"], first_plan["planHash"])
         original_observation = len([p for p in (self.vault / "wiki/meta/evidence").glob("*.json")
                                     if json.loads(p.read_text()).get("kind") == "observation"])
         refused = run([*cli, "observe-inspect", "--selection", str(selection), *common],

@@ -12,6 +12,7 @@ import stat
 import sys
 
 import maintenance_consolidation
+import maintenance_evidence
 import maintenance_hubs
 import maintenance_relationships
 import page_identity
@@ -33,8 +34,8 @@ MAX_LINK_SCAN_WORK = 100_000_000
 # Two reads per page, each checking the terminal siblings twice. Reserve
 # another million entries for parent-directory checks and unrelated siblings.
 MAX_SIBLING_ENTRIES = 4 * MAX_PAGES * MAX_PAGES + 1000000
-MODULES = (maintenance_consolidation, maintenance_hubs, maintenance_relationships)
-TYPES = ("consolidation", "hub", "relationship")
+MODULES = (maintenance_consolidation, maintenance_hubs, maintenance_relationships, maintenance_evidence)
+TYPES = ("consolidation", "hub", "relationship", "evidence")
 
 
 class Budget:

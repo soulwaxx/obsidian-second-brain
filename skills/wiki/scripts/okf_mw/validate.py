@@ -288,6 +288,36 @@ def retrieval_policy(content: str) -> str | None:
     return value if keys == [RETRIEVAL_POLICY_KEY] and value in RETRIEVAL_POLICIES else "withdrawn"
 
 
+def _validate_evidence_keys(errors: list[dict[str, str]], data: dict) -> None:
+    """Refuse a page ID or dependency declaration that the evidence reports refuse to read.
+
+    The package scripts own both rules; they are loaded only for a page that uses one of the keys.
+    """
+    used = [key for key in ("x-page-id", "x-evidence-dependencies") if key in data]
+    if not used:
+        return
+    scripts = Path(__file__).resolve().parents[4] / "scripts"
+    if not (scripts / "evidence_dependencies.py").is_file():
+        errors.extend({"field": key, "message": f"'{key}' cannot be checked: this middleware copy is outside the package"}
+                      for key in used)
+        return
+    if str(scripts) not in sys.path:
+        sys.path.append(str(scripts))
+    from evidence_dependencies import dependencies
+    from page_identity import valid_id
+
+    if "x-page-id" in data and not valid_id(data["x-page-id"]):
+        errors.append({"field": "x-page-id",
+                       "message": "'x-page-id' must be a string of 1-128 ASCII letters, digits, '.', '_' or '-' "
+                       "that starts with a letter or digit"})
+    try:
+        dependencies(data)
+    except ValueError:
+        errors.append({"field": "x-evidence-dependencies",
+                       "message": "'x-evidence-dependencies' must be a list of at most 100 unique entries, each "
+                       "{page: wiki/...md} with optional pageId and hash (64 lowercase hex digits), or {source: source-<24 hex digits>}"})
+
+
 def _validate_frontmatter(
     data: object,
     filename: str,
@@ -406,6 +436,7 @@ def _validate_frontmatter(
         errors.append({"field": RETRIEVAL_POLICY_KEY,
                        "message": f"'{RETRIEVAL_POLICY_KEY}' must be one of {', '.join(RETRIEVAL_POLICIES)}; "
                        "until it is corrected the page is treated as withdrawn"})
+    _validate_evidence_keys(errors, data)
     if strict:
         # v0.3 only: a v0.2 vault may hold any value under these extension-shaped keys.
         if not _blank(data.get("superseded_by")):

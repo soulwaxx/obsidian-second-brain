@@ -674,7 +674,7 @@ def rules_body(vault: Path | None, config_file: Path) -> str:
         "",
         where + f"Selected integration config: {json.dumps(str(config_file), ensure_ascii=False)}.",
         "",
-        "- Use the wiki MCP tools (`wiki_search`, `wiki_outline`, `wiki_read`, `wiki_doctor`) to read the wiki; load `wiki/WIKI.md` and the relevant `wiki/index.md` only when a task needs it. Search results are leads: confirm with `wiki_outline` and `wiki_read`.",
+        "- Use the wiki MCP tools (`wiki_search`, `wiki_outline`, `wiki_read`, `wiki_doctor`) to read the wiki; load `wiki/WIKI.md` (when present) and the relevant `wiki/index.md` only when a task needs it. Search results are leads: confirm with `wiki_outline` and `wiki_read`.",
         "- Use the wiki MCP tools; never edit vault files directly with file or shell tools, and never write `index.md` or `log.md` (they are generated).",
         "- To change the wiki, call `wiki_batch_inspect`, show the user its review summary and `planHash`, wait for explicit approval, and only then call `wiki_batch_apply` with the identical operations. If an apply fails or is cancelled, call `wiki_batch_recover` with the same `planHash` before retrying. Call `wiki_batch_rollback` only after the user explicitly approves undoing that batch.",
         "- At the start of a task that may depend on the user's notes, call `wiki_recall` once with the user's request.",

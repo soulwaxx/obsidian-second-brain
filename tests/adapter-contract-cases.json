@@ -6,6 +6,7 @@
     { "name": "generated index", "path": "wiki/index.md", "content": "---\ntype: note\n---\nx\n", "outcome": "refused" },
     { "name": "log in another case", "path": "wiki/contract/Log.md", "content": "---\ntype: note\n---\nx\n", "outcome": "refused" },
     { "name": "likely secret", "path": "wiki/contract/leak.md", "content": "---\ntype: note\n---\ntoken SECRET\n", "outcome": "refused" },
-    { "name": "page without a type", "path": "wiki/contract/untyped.md", "content": "---\ntitle: x\n---\n# Untyped\n", "outcome": "not-finalized" }
+    { "name": "page without a type", "path": "wiki/contract/untyped.md", "content": "---\ntitle: x\n---\n# Untyped\n", "outcome": "not-finalized" },
+    { "name": "malformed evidence dependencies", "path": "wiki/contract/premises.md", "content": "---\ntype: note\nx-evidence-dependencies:\n  - wiki/contract/new.md\n---\n# Premises\n", "outcome": "not-finalized" }
   ]
 }

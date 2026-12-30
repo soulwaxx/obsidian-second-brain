@@ -1252,7 +1252,7 @@ is about 4 points of hit@1), and only 7 current intents were held out.
 (explicit `hybrid: false`), `date-query` (ISO-date queries stay lexical),
 `cache-missing`, `cache-incompatible` (no cached page is usable for this model,
 profile or the installed digest), `model-unverified` (the model is not installed or
-its digest differs), `endpoint-unavailable`, `timeout` or `semantic-error`. The key is
+its digest differs), `invalid-endpoint` (the URL is not a loopback `http` URL; nothing was contacted), `endpoint-unavailable`, `timeout` or `semantic-error`. The key is
 absent when hybrid was used. Ordinary CLI, Pi and MCP hybrid search use a
 main-thread Unix alarm for the semantic budget, including cache parsing and both
 Ollama requests. If an alarm is already active or the platform or thread cannot

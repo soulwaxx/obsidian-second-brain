@@ -405,6 +405,20 @@ class SemanticBatchingTests(unittest.TestCase):
         loads = CHUNKS.probe_model(self.url, "fixture", 2.0)
         self.assertEqual((loads["loads"], loads["dimension"], loads["error"]), (True, 2, None))
 
+    def test_a_successful_probe_replaces_the_not_probed_reason(self):
+        self.page("a.md", 2)
+        subprocess.run([sys.executable, str(INDEXER), "build", "--vault", str(self.vault)], check=True, capture_output=True)
+        self.build()
+        reset_handler()
+        command = [sys.executable, str(CLI_PATH), "doctor", "--vault", str(self.vault), "--config", str(self.vault / "absent.json"),
+                   "--probe-semantic", "--ollama-url", self.url, "--ollama-model", "fixture"]
+        capability = json.loads(subprocess.run([*command, "--json"], capture_output=True, text=True).stdout)["capabilities"]["semanticRerank"]
+        self.assertTrue(capability["probe"]["loads"], capability)
+        self.assertEqual((capability["state"], capability["reason"]), ("supported", None))
+        self.assertIn("answered this probe", capability["detail"])
+        self.assertNotIn("not probed", capability["detail"])
+        self.assertNotIn("service-not-probed", subprocess.run(command, capture_output=True, text=True).stdout)
+
     def test_probe_of_a_non_loopback_url_keeps_invalid_endpoint_and_does_not_blame_the_model(self):
         self.page("a.md", 2)
         subprocess.run([sys.executable, str(INDEXER), "build", "--vault", str(self.vault)], check=True, capture_output=True)
