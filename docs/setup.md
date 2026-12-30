@@ -501,6 +501,10 @@ to direct access for permitted wiki tools and issues a notice. This is unrelated
 to automatic recall and does not change Claude Code or MCP tool availability.
 See [Pi tool exposure and diagnostics](pi-tools.md#choose-tool-exposure).
 
+To list only `wiki-query` and `wiki-save` for the model and keep the other wiki
+skills as `/skill:<name>` commands, set `"skillExposure": "reduced"` in the same
+`pi` object. See [Choose which skills Pi lists](pi-tools.md#choose-which-skills-pi-lists).
+
 ## Automatic recall (opt-in)
 
 Automatic recall adds a few relevant wiki excerpts to the agent's context before
@@ -1470,6 +1474,8 @@ vault work.
 The definition limits built-in tools to `read`, `grep`, `find`, `bash`, `edit`,
 and `write`, and its `ext:obsidian-second-brain` entry limits extension tools to
 this package's `wiki_search`, `wiki_catalog`, `wiki_outline`, `wiki_read`, and `wiki_doctor`.
+With either runner the parent can also [hand a requested save to the
+specialist](pi-tools.md#hand-a-save-to-the-vault-specialist) without retyping it.
 Tools from other extensions, such as codemode, MCP, todo, or question tools,
 are not exposed to the specialist. Other extensions still load, so provider
 extensions remain available for model resolution. Package agents must not be

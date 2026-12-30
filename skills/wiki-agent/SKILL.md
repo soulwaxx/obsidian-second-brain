@@ -66,4 +66,9 @@ effort as unknown. Do not use the model's self-report as proof or change global
 settings to work around a conflict. Direct agent mentions bypass this entry point
 and do not read its saved preference.
 
+To save messages from this conversation, use the
+[handoff line](../wiki/references/focused-workflows.md#hand-a-save-to-the-wiki-vault-agent)
+as the agent's whole prompt instead of retyping them; the specialist resolves the
+vault itself.
+
 Task: $ARGUMENTS

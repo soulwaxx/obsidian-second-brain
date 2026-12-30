@@ -18,7 +18,7 @@ try {
   fs.mkdirSync(path.join(tmp, "hooks"), { recursive: true });
   fs.mkdirSync(path.join(tmp, "scripts"), { recursive: true });
   fs.copyFileSync(hook, path.join(tmp, "hooks", "wiki-session.sh"));
-  for (const script of ["config_contract.py", "hook_json.py", "module_loading.py", "retrieval_projection.py", "retrieval_policy.py", "retrieval_tokenizer.py", "semantic_profiles.py", "loopback_url.py", "wiki_lifecycle.py", "bm25-index.py", "bm25_history.py", "bm25_postings.py", "bm25_sources.py", "drive_hygiene.py", "auto_recall.py", "obsidian-second-brain.py", "retrieval.py", "retrieval_reads.py", "retrieval_filters.py", "search_lifecycle.py", "declared_freshness.py", "bash_wiki_warning.py", "connect.py"]) {
+  for (const script of ["config_contract.py", "hook_json.py", "module_loading.py", "retrieval_projection.py", "retrieval_policy.py", "retrieval_tokenizer.py", "semantic_profiles.py", "loopback_url.py", "wiki_lifecycle.py", "bm25-index.py", "bm25_history.py", "bm25_postings.py", "bm25_sources.py", "drive_hygiene.py", "auto_recall.py", "obsidian-second-brain.py", "retrieval.py", "retrieval_reads.py", "retrieval_filters.py", "search_lifecycle.py", "declared_freshness.py", "bash_wiki_warning.py", "connect.py", "save_handoff.py"]) {
     fs.copyFileSync(path.resolve(path.dirname(source), `../scripts/${script}`), path.join(tmp, "scripts", script));
   }
   // Search loads the validator from the package-relative middleware layout.
@@ -1086,6 +1086,59 @@ try {
   for (const toolExposure of ["deferred", "codemode"]) {
     const { content } = await hintContent(toolExposure, ["read", "codemode", "tool_search"], false);
     assert.equal(content, hintBaseline.content, `${toolExposure} without registered wiki tools: no hint`);
+  }
+  // Requested saves handed to the vault specialist (#172): the launch call of either Pi subagent runner is rewritten in place.
+  {
+    const answer = "Use blue-green rollout.\nIt is probably cheaper, but Ana disagrees.";
+    const entry = (role, content, stopReason) => ({ type: "message", message: { role, content, stopReason } });
+    const text = (value) => [{ type: "text", text: value }];
+    const branch = [
+      entry("user", text("UNRELATED payroll question")), entry("assistant", text("UNRELATED payroll answer"), "stop"),
+      entry("user", text("<skill name=\"wiki\" location=\"/x/SKILL.md\">\nHIDDEN skill text\n</skill>\n\nHow do we roll out?")),
+      entry("assistant", [{ type: "thinking", thinking: "HIDDEN reasoning" }, ...text("Let me look."), { type: "toolCall", id: "t", name: "bash", arguments: { command: "HIDDEN call" } }], "toolUse"),
+      entry("toolResult", text("HIDDEN tool output")), { type: "custom_message", customType: "x", content: "HIDDEN injected context" },
+      entry("assistant", [{ type: "thinking", thinking: "HIDDEN reasoning" }, ...text(answer)], "stop"),
+      entry("user", "save your last answer"), entry("assistant", [{ type: "toolCall", id: "h", name: "Agent", arguments: {} }], "toolUse"),
+    ];
+    const launchHandlers = new Map();
+    let agentTypes = "- scout: Look.\n- wiki-vault: Vault work.";
+    await extension({ ...register(launchHandlers), getAllTools: () => [{ name: "Agent", description: `Agent types:\n${agentTypes}` }] });
+    const launch = async (toolName, input, { hasUI = true, messages = branch } = {}) => {
+      const result = await launchHandlers.get("tool_call")({ type: "tool_call", toolCallId: "h", toolName, input },
+        { cwd: hintVault, hasUI, sessionManager: { getSessionId: () => "handoff-session", getBranch: () => messages }, ui: { notify: () => {} } });
+      return { input, reason: result?.block ? result.reason : undefined };
+    };
+    const line = 'wiki-save-handoff {"messages": [{"role": "assistant"}]}';
+    const verify = (prompt) => {
+      assert.ok(prompt.includes(answer) && prompt.includes("save your last answer"), "the request and answer are passed verbatim");
+      assert.doesNotMatch(prompt, /UNRELATED|HIDDEN|How do we roll out|Let me look|wiki-save-handoff/);
+    };
+    const tintinweb = await launch("Agent", { subagent_type: "wiki-vault", prompt: line, inherit_context: true, description: "Save" });
+    verify(tintinweb.input.prompt);
+    assert.deepEqual({ ...tintinweb.input, prompt: "" }, { subagent_type: "wiki-vault", prompt: "", inherit_context: false, description: "Save" });
+    const nicobailon = await launch("subagent", { agent: "obsidian-second-brain.wiki-vault", task: line, context: "fork" }, { hasUI: false });
+    verify(nicobailon.input.task);
+    assert.equal(nicobailon.input.context, "fresh");
+    assert.equal(nicobailon.input.async, false, "print mode waits for the specialist");
+    const question = await launch("Agent", { subagent_type: "wiki-vault", prompt: 'wiki-save-handoff {"messages": [{"role": "user"}]}' });
+    assert.ok(question.input.prompt.includes("How do we roll out?"));
+    assert.doesNotMatch(question.input.prompt, /HIDDEN|UNRELATED/, "expanded skill instructions are not source material");
+
+    const ordinary = { subagent_type: "scout", prompt: "Explain wiki-save-handoff", inherit_context: true };
+    assert.deepEqual(await launch("Agent", { ...ordinary }), { input: ordinary, reason: undefined }, "other launches are untouched");
+    for (const [toolName, input, reason] of [
+      ["Agent", { subagent_type: "scout", prompt: line }, /Only the wiki-vault agent/],
+      ["subagent", { tasks: [{ agent: "wiki-vault", task: line }] }, /single agent/],
+      ["Agent", { subagent_type: "wiki-vault", prompt: 'wiki-save-handoff {"messages": [{"role": "assistant", "contains": "never said"}]}' }, /No assistant messages.*do not widen it/],
+    ]) {
+      const refused = await launch(toolName, structuredClone(input));
+      assert.match(refused.reason, reason);
+      assert.deepEqual(refused.input, input);
+    }
+    const aborted = [entry("user", "q"), entry("assistant", text("partial"), "aborted"), entry("user", "save that")];
+    assert.match((await launch("Agent", { subagent_type: "wiki-vault", prompt: line }, { messages: aborted })).reason, /interrupted/);
+    agentTypes = "- my-wiki-vault-copy: Other.";
+    assert.match((await launch("Agent", { subagent_type: "wiki-vault", prompt: line })).reason, /not available/, "the runner would start a general agent instead");
   }
   // Out-of-band wiki changes: detected once per agent run, self-healed BM25 index at start,
   // the not-ready recall notice, and the non-blocking bash warning.

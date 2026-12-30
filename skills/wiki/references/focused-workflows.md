@@ -68,6 +68,30 @@ requested excerpt is ambiguous, ask rather than capturing a broader conversation
 The result is an ordinary curated wiki page. Do not batch every small edit in a
 hook-guarded client.
 
+### Hand a save to the wiki-vault agent
+
+Use this only for a save the user asked for, in Claude Code or Pi, when the
+`wiki-vault` agent is available to you and you are not that agent. Start it once,
+with this line as the whole task:
+
+```text
+wiki-save-handoff {"messages": [{"role": "assistant"}]}
+```
+
+The integration gives the agent the named messages and the user's request word for
+word. Do not retype or summarize them, and do not add other text.
+
+- `{"role": "assistant"}` is your last answer before the request, and
+  `{"role": "user"}` is the user's last message before it. For another message add
+  `"contains"` with exact text that only that message has. Name only the messages
+  the user selected.
+- If you had to ask about the save first, add `"requestContains"` with exact text
+  of the message that asked for it.
+- If no agent was started or it reports `Save result: not saved`, correct the
+  selection, ask the user, or save it in this session.
+- Say that it is saved only after the agent reports it. If the report is missing,
+  failed or uncertain, check the wiki for the material before you try again.
+
 ## Reviewed batches
 
 A larger coordinated multi-page edit may use the package's optional reviewed,

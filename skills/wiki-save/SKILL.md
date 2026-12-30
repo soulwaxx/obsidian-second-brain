@@ -17,6 +17,7 @@ use file tools or the shell on the vault. The contract's
 
 Follow the save steps in [focused workflows](../wiki/references/focused-workflows.md#explicit-selected-conversation-save).
 
+- In Claude Code or Pi with a `wiki-vault` agent, you may [hand the save off](../wiki/references/focused-workflows.md#hand-a-save-to-the-wiki-vault-agent) instead of retyping the material. Then do not also save it yourself.
 - Confirm the requested excerpt or insight is specific enough. If the destination or selected material is ambiguous, ask; do not broaden the save.
 - Preserve only that selection: do not save the transcript, neighboring turns, or unrelated personal details.
 - Search for an existing canonical page and read it before deciding whether to update it or create a distinct page.

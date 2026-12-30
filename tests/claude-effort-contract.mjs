@@ -35,12 +35,14 @@ const snapshot = (directory) => Object.fromEntries(fs.readdirSync(directory, { r
   .map((relative) => [relative, path.join(directory, relative)])
   .filter(([, file]) => fs.statSync(file).isFile())
   .map(([relative, file]) => [relative, [fs.readFileSync(file).toString("base64"), fs.statSync(file).mtimeMs]]));
+const handoffLine = 'wiki-save-handoff {"messages": [{"role": "assistant"}]}';
 const observed = [];
 let observedTools = [];
 let fixtureAgentEffort;
 let agentSchemaHasEffort;
 let fixtureWrites = false;
 let fixtureResolve = false;
+let fixtureHandoff = false;
 let doctorSent = false;
 let writeSent = false;
 let delegationSent = false;
@@ -70,6 +72,7 @@ const server = createServer((req, res) => {
       // property from the Agent schema while CLAUDE_CODE_EFFORT_LEVEL is set.
       agentSchemaHasEffort = Object.hasOwn(agentTool.input_schema?.properties ?? {}, "effort");
       const agentInput = { subagent_type: "obsidian-second-brain:wiki-vault", run_in_background: false, description: "Effort contract fixture", prompt: fixtureWrites ? "Create wiki/foreground-write.md with valid note frontmatter." : "Read the configured wiki contract and report its title." };
+      if (fixtureHandoff) Object.assign(agentInput, { prompt: handoffLine, run_in_background: fixtureHandoff === "background" });
       if (fixtureAgentEffort === "low" && agentSchemaHasEffort) agentInput.effort = "low";
       events.push(["content_block_start", { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_effort_fixture", name: agentTool.name, input: {} } }]);
       events.push(["content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(agentInput) } }]);
@@ -204,6 +207,39 @@ async function runScenario({ label, agentEffort, envConflict = false, expectedCh
   console.log(`PASS ${label}: parent high; Agent schema effort ${agentSchemaHasEffort ? "present" : "absent"}; Agent input effort ${delegated.input.effort ?? "omitted"}; child effort ${expectedChildEffort}; actual packaged agent via isolated local provider.`);
 }
 
+// A requested save (#172): the child gets the earlier answer from the session through the SubagentStart hook.
+async function runHandoff(mode) {
+  const ask = async (...args) => {
+    const child = spawn(cli, ["-p", "--model", "claude-sonnet-4-6", "--permission-mode", "bypassPermissions", "--plugin-dir", root, ...args], { cwd: caller, env: cleanEnv(), stdio: ["ignore", "ignore", "pipe"] });
+    activeChild = child;
+    let stderr = "";
+    child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+    const timer = setTimeout(() => child.kill("SIGKILL"), 20_000);
+    const status = await new Promise((resolve) => child.on("close", resolve));
+    clearTimeout(timer);
+    activeChild = undefined;
+    assert.equal(status, 0, `${mode} handoff: ${fixtureFailure ?? stderr}`);
+  };
+  observed.length = 0;
+  requestNumber = 0;
+  fixtureWrites = fixtureResolve = false;
+  fixtureAgentEffort = undefined;
+  fixtureFailure = undefined;
+  delegationSent = true;
+  await ask("UNRELATED first question");
+  delegationSent = false;
+  fixtureHandoff = mode;
+  await ask("--continue", "save your last answer");
+  fixtureHandoff = false;
+  const child = observed.find((request) => JSON.stringify(request.system).includes("cc_is_subagent=true"));
+  assert.ok(child, `${mode} handoff: the specialist started`);
+  const context = JSON.stringify(child.messages);
+  assert.match(context, /SOURCE 1 \(assistant message\) \w+\\nFixture complete\./, `${mode} handoff: ${context}`);
+  assert.match(context, /USER REQUEST \w+\\nsave your last answer/);
+  assert.doesNotMatch(context, /UNRELATED/);
+  console.log(`PASS ${mode} save handoff: selected answer and request only.`);
+}
+
 try {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   await runScenario({ label: "explicit low", agentEffort: "low", expectedChildEffort: "low" });
@@ -211,6 +247,8 @@ try {
   await runScenario({ label: "environment override CLAUDE_CODE_EFFORT_LEVEL=high with saved low launches without effort", agentEffort: "low", envConflict: true, expectedChildEffort: "high" });
   await runScenario({ label: "foreground specialist write and hook finalization", agentEffort: "low", expectedChildEffort: "low", writePage: true });
   await runScenario({ label: "specialist resolves config override instead of conflicting default", expectedChildEffort: "high", resolveSelection: true });
+  await runHandoff("foreground");
+  await runHandoff("background");
   console.log("Claude native effort contract PASS: scripted fake-provider requests verify runtime effort dispatch only; they do not test model compliance or live-provider acceptance.");
 } finally {
   await new Promise((resolve) => server.close(resolve));

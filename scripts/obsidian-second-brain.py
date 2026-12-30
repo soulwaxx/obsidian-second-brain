@@ -1974,6 +1974,8 @@ def main() -> int:
             pi = output["pi"]
             if pi["toolExposure"] != "direct" or not pi["valid"]:
                 print(f"Pi tool exposure: {pi['toolExposure']}")
+            if pi["skillExposure"] != "all":
+                print(f"Pi skill exposure: {pi['skillExposure']}")
             if pi["error"]:
                 print(pi["error"], file=sys.stderr)
             print(f"Cache exclusions: {output['readiness']['diagnostics']['cacheExclusions']['detail']}")
