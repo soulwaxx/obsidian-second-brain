@@ -75,8 +75,9 @@ def config(path):
     # sync.owner is reported like a config error, so every write path the hook already refuses refuses it too.
     # The state view reads the config even when it is invalid (only its vaultPath and sync matter here), so a
     # run's stale snapshot can still be found and discarded at session start.
-    state = state_report(value, os.environ.get("OBSIDIAN_VAULT_PATH"))
-    fields(path, string(obj(with_expanded_vault(value)).get("vaultPath")), error or state["agreement"] or "",
+    override = os.environ.get("OBSIDIAN_VAULT_PATH", "").strip()
+    state = state_report(value, override)
+    fields(path, override or string(obj(with_expanded_vault(value)).get("vaultPath")), error or state["agreement"] or "",
            flags.get("guard") is not False, flags.get("retrievalRefresh") is not False,
            recall["enabled"], recall["maxResults"], recall["tokenBudget"],
            all(semantic[key] is True for key in ("valid", "enabled", "refresh")),
@@ -93,7 +94,7 @@ def early(event, path, override):
         except (OSError, ValueError, RuntimeError):
             pass
     enabled = obj(obj(data.get("features")).get("autoRecall")).get("enabled") is True
-    guess = override or string(data.get("vaultPath"))
+    guess = override.strip() or string(data.get("vaultPath"))
     return session, str(Path(guess).expanduser()) if guess else "", enabled
 
 

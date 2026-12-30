@@ -21,9 +21,6 @@ snapshot_file() {
 script_root=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 properties=${OBSIDIAN_AGENT_CONFIG:-$HOME/.config/obsidian-second-brain/properties.json}
 explicit_override=${OBSIDIAN_VAULT_PATH:-}
-# Trimmed like the CLI and the Pi extension: surrounding whitespace is not part of the path, and blank is unset.
-explicit_override=${explicit_override#"${explicit_override%%[![:space:]]*}"}
-explicit_override=${explicit_override%"${explicit_override##*[![:space:]]}"}
 
 # Claude SubagentStart: give a specialist started with a wiki-save-handoff line the messages it names. Reads the
 # session transcript only, so it needs no vault or configuration.
@@ -87,7 +84,8 @@ canonical_dir() {
 
 read_hook_fields 12 < <(hook_json config "$properties") || exit 2
 properties=${fields[0]}
-OBSIDIAN_VAULT_PATH=${explicit_override:-${fields[1]}}
+# hook_json.py trims the override and treats a blank one as unset: bash whitespace depends on the caller's locale.
+OBSIDIAN_VAULT_PATH=${fields[1]}
 config_error=${fields[2]}
 guard_flag=${fields[3]}
 retrieval_refresh=${fields[4]}
