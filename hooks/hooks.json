@@ -17,6 +17,9 @@
     "Stop": [
       { "matcher": "", "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/wiki-session.sh\" stop", "timeout": 60 }] }
     ],
+    "SubagentStart": [
+      { "matcher": "^obsidian-second-brain:wiki-vault$", "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/wiki-session.sh\" save-handoff", "timeout": 15 }] }
+    ],
     "SubagentStop": [
       { "matcher": "", "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/wiki-session.sh\" stop", "timeout": 60 }] }
     ]

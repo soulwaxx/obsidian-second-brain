@@ -22,6 +22,12 @@ script_root=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 properties=${OBSIDIAN_AGENT_CONFIG:-$HOME/.config/obsidian-second-brain/properties.json}
 explicit_override=${OBSIDIAN_VAULT_PATH:-}
 
+# Claude SubagentStart: give a specialist started with a wiki-save-handoff line the messages it names. Reads the
+# session transcript only, so it needs no vault or configuration.
+if [ "$cmd" = save-handoff ]; then
+  PYTHONDONTWRITEBYTECODE=1 exec "$python" "$script_root/scripts/save_handoff.py" claude
+fi
+
 hook_json() {
   PYTHONDONTWRITEBYTECODE=1 "$python" "$script_root/scripts/hook_json.py" "$@"
 }

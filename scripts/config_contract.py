@@ -15,6 +15,7 @@ from semantic_profiles import setting_error as profile_setting_error
 
 KNOWN_FLAGS = ("guard", "retrievalRefresh")
 PI_TOOL_EXPOSURES = ("direct", "codemode", "deferred")
+PI_SKILL_EXPOSURES = ("all", "reduced")
 # features.autoRecall is opt-in prompt-time recall. Hooks (Python), the Pi extension
 # (TypeScript) and doctor all consume auto_recall_settings() through this module,
 # so every reader interprets the value identically.
@@ -345,19 +346,25 @@ def semantic_settings(config: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def pi_tool_settings(config: dict[str, Any] | None) -> dict[str, Any]:
-    """Normalize Pi-only tool exposure without invalidating shared vault settings."""
+    """Normalize Pi-only tool and skill exposure without invalidating shared vault settings."""
     pi = config.get("pi") if config is not None else None
     exposure = "direct"
-    error = None
+    skills = "all"
+    errors = []
     if pi is not None and not isinstance(pi, dict):
-        error = "pi must be an object or null"
+        errors.append("pi must be an object or null; using direct exposure")
     elif isinstance(pi, dict):
         value = pi.get("toolExposure", "direct")
         if value in PI_TOOL_EXPOSURES:
             exposure = value
         else:
-            error = "pi.toolExposure must be direct, codemode, or deferred"
-    return {"toolExposure": exposure, "valid": error is None, "error": f"{error}; using direct exposure" if error else None}
+            errors.append("pi.toolExposure must be direct, codemode, or deferred; using direct exposure")
+        value = pi.get("skillExposure", "all")
+        if value in PI_SKILL_EXPOSURES:
+            skills = value
+        else:
+            errors.append("pi.skillExposure must be all or reduced; listing all wiki skills")
+    return {"toolExposure": exposure, "skillExposure": skills, "valid": not errors, "error": "; ".join(errors) or None}
 
 
 def repair_target(config_path: str | Path, target_path: str, cwd: str) -> bool:

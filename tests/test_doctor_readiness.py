@@ -820,6 +820,9 @@ class DoctorReadinessTests(unittest.TestCase):
             ({"pi": []}, "direct", "pi must be an object"),
             ({"pi": {"toolExposure": None}}, "direct", "pi.toolExposure must be"),
             ({"pi": {"toolExposure": {"wiki_search": "direct"}}}, "direct", "pi.toolExposure must be"),
+            ({"pi": {"toolExposure": "deferred", "skillExposure": "reduced"}}, "deferred", None),
+            ({"pi": {"toolExposure": "deferred", "skillExposure": "none"}}, "deferred", "pi.skillExposure must be"),
+            ({"pi": {"toolExposure": None, "skillExposure": ["wiki"]}}, "direct", "pi.skillExposure must be"),
         ):
             with self.subTest(extra=extra):
                 self.write_config({"vaultPath": str(self.vault), **extra})
@@ -828,6 +831,7 @@ class DoctorReadinessTests(unittest.TestCase):
                 self.assertEqual(report["capabilities"]["reviewedWrites"]["state"], "ready")
                 self.assertEqual(report["pi"]["toolExposure"], exposure)
                 self.assertEqual(report["pi"]["valid"], error is None)
+                self.assertEqual(report["pi"]["skillExposure"], "reduced" if "reduced" in str(extra) else "all")
                 if error:
                     self.assertIn(error, report["pi"]["error"])
                 else:

@@ -208,7 +208,9 @@ general entry point. Focused intents are available as
 `/obsidian-second-brain:wiki-ingest`, `/obsidian-second-brain:wiki-research`,
 and `/obsidian-second-brain:wiki-health` in Claude Code, or `/skill:wiki-query`,
 `/skill:wiki-save`, `/skill:wiki-ingest`, `/skill:wiki-research`, and
-`/skill:wiki-health` in Pi. Query and health are read-only; save only files an
+`/skill:wiki-health` in Pi. Pi can [list fewer of them for the
+model](docs/pi-tools.md#choose-which-skills-pi-lists) and keep every command.
+Query and health are read-only; save only files an
 explicitly selected conversation insight; ingest/research do not imply raw
 source capture or automatic filing. Every intent follows the shared wiki
 write rules. The skill resolves the configured vault and uses absolute runtime
@@ -514,6 +516,10 @@ optional subagent runner; the package ships a definition for each supported one:
 | --- | --- | --- |
 | [`@tintinweb/pi-subagents`](https://github.com/tintinweb/pi-subagents) | `pi install npm:@tintinweb/pi-subagents` | `wiki-vault` (`Agent` tool `subagent_type`) |
 | [`pi-subagents`](https://github.com/nicobailon/pi-subagents) (nicobailon) | `pi install npm:pi-subagents` | `obsidian-second-brain.wiki-vault`, or `/run obsidian-second-brain.wiki-vault "your task"` |
+
+Claude Code, and Pi with either runner, can [hand a requested save to the
+specialist](docs/pi-tools.md#hand-a-save-to-the-vault-specialist) without
+retyping the selected messages.
 
 omp lists it as the `wiki-vault` task agent. The specialist resolves the
 same configured vault; it does not require the parent to start there.

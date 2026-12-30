@@ -18,7 +18,7 @@ if (!packageRoot) {
 const sdkUrl = pathToFileURL(path.join(packageRoot, "dist/index.js")).href;
 const [aiUrl, typeboxUrl] = resolveRuntimeDependencies(packageRoot);
 const { createAgentSession, createCodemodeExtension, createToolSearchExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } = await import(sdkUrl);
-const { createAssistantMessageEventStream, getCurrentTools } = await import(aiUrl);
+const { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools } = await import(aiUrl);
 const { Check: checkSchema } = await import(new URL("./value/index.mjs", typeboxUrl));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "obsidian-pi-runtime-"));
 function processGroup(pid) {
@@ -528,7 +528,7 @@ try {
     return { name: "wiki_doctor", arguments: {} };
   }, (context) => {
     const { pi } = JSON.parse(lastToolText(context)).payload;
-    assert.deepEqual(pi, { toolExposure: "codemode", valid: true, error: null, runtimeToolExposure: "direct", runtimeFallback: "indirect-tools-inactive" });
+    assert.deepEqual(pi, { toolExposure: "codemode", skillExposure: "all", valid: true, error: null, runtimeToolExposure: "direct", runtimeFallback: "indirect-tools-inactive" });
     return "The scoped session fell back without restoring excluded tools.";
   }], { excludeTools: ["wiki_read"], limitToWikiTools: true });
   await checkExposure("invalid", [], [(context) => {
@@ -542,7 +542,55 @@ try {
     assert.equal(pi.runtimeFallback, null);
     return "Invalid Pi-only config did not invalidate the vault config.";
   }]);
-  console.log("Pi installed-SDK runtime contract PASS: lifecycle, native wiki tools, and all Pi exposure modes.");
+  // pi.skillExposure (#171): what the model sees, which commands remain, and that an explicit command still loads the skill.
+  const skillNames = ["wiki", "wiki-health", "wiki-ingest", "wiki-query", "wiki-research", "wiki-save"];
+  const foreignSkill = path.join(tmp, "foreign/wiki-extra");
+  fs.mkdirSync(foreignSkill, { recursive: true });
+  fs.writeFileSync(path.join(foreignSkill, "SKILL.md"), "---\nname: wiki-extra\ndescription: Not part of this package.\n---\nBody.\n");
+  const portableSkills = path.join(home, ".agents/skills");
+  async function checkSkills(pi, listed, { systemPrompt, skillPaths = skillNames.map((name) => path.resolve("skills", name)) } = {}) {
+    fs.writeFileSync(config, JSON.stringify({ vaultPath: nativeVault, pi }));
+    const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
+    const resourceLoader = new DefaultResourceLoader({
+      cwd: nativeVault, agentDir: path.join(home, ".pi", "agent"), settingsManager,
+      additionalExtensionPaths: [path.resolve("extensions/wiki.ts")], additionalSkillPaths: [...skillPaths, foreignSkill],
+      ...(systemPrompt ? { systemPromptOverride: () => systemPrompt } : {}),
+    });
+    await resourceLoader.reload();
+    const { session } = await createAgentSession({ cwd: nativeVault, agentDir: path.join(home, ".pi", "agent"), model, modelRuntime, resourceLoader, sessionManager: SessionManager.inMemory(nativeVault), settingsManager });
+    const advertised = (context) => [...getCurrentSystemPrompt(context.messages).matchAll(/<name>(wiki[^<]*)<\/name>/g)].map((match) => match[1]).sort();
+    try {
+      await session.bindExtensions({});
+      scenario = "exposure";
+      exposureSteps = [(context) => {
+        assert.deepEqual(advertised(context), [...listed, "wiki-extra"].sort(), JSON.stringify(pi));
+        assert.deepEqual(modelWikiTools(context), wikiNames, "skill exposure leaves tools alone");
+        return "Listed.";
+      }, (context) => {
+        assert.deepEqual(advertised(context), [...listed, "wiki-extra"].sort(), "the list is stable across runs");
+        const loaded = JSON.stringify(context.messages.findLast((entry) => entry.role === "user"));
+        assert.match(loaded, /<skill name=\\"wiki-health\\"/);
+        assert.match(loaded, /safety contract\]\(\.\.\/wiki\/SKILL\.md#safety-contract\)/);
+        return "Loaded.";
+      }];
+      await session.prompt("An unrelated coding question.");
+      await session.prompt("/skill:wiki-health");
+      assert.deepEqual(exposureSteps, [], JSON.stringify(session.messages.at(-1)));
+      assert.equal(session.messages.at(-1).stopReason, "stop", JSON.stringify(session.messages.at(-1)));
+      const { skills } = resourceLoader.getSkills();
+      assert.deepEqual(skills.map((skill) => skill.name).filter((name) => skillNames.includes(name)).sort(), skillNames, "every /skill command stays available");
+      assert.ok(skills.every((skill) => !skill.disableModelInvocation), "the loaded skills are not changed");
+    } finally {
+      session.dispose();
+    }
+  }
+  await checkSkills(undefined, skillNames);
+  await checkSkills({ skillExposure: "none" }, skillNames);
+  await checkSkills({ skillExposure: "reduced" }, ["wiki-query", "wiki-save"]);
+  await checkSkills({ skillExposure: "reduced" }, skillNames, { systemPrompt: '<active_agent name="wiki-vault"/>\n\nVault specialist.' });
+  for (const name of skillNames) fs.cpSync(path.resolve("skills", name), path.join(portableSkills, name), { recursive: true });
+  await checkSkills({ skillExposure: "reduced" }, ["wiki-query", "wiki-save"], { skillPaths: [] });
+  console.log("Pi installed-SDK runtime contract PASS: lifecycle, native wiki tools, all Pi tool exposure modes, and skill exposure.");
 } finally {
   session.dispose();
   fs.rmSync(tmp, { recursive: true, force: true });

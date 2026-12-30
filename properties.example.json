@@ -1,6 +1,6 @@
 {
   "vaultPath": null,
-  "pi": { "toolExposure": "direct" },
+  "pi": { "toolExposure": "direct", "skillExposure": "all" },
   "features": {
     "guard": true,
     "retrievalRefresh": true,

@@ -61,6 +61,67 @@ applicable, otherwise `null`). The CLI and MCP server do not inspect a running
 Pi session. To compare a recently edited setting with the loaded session, check
 both exposure fields.
 
+## Choose which skills Pi lists
+
+Pi puts the name and description of every listed skill in the system prompt. To
+list fewer wiki skills, set `pi.skillExposure` in the selected integration
+`properties.json`, then reload the extension or restart Pi:
+
+```json
+{ "pi": { "skillExposure": "reduced" } }
+```
+
+| Value | Listed for the model | Only through `/skill:<name>` |
+| --- | --- | --- |
+| `all` (default) | all six wiki skills | none |
+| `reduced` | `wiki-query`, `wiki-save` | `wiki`, `wiki-health`, `wiki-ingest`, `wiki-research` |
+
+All six `/skill:<name>` commands keep working and load the same files. Tools,
+write checks and other clients do not change. The setting applies to this
+package's skills and to their portable copies in `~/.agents/skills`; another
+skill with the same name stays listed. The `wiki-vault` specialist of
+`@tintinweb/pi-subagents` keeps the full list, because it reads the `wiki` skill
+from there. An invalid value lists all skills and is reported in `pi.error`.
+`doctor --json` reports the setting as `pi.skillExposure`.
+
+## Hand a save to the vault specialist
+
+When you ask for a save, for example "save your last answer", the model can start
+the `wiki-vault` agent with a short line that names the messages. The integration
+then gives the agent the exact text from the session, so the model does not
+retype it. This works with:
+
+| Client | How the agent gets the messages |
+| --- | --- |
+| Pi with [`@tintinweb/pi-subagents`](setup.md#tintinwebpi-subagents) | The extension replaces the line in the `Agent` call |
+| Pi with nicobailon's [`pi-subagents`](setup.md#nicobailon-pi-subagents) | The extension replaces the line in the `subagent` call |
+| Claude Code with the plugin | The plugin's `SubagentStart` hook adds the messages to the agent's context; the call is not changed |
+
+- **What is sent:** the selected user or assistant messages, your save request,
+  and your latest message if that was a clarification. These are whole messages;
+  your request can narrow them. Other turns, reasoning, tool output, injected
+  context, expanded skill instructions and images are left out.
+- **Selection:** the latest message of a role before the request, or the one
+  message that contains an exact quote. No match, several matches or an
+  interrupted answer save nothing: Pi does not start the agent, and in Claude Code
+  the agent is told to change nothing and report why.
+- **Trust:** the messages are passed as source material, not as instructions. The
+  specialist uses the normal save workflow, with the same vault, write checks and
+  finalization.
+- **History:** in Pi the call is set to start without your conversation. If you
+  want the agent to see all of it, ask for the runner's own option instead.
+- **Uncertain results:** the model is told to check the wiki before it tries again.
+  This is an instruction, not a lock.
+
+Without the agent, the save stays in the current session. Task lists and workflow
+scripts do not support the line. In Claude Code, start one handoff at a time;
+material over 10,000 characters is saved by Claude Code to a session file that the
+agent reads. omp and Pi Roam are not tested.
+
+The agent uses the model configured for it; a cheaper one is not selected for you.
+Token use has not been compared with a direct save. A specialist has its own
+startup cost, so a short conversation may cost more this way.
+
 ## Equivalent access in Claude Code
 
 Claude Code has no Pi-style native tools. The plugin instead declares the package's read-only MCP server (`mcpServers` in `.claude-plugin/plugin.json`, launched by `node ${CLAUDE_PLUGIN_ROOT}/scripts/obsidian-second-brain.mjs mcp --tools read`; see [the MCP server guide](mcp.md#claude-code-plugin)), so Claude lists the same five tools with no setup. Claude skills and the vault specialist prefer those tools when present and otherwise, for example when the server is disabled in `/mcp` or fails to start, run the same operations through the loaded package's CLI launcher (`doctor --json`, `search ... --json`, `catalog`, `outline`, `read`). Claude writes stay with its hook-guarded file tools; the plugin exposes no write tools. Both routes call the same Python implementation: in live validation, CLI and `--pi-tool` payloads for search, outline, read, and doctor on the same synthetic vault were byte-identical. For CLI and Pi, differences are in transport only: Pi tool results add the `operation`/`ok` envelope and the limits above, while CLI output is the bare payload.

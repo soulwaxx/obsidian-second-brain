@@ -12,7 +12,7 @@ const configPath = path.resolve(resolveHome(process.env.OBSIDIAN_AGENT_CONFIG?.t
 type Config = { vaultPath?: string | null; features?: { guard?: boolean | null; retrievalRefresh?: boolean | null } };
 const readGuide = "wiki_read requires page, expectedHash and exactly one of section or start/end. Pass the fields of a search or recall readRef as separate arguments, unchanged (there is no readRef argument), or call wiki_outline({page}) then wiki_read({page, expectedHash: payload.sourceHash, section: payload.entries[i].id}) using the outline payload. maxChars <= 12000.";
 
-type PiToolSettings = { toolExposure: "direct" | "codemode" | "deferred"; error: string | null };
+type PiToolSettings = { toolExposure: "direct" | "codemode" | "deferred"; skillExposure?: "all" | "reduced"; error: string | null };
 type PiDoctorSettings = PiToolSettings & { runtimeToolExposure?: PiToolSettings["toolExposure"]; runtimeFallback?: "indirect-tools-inactive" | null };
 type SemanticSettings = { enabled: boolean; refresh: boolean; valid: boolean; error: string | null };
 type ConfigResult = { config: Config | null; error: string | null; autoRecall: { enabled: boolean }; semantic?: SemanticSettings; pi: PiToolSettings; state?: { agreement: string | null } };
@@ -454,6 +454,76 @@ async function runRecall(prompt: string, cwd: string, vault: string): Promise<st
 	} catch { return ""; }
 }
 
+// pi.skillExposure "reduced": these package skills stay out of the model's skill list; /skill:<name> still loads them.
+const EXPLICIT_ONLY_SKILLS = ["wiki", "wiki-health", "wiki-ingest", "wiki-research"];
+type PromptSkill = { name: string; filePath: string; disableModelInvocation?: boolean };
+
+function hideExplicitOnlySkills(skills: PromptSkill[] | undefined): void {
+	const real = (file: string) => { try { return fs.realpathSync(file); } catch { return path.resolve(file); } };
+	// Pi loads portable copies in ~/.agents/skills ahead of the package's own. Another skill with the same name is not ours.
+	const roots = [path.join(REPO, "skills"), path.join(os.homedir(), ".agents/skills")];
+	for (const skill of skills ?? []) {
+		if (EXPLICIT_ONLY_SKILLS.includes(skill.name) && roots.some((root) => real(path.join(root, skill.name, "SKILL.md")) === real(skill.filePath))) {
+			// Pi passes per-run copies, so its /skill commands and the skill files are unaffected.
+			skill.disableModelInvocation = true;
+		}
+	}
+}
+
+// Handing a requested save to the wiki-vault specialist: the model launches it with a `wiki-save-handoff {...}` line and
+// scripts/save_handoff.py replaces that line with the selected messages, so the model neither retypes them nor forwards
+// the rest of the conversation. Works with the launch tools of @tintinweb/pi-subagents and nicobailon's pi-subagents.
+const HANDOFF = "wiki-save-handoff";
+const LAUNCHERS: Record<string, { agent: string; task: string; own: Record<string, unknown>; foreground: Record<string, unknown> }> = {
+	Agent: { agent: "subagent_type", task: "prompt", own: { inherit_context: false }, foreground: { run_in_background: false } },
+	subagent: { agent: "agent", task: "task", own: { context: "fresh" }, foreground: { async: false } },
+};
+type BranchEntry = { type: string; message?: { role: string; content?: unknown; stopReason?: string } };
+
+// User and assistant text only: no reasoning, tool calls, tool results, injected messages or expanded skill instructions.
+function sessionMessages(branch: BranchEntry[]) {
+	return branch.flatMap(({ type, message }) => {
+		if (type !== "message" || (message?.role !== "user" && message?.role !== "assistant")) return [];
+		const parts = (typeof message.content === "string" ? [{ type: "text", text: message.content }] : message.content ?? []) as Array<{ type: string; text?: string }>;
+		let text = parts.filter((part) => part.type === "text").map((part) => part.text ?? "").join("\n");
+		if (message.role === "user") {
+			const skill = text.match(/^<skill name="[^"]+" location="[^"]+">\n[\s\S]*?\n<\/skill>(?:\n\n([\s\S]+))?$/);
+			if (skill) text = skill[1] ?? "";
+		}
+		return [{ role: message.role, text, images: parts.filter((part) => part.type === "image").length,
+			progress: message.stopReason === "toolUse", incomplete: ["error", "aborted", "length"].includes(message.stopReason ?? "") }];
+	});
+}
+
+// Rewrites a handoff launch in place. Returns why it must not start, or null.
+async function expandHandoff(pi: ExtensionAPI, toolName: string, input: Record<string, unknown>, ctx: { hasUI: boolean; sessionManager: { getBranch(): unknown[] } }): Promise<string | null> {
+	const launcher = LAUNCHERS[toolName];
+	const isHandoff = (value: unknown) => typeof value === "string" && value.trimStart().startsWith(HANDOFF);
+	const prompt = input[launcher.task];
+	if (!isHandoff(prompt)) {
+		const tasks = Array.isArray(input.tasks) ? input.tasks as Array<{ task?: unknown }> : [];
+		return tasks.some((task) => isHandoff(task?.task)) ? "Launch a wiki save handoff as a single agent, not in a task list." : null;
+	}
+	const agent = String(input[launcher.agent] ?? "").toLowerCase();
+	if (agent !== "wiki-vault" && agent !== "obsidian-second-brain.wiki-vault") return "Only the wiki-vault agent accepts a wiki save handoff.";
+	// @tintinweb/pi-subagents starts a general agent when the type is unknown, so check that its tool lists the specialist.
+	if (toolName === "Agent" && !/(?<![\w.-])wiki-vault(?![\w-])/.test(pi.getAllTools().find((tool) => tool.name === toolName)?.description ?? "")) {
+		return "The wiki-vault agent is not available. Save it in this session with the wiki-save skill.";
+	}
+	try {
+		const child = execFileAsync(process.env.PYTHON || "python3", [path.join(REPO, "scripts/save_handoff.py"), "pi"], { timeout: 10_000, maxBuffer: 64 * 1024 * 1024 });
+		child.child.stdin?.on("error", () => {}); // A process that failed to start is reported by the promise.
+		child.child.stdin?.end(JSON.stringify({ prompt, messages: sessionMessages(ctx.sessionManager.getBranch() as BranchEntry[]) }));
+		const result = JSON.parse((await child).stdout) as { prompt?: string; refused?: string };
+		if (!result.prompt) return `${result.refused} Correct the selection or ask the user which message to save; do not widen it.`;
+		// The conversation is never inherited. A print-mode process could exit before a background specialist finishes.
+		Object.assign(input, { [launcher.task]: result.prompt }, launcher.own, ctx.hasUI ? {} : launcher.foreground);
+		return null;
+	} catch {
+		return "The selected messages could not be read. Save it in this session with the wiki-save skill.";
+	}
+}
+
 export default async function (pi: ExtensionAPI) {
 	// Pi provides the SDK through its extension loader, including standalone.
 	// Compatible hosts without the Pi SDK use the earlier file-tool contract.
@@ -467,6 +537,7 @@ export default async function (pi: ExtensionAPI) {
 	// If the shared config helper fails, the usual lifecycle diagnostic reports it.
 	const settings = (await readConfig().catch(() => null))?.pi;
 	let exposure = settings?.toolExposure ?? "direct";
+	const reduceSkills = settings?.skillExposure === "reduced";
 	let fallback = false;
 	const registerDirect: Array<() => void> = [];
 	const common = { namespace: { name: "obsidian-wiki", description: "Read-only tools for locating and inspecting pages in the selected Obsidian wiki." }, annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }, outputSchema: TOOL_OUTPUT };
@@ -555,6 +626,8 @@ export default async function (pi: ExtensionAPI) {
 	});
 
 	pi.on("before_agent_start", async (event, ctx) => {
+		// The vault specialist reads the `wiki` skill from its own list, so it keeps the full one.
+		if (reduceSkills && !event.systemPrompt?.includes('<active_agent name="wiki-vault"/>')) hideExplicitOnlySkills(event.systemPromptOptions?.skills);
 		// Check the actual loadout after other extensions and subagent scoping have run.
 		// Pi's allowlist/exclusions can drop the wiki tools while codemode or tool_search stays active.
 		const wikiRegistered = exposure !== "direct" && pi.getAllTools().some((tool) => tool.namespace?.name === common.namespace.name);
@@ -625,6 +698,10 @@ export default async function (pi: ExtensionAPI) {
 	}
 
 	pi.on("tool_call", async (event, ctx) => {
+		if (Object.hasOwn(LAUNCHERS, event.toolName)) {
+			const refused = await expandHandoff(pi, event.toolName, event.input as Record<string, unknown>, ctx);
+			return refused ? { block: true, reason: `No agent was started. ${refused}` } : undefined;
+		}
 		if (!["bash", "read", "write", "edit"].includes(event.toolName)) return;
 		const owner = sessionIdentity(ctx);
 		await refreshConfig();
