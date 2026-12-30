@@ -265,6 +265,23 @@ class SyncOwnerSetupTests(unittest.TestCase):
         self.assertNotIn("syncOwner", plan)
         self.assertNotIn("filesystemProbe", plan)
 
+    def test_a_refused_scaffold_states_the_reason_the_index_middleware_printed(self):
+        self.vault.mkdir()
+        self.apply("--configure", "--sync-owner", "external")
+        self.write_config({"vaultPath": str(self.vault)})  # the marker now disagrees with the config
+        plan = self.preview()
+        result, error = self.cli("--apply", "--confirm", plan["planHash"])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("index synchronization failed: [ERROR] .vault-meta (state-layout-unexpected", error["error"])
+
+    def test_a_refused_scaffold_preview_states_the_reason_the_index_middleware_printed(self):
+        (self.vault / "wiki/topic").mkdir(parents=True)
+        (self.vault / "wiki/topic/Index.md").write_text("# Mine\n", encoding="utf-8")
+        result, error = self.cli()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("bundled index middleware failed: [ERROR] wiki/topic/index.md (reserved index spelling collision",
+                      error["error"])
+
     # -- rule 5: switching an existing Git vault -------------------------------
     def test_switch_copies_the_git_journal_byte_for_byte(self):
         self.git_vault_with_journal()

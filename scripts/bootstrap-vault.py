@@ -205,6 +205,12 @@ def hook_owned_log(path: Path) -> bool:
     return saw_date and any(re.match(r"\* \*\*(?:Creation|Update)\*\*:", line) for line in lines[1:])
 
 
+def _sync_reason(result: subprocess.CompletedProcess) -> str:
+    """Why sync.py failed: it prints refusals and directory errors as [ERROR] lines on stdout, the rest on stderr."""
+    errors = [line for line in result.stdout.splitlines() if line.startswith("[ERROR] ")]
+    return "\n".join(filter(None, [result.stderr.strip(), *errors]))
+
+
 def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str | None = None) -> dict:
     if vault.exists() and (not vault.is_dir() or vault.is_symlink()):
         raise ValueError("vault must be a directory, not a symlink or file")
@@ -387,13 +393,13 @@ def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str
                 text=True, capture_output=True, check=False,
             )
             if result.returncode:
-                raise ValueError("bundled index middleware failed: " + result.stderr.strip())
+                raise ValueError("bundled index middleware failed: " + _sync_reason(result))
             generated = subprocess.run(
                 [sys.executable, str(MIDDLEWARE / "sync.py"), str(trial), "--no-adopt"],
                 text=True, capture_output=True, check=False,
             )
             if generated.returncode:
-                raise ValueError("bundled index middleware failed: " + generated.stderr.strip())
+                raise ValueError("bundled index middleware failed: " + _sync_reason(generated))
             middleware_indexes = {}
             for line in result.stdout.splitlines():
                 if not line.startswith("[") or "] " not in line:
@@ -774,7 +780,7 @@ def apply_plan(plan: dict) -> dict:
             result = subprocess.run([sys.executable, str(MIDDLEWARE / "sync.py"), plan["vault"], "--no-adopt"],
                                     text=True, capture_output=True, check=False)
             if result.returncode:
-                raise ValueError("index synchronization failed: " + result.stderr.strip())
+                raise ValueError("index synchronization failed: " + _sync_reason(result))
             for rel, identity, content in created_indexes:
                 record_created(plan["vault"], rel, identity, content)
     except (OSError, ValueError):
