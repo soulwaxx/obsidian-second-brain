@@ -107,17 +107,21 @@ def parse_config(text: str) -> Any:
         raise ValueError("nested too deeply") from exc
 
 
-def load_config(path: str | Path, regular_only: bool = False) -> tuple[dict[str, Any] | None, str | None]:
+def load_config(path: str | Path, for_guard: bool = False) -> tuple[dict[str, Any] | None, str | None]:
+    """``for_guard``: the hook and Pi must neither block on a FIFO nor fail on a vaultPath they cannot pass on."""
     config_path = Path(path)
     try:
-        if regular_only and not stat.S_ISREG(config_path.stat().st_mode):  # a FIFO would block the hook or Pi
+        if for_guard and not stat.S_ISREG(config_path.stat().st_mode):
             return None, f"cannot load {config_path}: not a regular file"
         value = parse_config(config_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None, None
     except (OSError, ValueError) as exc:
         return None, f"cannot load {config_path}: {exc}"
-    return validate_config(value, config_path)
+    value, error = validate_config(value, config_path)
+    if for_guard and value and isinstance(value.get("vaultPath"), str) and re.search("[\0\ud800-\udfff]", value["vaultPath"]):
+        return None, f"invalid {config_path}: vaultPath contains a character that no path can have"
+    return value, error
 
 
 def validate_config(value: Any, config_path: str | Path) -> tuple[dict[str, Any] | None, str | None]:
@@ -127,8 +131,6 @@ def validate_config(value: Any, config_path: str | Path) -> tuple[dict[str, Any]
     vault = value.get("vaultPath")
     if vault is not None and not isinstance(vault, str):
         return value, f"invalid {config_path}: vaultPath must be a string or null"
-    if vault and re.search("[\0\ud800-\udfff]", vault):
-        return None, f"invalid {config_path}: vaultPath contains a character that no path can have"
     features = value.get("features")
     if features is not None and not isinstance(features, dict):
         return value, f"invalid {config_path}: features must be an object or null"
@@ -478,7 +480,7 @@ def main() -> int:
     parser.add_argument("--unknown-vault-write")
     parser.add_argument("--cwd", default=os.getcwd())
     args = parser.parse_args()
-    value, error = load_config(args.config, regular_only=True)
+    value, error = load_config(args.config, for_guard=True)
     usable = None if error else value
     result = {"config": with_expanded_vault(value), "error": error, "autoRecall": auto_recall_settings(usable), "semantic": semantic_settings(usable), "pi": pi_tool_settings(usable),
               "sync": sync_settings(usable), "state": state_report(usable, os.environ.get("OBSIDIAN_VAULT_PATH"))}
