@@ -825,6 +825,8 @@ ln -s "$unknown/obsidian/wiki" "$unknown/plain/pages"
 ln -s "$unknown/obsidian/wiki/index.md" "$unknown/plain/alias.md"
 ln -s "$unknown/obsidian/Notes" "$unknown/plain/notes"
 ln -s "$unknown/plain" "$unknown/obsidian/wiki/out"
+# File tools take ~name literally, so this folder is a vault of its own.
+mkdir -p "$unknown/obsidian/~root/.obsidian"
 unknown_config=$unknown/properties.json
 unknown_write() { # tool path
   (cd "$unknown/obsidian" && jq -nc --arg t "$1" --arg p "$2" '{session_id:"unknown",tool_use_id:"u",tool_name:$t,tool_input:(if $t == "NotebookEdit" then {notebook_path:$p} else {file_path:$p} end)}' \
@@ -842,14 +844,17 @@ protected=(
   "$unknown/obsidian/wiki/index.md" "$unknown/obsidian/wiki/new/deeper/page.md" "$unknown/obsidian/wiki/meta/evidence/claim.json"
   wiki/index.md Notes/../wiki/relative.md "$unknown/meta/wiki/new.md" "$unknown/external/wiki/index.md"
   "$unknown/plain/pages/index.md" "$unknown/plain/alias.md" "$unknown/plain/pages/new/page.md" "$unknown/plain/notes/../wiki/index.md"
-  "$unknown/obsidian/wiki/out/through-the-wiki.md" "$unknown/plain/missing/../../obsidian/wiki/index.md"
+  "~root/wiki/literal.md" "$unknown/obsidian/wiki/out/through-the-wiki.md" "$unknown/plain/missing/../../obsidian/wiki/index.md"
 )
 if [ -e "$unknown/OBSIDIAN" ]; then
-  protected+=("$unknown/obsidian/WIKI/index.MD" "$unknown/OBSIDIAN/Wiki/META/Evidence/claim.JSON" "$unknown/EXTERNAL/WIKI/index.md")
+  protected+=("$unknown/obsidian/WIKI/index.MD" "$unknown/OBSIDIAN/Wiki/META/Evidence/claim.JSON" "$unknown/EXTERNAL/WIKI/index.md" "$unknown/respelled/wiki/index.md")
+  # A marker registered under another spelling of the folder's name.
+  mkdir -p "$unknown/respelled/wiki"
+  XDG_STATE_HOME=$unknown/state PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import state_layout; state_layout.create_external(sys.argv[2], "external")' "$middleware" "$unknown/Respelled"
 fi
 free=(
   "$unknown/obsidian/code.py" "$unknown/obsidian/Notes/note.md" "$unknown/obsidian/wiki/data.json" "$unknown/obsidian/wiki/meta/other.json"
-  "$unknown/plain/wiki/page.md" "$unknown/plain/wiki/meta/evidence/claim.json" "$unknown_config"
+  "$unknown/plain/wiki/page.md" "$unknown/plain/wiki/meta/evidence/claim.json" "~no-such-user.py" "$unknown_config"
 )
 for bad in '{invalid' '\377\376{' '[]' '"text"' '{"vaultPath":42}' '{"vaultPath":null,"features":3}' '{"vaultPath":"/nonexistent","features":3}'; do
   printf "$bad" >"$unknown_config"
@@ -860,7 +865,25 @@ for tool in Edit MultiEdit NotebookEdit; do
   refused "$tool" "$unknown/obsidian/wiki/index.md"
   allowed "$tool" "$unknown_config"
 done
+# Configs that a JSON parser accepts, or gives up on, without a usable result count as invalid too.
+deep=$(head -c 200000 /dev/zero | tr '\0' '[')
+digits=$(head -c 5000 /dev/zero | tr '\0' '9')
+for bad in "$deep" "{\"n\":$digits}" '{"vaultPath":42,"n":NaN}' '{"vaultPath":null,"n":1e999}' '{"vaultPath":"/a\u0000b"}' '{"vaultPath":"/a\ud800b","features":3}'; do
+  printf '%s' "$bad" >"$unknown_config"
+  refused Write "$unknown/obsidian/wiki/index.md"
+  allowed Write "$unknown/obsidian/code.py"
+  allowed Write "$unknown_config"
+done
+# A config path that exists but cannot be read as a file is invalid, not missing.
+rm "$unknown_config"; mkdir "$unknown_config"
+refused Write "$unknown/obsidian/wiki/index.md"
+rmdir "$unknown_config"; mkfifo "$unknown_config"
+refused Write "$unknown/obsidian/wiki/index.md"
+rm "$unknown_config"; ln -s "$unknown_config" "$unknown_config"
+refused Write "$unknown/obsidian/wiki/index.md"
+rm "$unknown_config"
 # A check that cannot run refuses.
+printf '{invalid' >"$unknown_config"
 printf '#!/usr/bin/env bash\ncase " $* " in *" unknown-vault-write "*) exit 3 ;; esac\nexec python3 "$@"\n' >"$unknown/broken-python"
 chmod +x "$unknown/broken-python"
 PYTHON=$unknown/broken-python refused Write "$unknown/obsidian/code.py"

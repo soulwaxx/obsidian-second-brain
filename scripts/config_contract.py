@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
 import re
+import stat
 import sys
 import threading
-import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -90,13 +91,23 @@ def obsidian_git_diagnostics(vault: Path) -> list[tuple[str, str]]:
     return errors
 
 
+def _finite_number(text: str) -> float:
+    """NaN, Infinity and overflowing numbers are not JSON: the TypeScript readers could not parse them back."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"{text[:40]} is not a finite number")
+    return value
+
+
 def load_config(path: str | Path) -> tuple[dict[str, Any] | None, str | None]:
     config_path = Path(path)
     try:
-        value = json.loads(config_path.read_text(encoding="utf-8"))
+        if not stat.S_ISREG(config_path.stat().st_mode):  # reading a FIFO would block
+            return None, f"cannot load {config_path}: not a regular file"
+        value = json.loads(config_path.read_text(encoding="utf-8"), parse_float=_finite_number, parse_constant=_finite_number)
     except FileNotFoundError:
         return None, None
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:  # ValueError: bad JSON or UTF-8, or an oversized integer
         return None, f"cannot load {config_path}: {exc}"
     return validate_config(value, config_path)
 
@@ -108,6 +119,8 @@ def validate_config(value: Any, config_path: str | Path) -> tuple[dict[str, Any]
     vault = value.get("vaultPath")
     if vault is not None and not isinstance(vault, str):
         return value, f"invalid {config_path}: vaultPath must be a string or null"
+    if vault and re.search("[\0\ud800-\udfff]", vault):
+        return None, f"invalid {config_path}: vaultPath contains a character that no path can have"
     features = value.get("features")
     if features is not None and not isinstance(features, dict):
         return value, f"invalid {config_path}: features must be an object or null"
@@ -368,13 +381,15 @@ def pi_tool_settings(config: dict[str, Any] | None) -> dict[str, Any]:
     return {"toolExposure": exposure, "skillExposure": skills, "valid": not errors, "error": "; ".join(errors) or None}
 
 
+def _tool_path(path: str) -> str:
+    """Expand ``~`` and ``~/`` only: file tools take ``~name`` literally."""
+    return os.path.expanduser(path) if path == "~" or path.startswith("~/") else path
+
+
 def repair_target(config_path: str | Path, target_path: str, cwd: str) -> bool:
     """Accept only the selected, existing regular config file, without symlinks."""
-    import os
-    import stat
-
     selected = Path(config_path).expanduser()
-    target = Path(target_path).expanduser()
+    target = Path(_tool_path(target_path))
     if not selected.is_absolute():
         selected = Path(cwd) / selected
     if not target.is_absolute():
@@ -400,22 +415,6 @@ def _is_wiki_folder(folder: Path) -> bool:
         return not os.path.lexists(folder) and not os.path.lexists(folder.parent / "wiki")
 
 
-def _on_disk_spelling(path: str) -> str:
-    """``path`` with its existing components named as their directories list them, not as the caller typed them."""
-    spelled = Path(path).anchor
-    for name in Path(path).parts[1:]:
-        try:
-            entries = os.listdir(spelled)
-            if name not in entries:
-                key = unicodedata.normalize("NFC", name).casefold()
-                name = next((entry for entry in entries if unicodedata.normalize("NFC", entry).casefold() == key
-                             and os.path.samefile(os.path.join(spelled, entry), os.path.join(spelled, name))), name)
-        except OSError:
-            pass
-        spelled = os.path.join(spelled, name)
-    return spelled
-
-
 def _looks_like_vault(folder: Path) -> bool:
     """Whether ``folder`` has ``.obsidian/``, ``.vault-meta/`` or an external state marker."""
     if (folder / ".obsidian").is_dir() or (folder / ".vault-meta").is_dir():
@@ -423,10 +422,8 @@ def _looks_like_vault(folder: Path) -> bool:
     layout = load_state_layout()
     if layout is None:
         return True  # the marker cannot be looked up
-    real = os.path.realpath(folder)
     try:
-        # The marker's id is a hash of the path text, so ask for the on-disk spelling too.
-        return any(layout.resolve(spelling).external for spelling in {real, _on_disk_spelling(real)})
+        return layout.registered(folder)
     except layout.StateLayoutError:
         return True  # a marker or state root that cannot be read proves nothing
 
@@ -440,7 +437,7 @@ def unknown_vault_refuses(config_path: str | Path, target_path: str, cwd: str) -
     """
     if repair_target(config_path, target_path, cwd):
         return False
-    written = os.path.join(cwd, os.path.expanduser(target_path))
+    written = os.path.join(cwd, _tool_path(target_path))
     for spelling in {os.path.normpath(written), os.path.realpath(written), os.path.realpath(os.path.normpath(written))}:
         target = Path(spelling)
         name = target.name.casefold()

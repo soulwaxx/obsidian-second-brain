@@ -396,7 +396,24 @@ try {
         }
       }
     }
+    for (const bad of ["[".repeat(200000), `{"n":${"9".repeat(5000)}}`, '{"vaultPath":42,"n":NaN}', '{"vaultPath":null,"n":1e999}', '{"vaultPath":"/a\\u0000b"}', JSON.stringify({ vaultPath: path.join(unknown, "file"), features: 3 })]) {
+      fs.writeFileSync(path.join(unknown, "file"), "not a directory");
+      fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, bad);
+      assert.equal((await attempt("write", path.join(found, "wiki/index.md")))?.block, true, bad.slice(0, 60));
+      for (const target of [path.join(found, "code.py"), process.env.OBSIDIAN_AGENT_CONFIG]) assert.equal(await attempt("write", target), undefined, `${bad.slice(0, 60)}: ${target}`);
+    }
+    // A config that breaks during a session keeps the remembered vault protected and may by now mean another one.
+    const remembered = path.join(unknown, "remembered");
+    fs.mkdirSync(path.join(remembered, "wiki"), { recursive: true });
+    for (const bad of ["{invalid", JSON.stringify({ vaultPath: 42 }), "[".repeat(200000)]) {
+      fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, JSON.stringify({ vaultPath: remembered }));
+      assert.equal(await attempt("write", path.join(found, "code.py")), undefined);
+      fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, bad);
+      for (const target of [path.join(found, "wiki/index.md"), path.join(remembered, "wiki/page.md")]) assert.equal((await attempt("write", target))?.block, true, `${bad.slice(0, 60)}: ${target}`);
+      for (const target of [path.join(found, "code.py"), process.env.OBSIDIAN_AGENT_CONFIG]) assert.equal(await attempt("write", target), undefined, `${bad.slice(0, 60)}: ${target}`);
+    }
     // A check that cannot run refuses.
+    fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, "{invalid");
     const helper = path.join(tmp, "scripts/config_contract.py");
     const helperSource = fs.readFileSync(helper);
     fs.renameSync(helper, `${helper}.real`);
