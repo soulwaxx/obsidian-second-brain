@@ -814,4 +814,60 @@ assert_parser_only bash-pre
 printf 'not json' | OBSIDIAN_AGENT_CONFIG=$oob_config bash "$hook" bash-pre
 jq -nc '{tool_input:{command:"echo > wiki/a.md"}}' | OBSIDIAN_VAULT_PATH=$work/no-such-vault OBSIDIAN_AGENT_CONFIG=$work/missing.json bash "$hook" bash-pre
 
+# An invalid config without a usable vaultPath leaves the vault unknown: file-tool writes of pages and evidence
+# ledgers under the wiki/ of anything that looks like a vault are refused; the config and all else stay writable.
+unknown=$work/unknown
+mkdir -p "$unknown/obsidian/.obsidian" "$unknown/obsidian/wiki/meta/evidence" "$unknown/obsidian/Notes" \
+  "$unknown/meta/.vault-meta" "$unknown/external/wiki" "$unknown/plain/wiki"
+printf 'x\n' >"$unknown/obsidian/wiki/index.md"
+XDG_STATE_HOME=$unknown/state PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import state_layout; state_layout.create_external(sys.argv[2], "external")' "$middleware" "$unknown/external"
+ln -s "$unknown/obsidian/wiki" "$unknown/plain/pages"
+ln -s "$unknown/obsidian/wiki/index.md" "$unknown/plain/alias.md"
+ln -s "$unknown/obsidian/Notes" "$unknown/plain/notes"
+ln -s "$unknown/plain" "$unknown/obsidian/wiki/out"
+unknown_config=$unknown/properties.json
+unknown_write() { # tool path
+  (cd "$unknown/obsidian" && jq -nc --arg t "$1" --arg p "$2" '{session_id:"unknown",tool_use_id:"u",tool_name:$t,tool_input:(if $t == "NotebookEdit" then {notebook_path:$p} else {file_path:$p} end)}' \
+    | env -u OBSIDIAN_VAULT_PATH XDG_STATE_HOME="$unknown/state" OBSIDIAN_AGENT_CONFIG="$unknown_config" WIKI_MIDDLEWARE_DIR="$middleware" bash "$hook" prewrite 2>/dev/null)
+}
+refused() {
+  unknown_write "$1" "$2" | jq -e '.hookSpecificOutput.permissionDecision == "deny" and (.hookSpecificOutput.permissionDecisionReason | contains("configuration is invalid") and contains("repaired"))' >/dev/null \
+    || { printf 'not refused: %s %s\n' "$1" "$2" >&2; return 1; }
+}
+allowed() {
+  local out
+  out=$(unknown_write "$1" "$2") && [ -z "$out" ] || { printf 'not allowed: %s %s: %s\n' "$1" "$2" "$out" >&2; return 1; }
+}
+protected=(
+  "$unknown/obsidian/wiki/index.md" "$unknown/obsidian/wiki/new/deeper/page.md" "$unknown/obsidian/wiki/meta/evidence/claim.json"
+  wiki/index.md Notes/../wiki/relative.md "$unknown/meta/wiki/new.md" "$unknown/external/wiki/index.md"
+  "$unknown/plain/pages/index.md" "$unknown/plain/alias.md" "$unknown/plain/pages/new/page.md" "$unknown/plain/notes/../wiki/index.md"
+  "$unknown/obsidian/wiki/out/through-the-wiki.md" "$unknown/plain/missing/../../obsidian/wiki/index.md"
+)
+if [ -e "$unknown/OBSIDIAN" ]; then
+  protected+=("$unknown/obsidian/WIKI/index.MD" "$unknown/OBSIDIAN/Wiki/META/Evidence/claim.JSON" "$unknown/EXTERNAL/WIKI/index.md")
+fi
+free=(
+  "$unknown/obsidian/code.py" "$unknown/obsidian/Notes/note.md" "$unknown/obsidian/wiki/data.json" "$unknown/obsidian/wiki/meta/other.json"
+  "$unknown/plain/wiki/page.md" "$unknown/plain/wiki/meta/evidence/claim.json" "$unknown_config"
+)
+for bad in '{invalid' '\377\376{' '[]' '"text"' '{"vaultPath":42}' '{"vaultPath":null,"features":3}' '{"vaultPath":"/nonexistent","features":3}'; do
+  printf "$bad" >"$unknown_config"
+  for target in "${protected[@]}"; do refused Write "$target"; done
+  for target in "${free[@]}"; do allowed Write "$target"; done
+done
+for tool in Edit MultiEdit NotebookEdit; do
+  refused "$tool" "$unknown/obsidian/wiki/index.md"
+  allowed "$tool" "$unknown_config"
+done
+# A check that cannot run refuses.
+printf '#!/usr/bin/env bash\ncase " $* " in *" unknown-vault-write "*) exit 3 ;; esac\nexec python3 "$@"\n' >"$unknown/broken-python"
+chmod +x "$unknown/broken-python"
+PYTHON=$unknown/broken-python refused Write "$unknown/obsidian/code.py"
+# Without a config, or with a valid one that names no vault, the integration stays off.
+printf '{"vaultPath":null}\n' >"$unknown_config"
+for target in "${protected[@]}"; do allowed Write "$target"; done
+rm "$unknown_config"
+for target in "${protected[@]}"; do allowed Write "$target"; done
+
 printf 'vault lifecycle checks PASS\n'

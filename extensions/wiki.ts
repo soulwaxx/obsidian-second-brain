@@ -18,6 +18,7 @@ type SemanticSettings = { enabled: boolean; refresh: boolean; valid: boolean; er
 type ConfigResult = { config: Config | null; error: string | null; autoRecall: { enabled: boolean }; semantic?: SemanticSettings; pi: PiToolSettings; state?: { agreement: string | null } };
 let config: Config = {};
 let configError: string | null = null;
+let configInvalid = false; // the config reader itself reported an error
 // features.autoRecall as normalized by scripts/config_contract.py (the one shared reader).
 let autoRecallEnabled = false;
 // features.semantic as normalized by the same helper: background refresh needs a valid enabled+refresh value.
@@ -137,6 +138,17 @@ async function selectedConfigRepairTarget(rawPath: unknown, cwd: string): Promis
 	}
 }
 
+/** An invalid config without a usable vaultPath leaves the vault unknown: config_contract.py judges the write, and a check that fails refuses. */
+async function unknownVaultRefuses(rawPath: unknown, cwd: string): Promise<boolean> {
+	if (typeof rawPath !== "string") return false;
+	try {
+		const { stdout } = await execFileAsync(process.env.PYTHON || "python3", [CONFIG_HELPER, configPath, `--unknown-vault-write=${rawPath}`, "--cwd", cwd], { encoding: "utf8" });
+		return (JSON.parse(stdout) as { refused?: boolean }).refused !== false;
+	} catch {
+		return true;
+	}
+}
+
 function configDiagnosticKey(): string {
 	let configState = "unavailable";
 	try {
@@ -174,8 +186,9 @@ async function refreshConfig(): Promise<void> {
 		} else {
 			configError = result.error ?? stateProblem;
 			const possible = result.config?.vaultPath;
-			knownVault = canonicalDirectory(invocationOverride ?? resolveHome(possible) ?? knownVault);
+			knownVault = canonicalDirectory(invocationOverride ?? resolveHome(typeof possible === "string" ? possible : null) ?? knownVault);
 		}
+		configInvalid = configError !== null;
 	} catch (err) {
 		autoRecallEnabled = false;
 		semanticRefresh = false;
@@ -764,7 +777,11 @@ export default async function (pi: ExtensionAPI) {
 			pendingWikiWrites.delete(pendingId);
 			return { block: true, reason: "Obsidian vault boundary changed during write; retry after revalidation" };
 		}
-		if (!isWrite || !knownVault) return;
+		if (!isWrite) return;
+		if (!knownVault) {
+			if (configInvalid && await unknownVaultRefuses(inputPath, ctx.cwd)) return { block: true, reason: `Obsidian configuration needs repair: ${configError}` };
+			return;
+		}
 		const rawPath = inputPath;
 		if (typeof rawPath !== "string" || !rawPath) {
 			if (pendingId) pendingWikiWrites.delete(pendingId);

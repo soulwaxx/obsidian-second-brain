@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import threading
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -389,6 +390,69 @@ def repair_target(config_path: str | Path, target_path: str, cwd: str) -> bool:
         return False
 
 
+def _is_wiki_folder(folder: Path) -> bool:
+    """``wiki/``, or another spelling that a case-insensitive filesystem opens as (or would create as) that folder."""
+    if folder.name.casefold() != "wiki":
+        return False
+    try:
+        return folder.name == "wiki" or folder.samefile(folder.parent / "wiki")
+    except FileNotFoundError:
+        return not os.path.lexists(folder) and not os.path.lexists(folder.parent / "wiki")
+
+
+def _on_disk_spelling(path: str) -> str:
+    """``path`` with its existing components named as their directories list them, not as the caller typed them."""
+    spelled = Path(path).anchor
+    for name in Path(path).parts[1:]:
+        try:
+            entries = os.listdir(spelled)
+            if name not in entries:
+                key = unicodedata.normalize("NFC", name).casefold()
+                name = next((entry for entry in entries if unicodedata.normalize("NFC", entry).casefold() == key
+                             and os.path.samefile(os.path.join(spelled, entry), os.path.join(spelled, name))), name)
+        except OSError:
+            pass
+        spelled = os.path.join(spelled, name)
+    return spelled
+
+
+def _looks_like_vault(folder: Path) -> bool:
+    """Whether ``folder`` has ``.obsidian/``, ``.vault-meta/`` or an external state marker."""
+    if (folder / ".obsidian").is_dir() or (folder / ".vault-meta").is_dir():
+        return True
+    layout = load_state_layout()
+    if layout is None:
+        return True  # the marker cannot be looked up
+    real = os.path.realpath(folder)
+    try:
+        # The marker's id is a hash of the path text, so ask for the on-disk spelling too.
+        return any(layout.resolve(spelling).external for spelling in {real, _on_disk_spelling(real)})
+    except layout.StateLayoutError:
+        return True  # a marker or state root that cannot be read proves nothing
+
+
+def unknown_vault_refuses(config_path: str | Path, target_path: str, cwd: str) -> bool:
+    """Whether a file-tool write must wait for the repair of an invalid config that names no usable vault.
+
+    The hook and the Pi extension ask only in that state. Any vault may then be the selected one, so Markdown pages
+    and evidence ledgers under the ``wiki/`` folder of anything that looks like a vault are refused; the selected
+    config stays writable. The path as written and what it resolves to are both judged.
+    """
+    if repair_target(config_path, target_path, cwd):
+        return False
+    written = os.path.join(cwd, os.path.expanduser(target_path))
+    for spelling in {os.path.normpath(written), os.path.realpath(written), os.path.realpath(os.path.normpath(written))}:
+        target = Path(spelling)
+        name = target.name.casefold()
+        for folder in target.parents:
+            if not _is_wiki_folder(folder):
+                continue
+            ledger = name.endswith(".json") and [part.casefold() for part in target.relative_to(folder).parts[:2]] == ["meta", "evidence"]
+            if (name.endswith(".md") or ledger) and _looks_like_vault(folder.parent):
+                return True
+    return False
+
+
 def with_expanded_vault(config: dict[str, Any] | None) -> dict[str, Any] | None:
     """Copy of the config whose string ``vaultPath`` has a leading ``~`` expanded.
 
@@ -406,6 +470,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("config")
     parser.add_argument("--repair-target")
+    parser.add_argument("--unknown-vault-write")
     parser.add_argument("--cwd", default=os.getcwd())
     args = parser.parse_args()
     value, error = load_config(args.config)
@@ -414,6 +479,8 @@ def main() -> int:
               "sync": sync_settings(usable), "state": state_report(usable, os.environ.get("OBSIDIAN_VAULT_PATH"))}
     if args.repair_target is not None:
         result["repairTarget"] = repair_target(args.config, args.repair_target, args.cwd)
+    if args.unknown_vault_write is not None:
+        result["refused"] = unknown_vault_refuses(args.config, args.unknown_vault_write, args.cwd)
     print(json.dumps(result))
     return 0
 

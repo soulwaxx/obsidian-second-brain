@@ -185,6 +185,23 @@ it("does nothing without a configuration, and refuses wiki writes with an invali
 	assert.equal(fs.existsSync(page("refused.md")), false);
 });
 
+it("refuses wiki writes of any vault while an invalid configuration names none", async () => {
+	fs.mkdirSync(path.join(vault, ".obsidian"));
+	const plain = path.join(project, "wiki", "plain.md");
+	const free = path.join(project, "code.txt");
+	fs.writeFileSync(config, "{broken");
+	const targets = [page("index.md"), page("normal.md"), page("meta/evidence/claim.json")];
+	const results = await turn("Write.", ...[...targets, free, plain, config].map((target): Call => ["write", { path: target, content: target === config ? JSON.stringify({ vaultPath: null }) : "x" }]));
+	for (const [index, target] of targets.entries()) {
+		assert.match(results[index].text, /configuration is invalid .* repaired/);
+		assert.equal(fs.existsSync(target), false, target);
+	}
+	for (const result of results.slice(targets.length)) assert.equal(result.isError, false, result.text);
+	// The repaired configuration names no vault, so the integration is off.
+	const after = (await turn("Write.", ["write", { path: page("index.md"), content: "x" }])).at(-1)!;
+	assert.equal(after.isError, false, after.text);
+});
+
 /** Runs `body` with these variables in the environment of the Pi Roam server. */
 async function withEnv(values: Record<string, string>, body: () => Promise<void>) {
 	const saved = Object.keys(values).map((name) => [name, process.env[name]] as const);

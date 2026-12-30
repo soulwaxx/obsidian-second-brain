@@ -145,6 +145,10 @@ def main(operation, args):
         from config_contract import repair_target
 
         return 0 if repair_target(*args) else 1
+    elif operation == "unknown-vault-write":
+        from config_contract import unknown_vault_refuses
+
+        return 1 if unknown_vault_refuses(*args) else 0
     elif operation == "deny":
         hook_output("PreToolUse", permissionDecision="deny", permissionDecisionReason=args[0])
     elif operation == "context":
