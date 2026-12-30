@@ -18,6 +18,7 @@ type SemanticSettings = { enabled: boolean; refresh: boolean; valid: boolean; er
 type ConfigResult = { config: Config | null; error: string | null; autoRecall: { enabled: boolean }; semantic?: SemanticSettings; pi: PiToolSettings; state?: { agreement: string | null } };
 let config: Config = {};
 let configError: string | null = null;
+const CONFIG_OUTPUT = { encoding: "utf8", maxBuffer: Infinity } as const; // the helper repeats the config
 let vaultUnknown = false; // the config is invalid (not only its vault's state layout) and names no usable vault
 // features.autoRecall as normalized by scripts/config_contract.py (the one shared reader).
 let autoRecallEnabled = false;
@@ -131,7 +132,7 @@ async function selectedConfigRepairTarget(rawPath: unknown, cwd: string): Promis
 	// A state-layout disagreement is repaired by the reviewed setup that doctor names, never by editing the config.
 	if (typeof rawPath !== "string" || !configError || configError.startsWith("state-layout-")) return false;
 	try {
-		const { stdout } = await execFileAsync(process.env.PYTHON || "python3", [CONFIG_HELPER, configPath, "--repair-target", rawPath, "--cwd", cwd], { encoding: "utf8" });
+		const { stdout } = await execFileAsync(process.env.PYTHON || "python3", [CONFIG_HELPER, configPath, "--repair-target", rawPath, "--cwd", cwd], CONFIG_OUTPUT);
 		return (JSON.parse(stdout) as { repairTarget?: boolean }).repairTarget === true;
 	} catch {
 		return false;
@@ -142,7 +143,7 @@ async function selectedConfigRepairTarget(rawPath: unknown, cwd: string): Promis
 async function unknownVaultRefuses(rawPath: unknown, cwd: string): Promise<boolean> {
 	if (typeof rawPath !== "string") return false;
 	try {
-		const { stdout } = await execFileAsync(process.env.PYTHON || "python3", [CONFIG_HELPER, configPath, `--unknown-vault-write=${rawPath}`, "--cwd", cwd], { encoding: "utf8" });
+		const { stdout } = await execFileAsync(process.env.PYTHON || "python3", [CONFIG_HELPER, configPath, `--unknown-vault-write=${rawPath}`, "--cwd", cwd], CONFIG_OUTPUT);
 		return (JSON.parse(stdout) as { refused?: boolean }).refused !== false;
 	} catch {
 		return true;
@@ -164,7 +165,7 @@ function configDiagnosticKey(): string {
 }
 
 async function readConfig(): Promise<ConfigResult> {
-	const { stdout } = await execFileAsync(process.env.PYTHON || "python3", [CONFIG_HELPER, configPath], { encoding: "utf8" });
+	const { stdout } = await execFileAsync(process.env.PYTHON || "python3", [CONFIG_HELPER, configPath], CONFIG_OUTPUT);
 	return JSON.parse(stdout) as ConfigResult;
 }
 

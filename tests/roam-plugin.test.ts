@@ -254,6 +254,18 @@ it("stays off without a configuration, however its path is written", async () =>
 	});
 });
 
+it("refuses wiki writes while the configuration exists but cannot be reached", async () => {
+	const loop = path.join(WORK, "loop.json");
+	fs.symlinkSync(loop, loop);
+	await withEnv({ OBSIDIAN_AGENT_CONFIG: loop }, async () => {
+		const [refused, free] = await turn("Write.", ["write", { path: page("unreached.md"), content: note("Unreached") }], ["write", { path: path.join(WORK, "free.txt"), content: "x" }]);
+		assert.match(refused.text, /configuration is invalid/);
+		assert.equal(fs.existsSync(page("unreached.md")), false);
+		assert.equal(free.isError, false, free.text);
+	});
+	fs.unlinkSync(loop);
+});
+
 it("takes a blank vault override as unset", () => withEnv({ OBSIDIAN_VAULT_PATH: "  " }, guarded));
 
 for (const [form, written] of [["absolute", (dir: string) => dir], ["relative to the server", serverRelative], ["under ~", underHome]] as const) {

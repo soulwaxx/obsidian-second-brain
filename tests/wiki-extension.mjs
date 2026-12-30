@@ -396,7 +396,7 @@ try {
         }
       }
     }
-    for (const bad of ["[".repeat(200000), `{"n":${"9".repeat(5000)}}`, '{"vaultPath":42,"n":NaN}', '{"vaultPath":null,"n":1e999}', '{"vaultPath":"/a\\u0000b"}', JSON.stringify({ vaultPath: path.join(unknown, "file"), features: 3 })]) {
+    for (const bad of ["[".repeat(200000), `{"n":${"9".repeat(5000)}}`, '{"vaultPath":42,"n":NaN}', '{"vaultPath":null,"n":1e999}', '{"vaultPath":"/a\\u0000b"}', JSON.stringify({ vaultPath: path.join(unknown, "file"), features: 3 }), JSON.stringify({ vaultPath: 42, large: "x".repeat(2 ** 21) })]) {
       fs.writeFileSync(path.join(unknown, "file"), "not a directory");
       fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, bad);
       assert.equal((await attempt("write", path.join(found, "wiki/index.md")))?.block, true, bad.slice(0, 60));

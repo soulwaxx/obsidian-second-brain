@@ -99,15 +99,23 @@ def _finite_number(text: str) -> float:
     return value
 
 
-def load_config(path: str | Path) -> tuple[dict[str, Any] | None, str | None]:
+def parse_config(text: str) -> Any:
+    """The JSON of a config; every failure is a ``ValueError``."""
+    try:
+        return json.loads(text, parse_float=_finite_number, parse_constant=_finite_number)
+    except RecursionError as exc:
+        raise ValueError("nested too deeply") from exc
+
+
+def load_config(path: str | Path, regular_only: bool = False) -> tuple[dict[str, Any] | None, str | None]:
     config_path = Path(path)
     try:
-        if not stat.S_ISREG(config_path.stat().st_mode):  # reading a FIFO would block
+        if regular_only and not stat.S_ISREG(config_path.stat().st_mode):  # a FIFO would block the hook or Pi
             return None, f"cannot load {config_path}: not a regular file"
-        value = json.loads(config_path.read_text(encoding="utf-8"), parse_float=_finite_number, parse_constant=_finite_number)
+        value = parse_config(config_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None, None
-    except (OSError, ValueError, RecursionError) as exc:  # ValueError: bad JSON or UTF-8, or an oversized integer
+    except (OSError, ValueError) as exc:
         return None, f"cannot load {config_path}: {exc}"
     return validate_config(value, config_path)
 
@@ -470,7 +478,7 @@ def main() -> int:
     parser.add_argument("--unknown-vault-write")
     parser.add_argument("--cwd", default=os.getcwd())
     args = parser.parse_args()
-    value, error = load_config(args.config)
+    value, error = load_config(args.config, regular_only=True)
     usable = None if error else value
     result = {"config": with_expanded_vault(value), "error": error, "autoRecall": auto_recall_settings(usable), "semantic": semantic_settings(usable), "pi": pi_tool_settings(usable),
               "sync": sync_settings(usable), "state": state_report(usable, os.environ.get("OBSIDIAN_VAULT_PATH"))}

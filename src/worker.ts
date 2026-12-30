@@ -121,8 +121,10 @@ function configStamp(): string | undefined {
 	try {
 		const { mtimeMs, size } = statSync(configFile());
 		return `${override}:${mtimeMs}:${size}`;
-	} catch {
-		return override || undefined;
+	} catch (error) {
+		// Only an absent file is "not configured": the hook judges one that cannot be reached.
+		const { code } = error as NodeJS.ErrnoException;
+		return code === "ENOENT" ? override || undefined : `${override}:${code}`;
 	}
 }
 

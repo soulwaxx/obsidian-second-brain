@@ -65,7 +65,7 @@ def config(path):
                                  sync_settings, with_expanded_vault)
 
     path = Path(path).expanduser().absolute()
-    value, error = load_config(path)
+    value, error = load_config(path, regular_only=True)
     usable = value if not error else None
     flags = obj(obj(usable).get("features"))
     recall = auto_recall_settings(usable)
