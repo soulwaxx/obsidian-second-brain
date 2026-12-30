@@ -1563,6 +1563,30 @@ class AutoRecallTests(unittest.TestCase):
         result = self.recall(env=broken)
         self.assertEqual((result.returncode, result.stdout), (0, ""))
 
+    def test_blank_vault_override_is_unset_and_padded_override_is_trimmed(self):
+        def denied(env, vault):
+            request = {"tool_name": "Write", "tool_input": {"file_path": str(vault / "wiki/index.md")}}
+            result = self.hook("prewrite", json.dumps(request), env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stdout, "the write guard is off")
+            self.assertEqual(json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+        blank = {**self.env, "OBSIDIAN_VAULT_PATH": " \t "}
+        denied(blank, self.vault)
+        self.assertIn("readRef:", self.context(self.recall(env=blank)))
+        snapshot = self.vault / ".vault-meta/lifecycle/oob-claude_blank.json"
+        result = self.hook("bash-pre", json.dumps({"session_id": "blank", "tool_input": {"command": "true"}}), env=blank)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(snapshot.is_file(), "bash-pre snapshots the configured vault")
+
+        other = self.root / "other"
+        (other / "wiki").mkdir(parents=True)
+        padded = {**self.env, "OBSIDIAN_VAULT_PATH": f"  {other}\t "}
+        denied(padded, other)
+        result = self.hook("bash-pre", json.dumps({"session_id": "padded", "tool_input": {"command": "true"}}), env=padded)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((other / ".vault-meta/lifecycle/oob-claude_padded.json").is_file())
+
     def test_hook_json_uses_utf8_despite_callers_stdio_encoding(self):
         target = self.vault / "wiki/café/index.md"
         target.parent.mkdir()
