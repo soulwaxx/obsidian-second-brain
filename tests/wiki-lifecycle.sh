@@ -867,6 +867,9 @@ PYTHON=$unknown/broken-python refused Write "$unknown/obsidian/code.py"
 # Without a config, or with a valid one that names no vault, the integration stays off.
 printf '{"vaultPath":null}\n' >"$unknown_config"
 for target in "${protected[@]}"; do allowed Write "$target"; done
+# So does a valid config whose external vault is missing (an unmounted drive): it names its vault, needs no repair.
+printf '{"vaultPath":"/nonexistent","sync":{"owner":"external"}}\n' >"$unknown_config"
+for target in "${protected[@]}"; do allowed Write "$target"; done
 rm "$unknown_config"
 for target in "${protected[@]}"; do allowed Write "$target"; done
 

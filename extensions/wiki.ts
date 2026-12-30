@@ -18,7 +18,7 @@ type SemanticSettings = { enabled: boolean; refresh: boolean; valid: boolean; er
 type ConfigResult = { config: Config | null; error: string | null; autoRecall: { enabled: boolean }; semantic?: SemanticSettings; pi: PiToolSettings; state?: { agreement: string | null } };
 let config: Config = {};
 let configError: string | null = null;
-let configInvalid = false; // the config reader itself reported an error
+let configInvalid = false; // the config itself is invalid, not only its vault's state layout
 // features.autoRecall as normalized by scripts/config_contract.py (the one shared reader).
 let autoRecallEnabled = false;
 // features.semantic as normalized by the same helper: background refresh needs a valid enabled+refresh value.
@@ -188,7 +188,7 @@ async function refreshConfig(): Promise<void> {
 			const possible = result.config?.vaultPath;
 			knownVault = canonicalDirectory(invocationOverride ?? resolveHome(typeof possible === "string" ? possible : null) ?? knownVault);
 		}
-		configInvalid = configError !== null;
+		configInvalid = Boolean(result.error);
 	} catch (err) {
 		autoRecallEnabled = false;
 		semanticRefresh = false;

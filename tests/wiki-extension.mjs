@@ -406,6 +406,8 @@ try {
     fs.rmSync(`${helper}.real`);
     fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, JSON.stringify({ vaultPath: null }));
     assert.equal(await attempt("write", path.join(found, "wiki/index.md")), undefined, "a valid config without a vault stays off");
+    fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, JSON.stringify({ vaultPath: "/nonexistent", sync: { owner: "external" } }));
+    assert.equal(await attempt("write", path.join(found, "wiki/index.md")), undefined, "a valid config whose external vault is missing stays off");
     fs.rmSync(process.env.OBSIDIAN_AGENT_CONFIG);
     assert.equal(await attempt("write", path.join(found, "wiki/index.md")), undefined, "a missing config stays off");
     if (savedState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = savedState;
