@@ -1587,6 +1587,10 @@ class AutoRecallTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((other / ".vault-meta/lifecycle/oob-claude_padded.json").is_file())
 
+        # Whitespace outside ASCII counts too, whatever the caller's locale.
+        denied({**self.env, "LC_ALL": "C", "OBSIDIAN_VAULT_PATH": "\u00a0"}, self.vault)
+        denied({**self.env, "LC_ALL": "C", "OBSIDIAN_VAULT_PATH": f"\u00a0{other}\u3000"}, other)
+
     def test_hook_json_uses_utf8_despite_callers_stdio_encoding(self):
         target = self.vault / "wiki/café/index.md"
         target.parent.mkdir()
