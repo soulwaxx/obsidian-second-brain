@@ -168,6 +168,23 @@ class ConflictCopyTests(Base):
         with mock.patch.object(DH.bm25_sources, "scan", side_effect=AssertionError("no directory walk")):
             self.assertEqual(DH.conflict_copy_pages(self.vault, ["wiki/x (1).md"]), ["wiki/x (1).md"])
 
+    def test_conflict_copy_pages_match_like_the_full_scan_on_an_exact_spelling_filesystem(self):
+        self.page("Cafe\u0301.md")  # NFD base, NFC copy
+        self.page("Caf\u00e9 (1).md")
+        self.page("Upper.md")
+        self.page("upper (1).md")
+        real = os.lstat
+
+        def exact(path, *args, **kwargs):  # Linux resolves neither spelling to the other; macOS does
+            if Path(path).name not in os.listdir(Path(path).parent):
+                raise FileNotFoundError(path)
+            return real(path, *args, **kwargs)
+
+        copies = ["wiki/Caf\u00e9 (1).md", "wiki/upper (1).md"]
+        with mock.patch.object(DH.os, "lstat", exact):
+            self.assertEqual(DH.conflict_copy_pages(self.vault, copies), copies)
+        self.assertEqual(DH.conflict_copies(self.vault)["entries"], copies)
+
 
 class OnlineOnlyTests(Base):
     @staticmethod

@@ -73,7 +73,7 @@ def conflict_copies(vault: str | os.PathLike[str]) -> dict:
 def conflict_copy_pages(vault: str | os.PathLike[str], pages: list[str]) -> list[str]:
     """The given vault-relative pages that look like conflict copies (name pattern and an existing base page).
 
-    Checks only these pages and their bases with ``os.lstat``; no directory walk, so finalize can call it per run.
+    Lists only the folders of the pages whose name matches; no directory walk, so finalize can call it per run.
     """
     found = []
     for page in sorted(set(pages)):
@@ -82,8 +82,10 @@ def conflict_copy_pages(vault: str | os.PathLike[str], pages: list[str]) -> list
         if not base:
             continue
         try:
-            if stat.S_ISREG(os.lstat(Path(vault) / directory / base).st_mode):
-                found.append(page)
+            with os.scandir(Path(vault) / directory) as entries:
+                if any(path_identity(entry.name) == path_identity(base) and entry.is_file(follow_symlinks=False)
+                       for entry in entries):
+                    found.append(page)
         except OSError:
             continue
     return found
