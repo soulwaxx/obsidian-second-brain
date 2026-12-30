@@ -282,6 +282,14 @@ class SyncOwnerSetupTests(unittest.TestCase):
         self.assertIn("bundled index middleware failed: [ERROR] wiki/topic/index.md (reserved index spelling collision",
                       error["error"])
 
+    def test_refusal_reasons_are_listed_once_and_bounded(self):
+        def reason(lines):
+            return self.bootstrap._sync_reason(subprocess.CompletedProcess([], 1, "\n".join(lines), "")).splitlines()
+
+        self.assertEqual(reason(["[ERROR] a", "[OK] b", "[ERROR] a"]), ["[ERROR] a"])
+        many = [f"[ERROR] {n}" for n in range(25)]
+        self.assertEqual(reason(many), [*many[:20], "... and 5 more"])
+
     # -- rule 5: switching an existing Git vault -------------------------------
     def test_switch_copies_the_git_journal_byte_for_byte(self):
         self.git_vault_with_journal()

@@ -207,7 +207,10 @@ def hook_owned_log(path: Path) -> bool:
 
 def _sync_reason(result: subprocess.CompletedProcess) -> str:
     """Why sync.py failed: it prints refusals and directory errors as [ERROR] lines on stdout, the rest on stderr."""
-    errors = [line for line in result.stdout.splitlines() if line.startswith("[ERROR] ")]
+    # The root index is checked again for every directory, so one problem can be printed many times.
+    errors = list(dict.fromkeys(line for line in result.stdout.splitlines() if line.startswith("[ERROR] ")))
+    if len(errors) > 20:
+        errors[20:] = [f"... and {len(errors) - 20} more"]
     return "\n".join(filter(None, [result.stderr.strip(), *errors]))
 
 
