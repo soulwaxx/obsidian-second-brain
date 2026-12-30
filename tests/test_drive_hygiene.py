@@ -113,6 +113,14 @@ class ConflictCopyTests(Base):
         self.assertEqual(found["entries"], ["wiki/Upper (1).MD", "wiki/notes (1).md", "wiki/notes (12).md", "wiki/sub/deep (2).md"])
         self.assertEqual((found["count"], found["truncated"]), (4, False))
 
+    def test_base_and_copy_match_across_unicode_normalization_and_keep_their_spelling(self):
+        self.page("Cafe\u0301.md")  # NFD base, NFC copy
+        self.page("Caf\u00e9 (1).md")
+        self.page("R\u00e9sum\u00e9.md")  # NFC base, NFD copy
+        self.page("Re\u0301sume\u0301 (2).md")
+        self.assertEqual(DH.conflict_copies(self.vault)["entries"],
+                         ["wiki/Caf\u00e9 (1).md", "wiki/Re\u0301sume\u0301 (2).md"])
+
     def test_a_plain_page_name_and_an_empty_wiki_are_not_conflicts(self):
         self.assertEqual(DH.conflict_copies(self.vault)["entries"], [])
         self.page("page.md")

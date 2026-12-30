@@ -24,6 +24,10 @@ import stat
 import sys
 
 import bm25_sources
+from module_loading import load_source
+
+path_identity = load_source(
+    "drive_hygiene_paths", str(Path(__file__).resolve().parents[1] / "skills/wiki/scripts/okf_mw/okf_paths.py")).path_identity
 
 LIMIT = 200  # entries listed per scan; the rest is only counted and reported as truncated
 SF_DATALESS = getattr(stat, "SF_DATALESS", 0x40000000)
@@ -56,12 +60,12 @@ def conflict_copies(vault: str | os.PathLike[str]) -> dict:
     ``{"entries": sorted vault-relative paths (first 200), "count": all matches, "truncated": bool}``.
     """
     pages = _pages(vault)
-    present = {page.casefold() for page in pages}
+    present = {path_identity(page) for page in pages}
     found = []
     for page in sorted(pages):
         directory, name = posixpath.split(page)
         base = conflict_base(name)
-        if base and posixpath.join(directory, base).casefold() in present:
+        if base and path_identity(posixpath.join(directory, base)) in present:
             found.append(page)
     return _result(found)
 
