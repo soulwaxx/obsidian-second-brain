@@ -88,10 +88,12 @@ def _page_evidence(vault: Path, raw: str) -> tuple[str, str]:
     for part in rel.parts:
         names = os.listdir(cursor) if cursor.is_dir() else []
         matches = [name for name in names if BATCH.PATHS.path_identity(name) == BATCH.PATHS.path_identity(part)]
-        # The one entry differing only in Unicode normalization is this page: use and record its stored spelling.
-        if len(matches) == 1 and unicodedata.normalize("NFC", matches[0]) == unicodedata.normalize("NFC", part):
+        same = all(unicodedata.normalize("NFC", name) == unicodedata.normalize("NFC", part) for name in matches)
+        # Entries differing only in Unicode normalization: an exact spelling names its own page, and a single
+        # entry is this page under its stored spelling, which is used and recorded.
+        if same and len(matches) == 1:
             part = matches[0]
-        elif matches or (cursor / part).exists():
+        elif not (same and part in matches) and (matches or (cursor / part).exists()):
             raise CaptureError(f"linked page has a case-insensitive path collision: {raw}")
         cursor = cursor / part
         if cursor.is_symlink():

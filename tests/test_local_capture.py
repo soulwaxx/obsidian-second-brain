@@ -85,19 +85,25 @@ class LocalCaptureTests(unittest.TestCase):
         (self.vault / "wiki/Cafe\u0301.md").write_text("# Caf\u00e9\n", encoding="utf-8")
         with self.assertRaisesRegex(MODULE.CaptureError, "collision"):
             MODULE.inspect(self.vault, [self.source], self.config, ["wiki/caf\u00e9.md"])
+        (self.vault / "wiki/Li\u0301nk.md").symlink_to(self.page)
+        with self.assertRaisesRegex(MODULE.CaptureError, "symlink"):
+            MODULE.inspect(self.vault, [self.source], self.config, ["wiki/L\u00ednk.md"])
+
+    def test_exact_spelling_links_and_replays_beside_a_normalization_twin(self):
+        stored, twin = "Re\u0301sume\u0301.md", "R\u00e9sum\u00e9.md"
+        (self.vault / "wiki" / stored).write_text("# R\u00e9sum\u00e9\n", encoding="utf-8")
+        reviewed = MODULE.inspect(self.vault, [self.source], self.config, [f"wiki/{stored}"])
+        MODULE.apply(self.vault, [self.source], self.config, reviewed["planHash"], [f"wiki/{stored}"])
         listdir = MODULE.os.listdir
 
         def with_twin(path):  # only some filesystems can hold both spellings, so list the second one
             names = listdir(path)
-            return names + ["Caf\u00e9.md"] if "Cafe\u0301.md" in names else names
+            return names + [twin] if stored in names else names
 
         with mock.patch.object(MODULE.os, "listdir", with_twin):
-            for spelling in ("wiki/Caf\u00e9.md", "wiki/Cafe\u0301.md"):
-                with self.subTest(spelling=ascii(spelling)), self.assertRaisesRegex(MODULE.CaptureError, "collision"):
-                    MODULE.inspect(self.vault, [self.source], self.config, [spelling])
-        (self.vault / "wiki/Li\u0301nk.md").symlink_to(self.page)
-        with self.assertRaisesRegex(MODULE.CaptureError, "symlink"):
-            MODULE.inspect(self.vault, [self.source], self.config, ["wiki/L\u00ednk.md"])
+            self.assertTrue(MODULE.inspect(self.vault, [self.source], self.config, [f"wiki/{stored}"])["noop"])
+            with self.assertRaisesRegex(MODULE.CaptureError, "collision"):  # neither entry's exact spelling
+                MODULE.inspect(self.vault, [self.source], self.config, ["wiki/R\u00e9sume\u0301.md"])
 
     def test_source_and_linked_page_drift_invalidate_review(self):
         source_review = MODULE.inspect(self.vault, [self.source], self.config, ["wiki/topic.md"])
