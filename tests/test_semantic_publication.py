@@ -4,6 +4,7 @@ No sleeps decide an outcome and nothing contacts a service: a competing writer i
 the other writer's publication. A "raw" writer renames a file into place without taking the publication lock; a
 "cooperating" writer is ``publish_cache`` itself with no patience, so a held lock shows as ``locked``.
 """
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -165,6 +166,24 @@ class PublicationTests(Base):
         self.assertEqual(other["result"], "locked")
         self.assertIn("coverage", self.cache())
         self.assertEqual(self.cooperating_writer(), "published", "the lock is released after publication")
+
+    def test_a_waiting_writer_refuses_what_the_lock_holder_published(self):
+        self.build()
+        data = self.cache()
+        installed = []
+        holder = os.open(self.path().parent, os.O_RDONLY)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+
+        def publish_and_release(_seconds):
+            if not installed:
+                installed.append(self.raw_writer())
+                os.close(holder)
+
+        with patch.object(C.time, "sleep", publish_and_release):
+            with self.assertRaisesRegex(ValueError, "concurrent replacement"):
+                C.publish_cache(self.vault, data, verify_sources=True)
+        self.assertEqual(self.path().read_bytes(), installed[0])
+        self.assert_no_temps()
 
     def test_an_in_progress_migration_refuses_a_late_replacement_of_its_work_file(self):
         self.build("old-model")
