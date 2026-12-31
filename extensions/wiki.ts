@@ -128,9 +128,13 @@ async function runNativeTool(operation: string, params: Record<string, unknown>,
 	});
 }
 
-/** PYTHON, else the config's `python` (read as config_contract.py's saved_python does), else python3 from PATH. */
+/**
+ * The user's PYTHON, else the config's `python` (read as config_contract.py's saved_python does), else python3 from
+ * PATH. A PYTHON that OSB_CHOSEN_PYTHON names is a launcher's or hook's own choice, not the user's.
+ */
 function pythonInterpreter(file = configPath): { python: string; saved?: boolean; broken?: boolean } {
-	if (process.env.PYTHON?.trim()) return { python: process.env.PYTHON };
+	const { PYTHON: given, OSB_CHOSEN_PYTHON: chosen } = process.env;
+	if (given?.trim() && given !== chosen) return { python: given };
 	let saved: unknown;
 	try {
 		if (fs.statSync(file).isFile()) saved = JSON.parse(fs.readFileSync(file, "utf8"))?.python; // a FIFO would block
@@ -147,8 +151,10 @@ function pythonInterpreter(file = configPath): { python: string; saved?: boolean
 /** config_contract.py only needs the stdlib, so python3 from PATH still answers when the saved interpreter fails to. */
 async function configHelper(...args: string[]): Promise<string> {
 	const { python, saved } = pythonInterpreter();
-	const run = async (executable: string) => (await execFileAsync(executable, [CONFIG_HELPER, configPath, ...args], CONFIG_OUTPUT)).stdout;
-	return saved ? run(python).catch(() => run("python3")) : run(python);
+	const run = async (executable: string, limit = {}) =>
+		(await execFileAsync(executable, [CONFIG_HELPER, configPath, ...args], { ...CONFIG_OUTPUT, ...limit })).stdout;
+	// The saved interpreter may never exit, and Pi waits for this call while it loads.
+	return saved ? run(python, { timeout: 5_000, killSignal: "SIGKILL" }).catch(() => run("python3")) : run(python);
 }
 
 async function selectedConfigRepairTarget(rawPath: unknown, cwd: string): Promise<boolean> {
@@ -568,7 +574,7 @@ async function expandHandoff(pi: ExtensionAPI, toolName: string, input: Record<s
 		return "The wiki-vault agent is not available. Save it in this session with the wiki-save skill.";
 	}
 	try {
-		const child = execFileAsync(pythonInterpreter().python, [path.join(REPO, "scripts/save_handoff.py"), "pi"], { timeout: 10_000, maxBuffer: 64 * 1024 * 1024 });
+		const child = execFileAsync(pythonInterpreter().python, [path.join(REPO, "scripts/save_handoff.py"), "pi"], { timeout: 10_000, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 });
 		child.child.stdin?.on("error", () => {}); // A process that failed to start is reported by the promise.
 		child.child.stdin?.end(JSON.stringify({ prompt, messages: sessionMessages(ctx.sessionManager.getBranch() as BranchEntry[]) }));
 		const result = JSON.parse((await child).stdout) as { prompt?: string; refused?: string };

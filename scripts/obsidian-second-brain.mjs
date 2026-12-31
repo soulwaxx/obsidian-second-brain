@@ -13,7 +13,11 @@ const mcp = args[0] === "mcp";
 const target = native ? bridge : script;
 const home = (value) => (value === "~" ? os.homedir() : value?.startsWith("~/") ? path.join(os.homedir(), value.slice(2)) : value);
 const selectedConfig = (given) => path.resolve(home(given?.trim()) || path.join(os.homedir(), ".config/obsidian-second-brain/properties.json"));
+const explicit = explicitPython();
 const { python, refusal } = selectPython();
+// Children get the choice in PYTHON; the marker keeps one that runs this launcher from reading it as the user's own.
+if (explicit) delete process.env.OSB_CHOSEN_PYTHON;
+else Object.assign(process.env, { PYTHON: python, OSB_CHOSEN_PYTHON: python });
 const childArgs = native ? ["-B", target, ...args.slice(1)] : ["-B", target, ...args];
 const MAX_STDOUT = 256 * 1024;
 const MAX_STDERR = 8 * 1024;
@@ -26,11 +30,17 @@ const JOURNAL_PERSISTED = "osb-journal-persisted";
 const requestedDeadline = Number(process.env.OSB_PI_TOOL_DEADLINE_MS);
 const DEADLINE = Number.isFinite(requestedDeadline) && requestedDeadline > 0 ? Math.min(requestedDeadline, 30_000) : 30_000;
 
+// The PYTHON the user set, else "": a launcher or the hook passes its own choice on and names it in OSB_CHOSEN_PYTHON.
+function explicitPython() {
+  const { PYTHON: value, OSB_CHOSEN_PYTHON: chosen } = process.env;
+  return value?.trim() && value !== chosen ? value : "";
+}
+
 // An explicit PYTHON, then the integration config's `python` (read as config_contract.py's saved_python does), then
 // python3 from PATH. A saved interpreter that cannot do the work is never silently replaced: `refusal` names it, and
 // python3 from PATH runs only what reports or repairs it (doctor, setup, and the MCP server that offers doctor).
 function selectPython() {
-  if (process.env.PYTHON?.trim()) return { python: process.env.PYTHON };
+  if (explicit) return { python: explicit };
   let command = 0;
   while (!native && args[command]?.startsWith("--")) command += args[command] === "--config" || args[command] === "--vault" ? 2 : 1;
   const named = native ? -1 : args.findIndex((arg) => arg === "--config" || arg.startsWith("--config="));
@@ -42,9 +52,11 @@ function selectPython() {
   const saved = config?.python;
   if (typeof saved !== "string" || !path.isAbsolute(saved) || /[\0\ud800-\udfff]/u.test(saved)) return { python: "python3" };
   const probe = fileURLToPath(new URL("./python_probe.py", import.meta.url));
-  const result = spawnSync(saved, ["-B", probe], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 });
+  const result = spawnSync(saved, ["-B", probe], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000, killSignal: "SIGKILL" });
   if (result.status === 0) return { python: saved };
-  if (["doctor", "setup", "mcp"].includes(args[native ? 1 : command])) return { python: "python3" };
+  const end = args.indexOf("--");
+  const help = !native && args.slice(0, end < 0 ? args.length : end).some((arg) => arg === "--help" || arg === "-h");
+  if (help || ["doctor", "setup", "mcp"].includes(args[native ? 1 : command])) return { python: "python3" };
   const problem = ["ENOENT", "EACCES"].includes(result.error?.code) ? "is missing or is not executable" : result.stdout?.trim() || "could not be run";
   const quote = (text) => `'${String(text).replaceAll("'", "'\\''")}'`;
   return { python: "python3", refusal: `Saved Python ${saved} ${problem}; wiki work is refused. Preview the repair, then run the command it prints: `

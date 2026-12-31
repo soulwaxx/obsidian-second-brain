@@ -144,7 +144,7 @@ A development smoke check used Pi 1.4.0, `openai/gpt-6.1-sol` at low effort, an 
 
 ### Hook runtime limits
 
-Pi uses the Claude hook budgets: 10 seconds for pre-write and startup work, 15 seconds for post-write, 30 seconds for navigation finalization, and 60 seconds for run-end detection and stop; recall has 5 seconds. On macOS/Linux, timeouts terminate the hook process group. The interpreter for config, lifecycle hooks and background refresh is a non-blank `PYTHON`, else the integration config's `python`, else `python3` ([which Python runs](setup.md#which-python-runs)), and the resolved selected config path is passed to the hooks.
+Pi uses the Claude hook budgets: 10 seconds for pre-write and startup work, 15 seconds for post-write, 30 seconds for navigation finalization, and 60 seconds for run-end detection and stop; recall has 5 seconds. On macOS/Linux, timeouts terminate the hook process group. The interpreter for config, lifecycle hooks and background refresh is a non-blank `PYTHON`, else the integration config's `python`, else `python3` ([which Python runs](setup.md#which-python-runs)), and the resolved selected config path is passed to the hooks. Pi gives up on a saved interpreter that has not read the config after 5 seconds and reads it with `python3`.
 
 Shell change detection and warnings intercept Pi's `bash` tool, not a separate `powershell` tool. Windows path normalization and process-tree cleanup are not supported or live-validated; these limits are not a Windows compatibility claim.
 

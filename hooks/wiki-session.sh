@@ -33,9 +33,11 @@ use_saved_python() {
   [ -n "$1" ] || return 0
   if [ -f "$1" ] && [ -x "$1" ]; then python=$1; else python_problem='is missing or is not executable'; fi
 }
+# A launcher or this hook hands its choice to children in PYTHON and names it in OSB_CHOSEN_PYTHON, so that only
+# another value counts as the user's own.
 explicit_python=0
 blank='^[[:space:]]*$'
-if [[ ! ${PYTHON:-} =~ $blank ]]; then
+if [[ ! ${PYTHON:-} =~ $blank ]] && [ "$PYTHON" != "${OSB_CHOSEN_PYTHON:-}" ]; then
   python=$PYTHON explicit_python=1
 else
   candidate=
@@ -49,10 +51,20 @@ else
   fi
   use_saved_python "$candidate"
 fi
-export PYTHON="$python" # every child below is one of this package's Python programs
+hand_on_python() { # every child below is one of this package's Python programs
+  export PYTHON="$python"
+  if [ "$explicit_python" = 1 ]; then unset OSB_CHOSEN_PYTHON; else export OSB_CHOSEN_PYTHON="$python"; fi
+}
+hand_on_python
+# The saved interpreter failed: go on with python3 from PATH. Fails where the saved one was not in use.
+drop_saved_python() {
+  [ "$explicit_python" = 0 ] && [ "$python" != python3 ] || return 1
+  python=python3 python_problem='failed or did not answer'
+  hand_on_python
+}
 
 python_refusal() {
-  printf 'Saved Python %s %s; wiki writes are refused. Preview the repair, then run the command it prints: OBSIDIAN_AGENT_CONFIG=%q node %q setup --vault %q --configure --python "$(command -v python3)"' \
+  printf 'Saved Python %s %s; wiki writes are refused. If a reviewed batch is unfinished, recover it first (`doctor` lists the step). Preview the repair, then run the command it prints: OBSIDIAN_AGENT_CONFIG=%q node %q setup --vault %q --configure --python "$(command -v python3)"' \
     "$saved_python" "$python_problem" "$properties" "$script_root/scripts/obsidian-second-brain.mjs" "${vault:-<vault>}"
 }
 
@@ -62,8 +74,28 @@ if [ "$cmd" = save-handoff ]; then
   PYTHONDONTWRITEBYTECODE=1 exec "$python" "$script_root/scripts/save_handoff.py" claude
 fi
 
+# Run an interpreter that may never exit: after 3 s its whole process group is killed, well inside the smallest
+# hooks.json timeout. Job control gives each job a group of its own; the caller's stdin is kept.
+bounded() (
+  set -m
+  PYTHONDONTWRITEBYTECODE=1 "$@" <&3 3<&- &
+  job=$!
+  (sleep 3; kill -9 -- "-$job") </dev/null >/dev/null 2>&1 3<&- &
+  watchdog=$!
+  wait "$job" 2>/dev/null
+  status=$?
+  kill -9 -- "-$watchdog" 2>/dev/null
+  wait "$watchdog" 2>/dev/null
+  exit "$status"
+) 3<&0
+
+# Only the saved interpreter is bounded: it is the one a config can point at anything.
 hook_json() {
-  PYTHONDONTWRITEBYTECODE=1 "$python" "$script_root/scripts/hook_json.py" "$@"
+  if [ "$python" = "$saved_python" ]; then
+    bounded "$python" "$script_root/scripts/hook_json.py" "$@"
+  else
+    PYTHONDONTWRITEBYTECODE=1 "$python" "$script_root/scripts/hook_json.py" "$@"
+  fi
 }
 
 # A fixed number of NUL-delimited values preserves spaces, tabs and newlines
@@ -98,7 +130,8 @@ want_warning=0
 want_snapshot=0
 bash_snapshot_owner=
 if [ "$cmd" = bash-pre ]; then
-  read_hook_fields 5 < <(hook_json bash-pre "$properties" "$explicit_override" 2>/dev/null) || exit 0
+  read_bash_pre() { read_hook_fields 5 < <(hook_json bash-pre "$properties" "$explicit_override" 2>/dev/null); }
+  read_bash_pre || { drop_saved_python && read_bash_pre; } || exit 0
   bash_session=${fields[0]}
   guess=${fields[1]}
   bash_command=${fields[2]}
@@ -117,12 +150,11 @@ canonical_dir() {
 }
 
 # 12 fields, and 2 more when the config names an interpreter.
-read_config() { read_hook_fields 14 < <(hook_json config "$properties") || [ "${#fields[@]}" -eq 12 ]; }
+# stdin belongs to the event, which the config step does not read.
+read_config() { read_hook_fields 14 < <(hook_json config "$properties" </dev/null) || [ "${#fields[@]}" -eq 12 ]; }
 # $python did not run: go on with python3 from PATH where it was the saved one, else refuse.
 read_config_without_saved_python() {
-  [ "$explicit_python" = 0 ] && [ "$python" != python3 ] || exit 2
-  python=python3 python_problem='could not be run'
-  export PYTHON="$python"
+  drop_saved_python || exit 2
   read_config || { python_refusal >&2; exit 2; }
 }
 if ! read_config; then
@@ -132,12 +164,12 @@ fi
 if [ "$explicit_python" = 0 ]; then
   if [ "${fields[12]:-}" != "$saved_python" ]; then
     use_saved_python "${fields[12]:-}"
-    export PYTHON="$python"
+    hand_on_python
     [ "$python" = python3 ] || read_config || read_config_without_saved_python
   fi
   if [ "$python" = "$saved_python" ] && [ -n "${fields[13]:-}" ]; then
     python_problem=${fields[13]} python=python3
-    export PYTHON="$python"
+    hand_on_python
   fi
 fi
 properties=${fields[0]}
