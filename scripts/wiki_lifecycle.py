@@ -260,6 +260,10 @@ def validator_module(validator: Path):
             _VALIDATORS[real] = load_source("lifecycle_validate", str(real))
         finally:
             sys.path.remove(str(real.parent))
+    # Without PyYAML the validator calls every page invalid; that is the interpreter's fault, not the page's.
+    if getattr(_VALIDATORS[real], "yaml", True) is None:
+        raise LifecycleError(f"Python environment problem: {sys.executable} cannot import yaml (PyYAML), so the page was not "
+                             "checked. Choose an interpreter that has it with PYTHON or `setup --configure --python`")
     return _VALIDATORS[real]
 
 
@@ -271,6 +275,8 @@ def validate(path: Path, validator: Path, vault: Path) -> str | None:
     # The vault names the bundle whose okf_version selects the rules; a nested folder called wiki is not one.
     try:
         result = validator_module(validator).validate_file(str(path), str(vault / "wiki"))
+    except LifecycleError:
+        raise
     except Exception as exc:  # a validator crash invalidates that page, not the whole batch
         return f"validator failed: {exc}"
     return None if result["valid"] else json.dumps(result)

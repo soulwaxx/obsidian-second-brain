@@ -239,6 +239,8 @@ def _validator_problem(draft: Path, wiki: Path) -> str | None:
     batches (the 300-page `okf-upgrade`) slow. The result and its text are the CLI's (`json.dumps(result)`)."""
     try:
         result = LIFECYCLE.validator_module(MIDDLEWARE / "validate.py").validate_file(str(draft), str(wiki))
+    except LIFECYCLE.LifecycleError:
+        raise
     except Exception as exc:  # a validator crash refuses that draft, as a failing validate.py process did
         return f"validator failed: {exc}"
     return None if result["valid"] else json.dumps(result)
