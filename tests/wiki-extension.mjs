@@ -365,6 +365,82 @@ try {
   }
   process.env.OBSIDIAN_VAULT_PATH = vault;
 
+  // An invalid config without a usable vaultPath leaves the vault unknown: the shared check (config_contract.py)
+  // refuses pages and evidence ledgers under the wiki/ of anything that looks like a vault.
+  {
+    const savedState = process.env.XDG_STATE_HOME;
+    const savedVault = process.env.OBSIDIAN_VAULT_PATH;
+    delete process.env.OBSIDIAN_VAULT_PATH;
+    process.env.XDG_STATE_HOME = path.join(tmp, "unknown-state");
+    const unknown = path.join(tmp, "unknown");
+    const found = path.join(unknown, "vault");
+    fs.mkdirSync(path.join(found, ".obsidian"), { recursive: true });
+    fs.mkdirSync(path.join(unknown, "plain", "wiki"), { recursive: true });
+    fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, "{invalid");
+    const copy = path.join(tmp, "extensions", "obsidian-unknown.ts");
+    fs.writeFileSync(copy, fixtureSource);
+    const unknownHandlers = new Map();
+    await (await import(pathToFileURL(copy))).default(register(unknownHandlers));
+    let calls = 0;
+    const attempt = (toolName, target, cwd = found) => unknownHandlers.get("tool_call")({ toolCallId: `unknown-${calls++}`, toolName, input: { path: target } }, { ...ctx, cwd });
+    for (const bad of ["{invalid", "[]", JSON.stringify({ vaultPath: 42 })]) {
+      fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, bad);
+      for (const toolName of ["write", "edit"]) {
+        for (const target of [path.join(found, "wiki/index.md"), "wiki/topic/page.md", path.join(found, "wiki/meta/evidence/claim.json")]) {
+          const refusal = await attempt(toolName, target);
+          assert.equal(refusal?.block, true, `${bad}: ${toolName} ${target}`);
+          assert.match(refusal.reason, /Obsidian configuration needs repair: (?:cannot load|invalid) .*properties\.json/);
+        }
+        for (const target of [path.join(found, "code.py"), path.join(unknown, "plain/wiki/page.md"), process.env.OBSIDIAN_AGENT_CONFIG]) {
+          assert.equal(await attempt(toolName, target), undefined, `${bad}: ${toolName} ${target}`);
+        }
+      }
+    }
+    for (const bad of ["[".repeat(200000), `{"n":${"9".repeat(5000)}}`, '{"vaultPath":42,"n":NaN}', '{"vaultPath":null,"n":1e999}', '{"vaultPath":"/a\\u0000b"}', JSON.stringify({ vaultPath: path.join(unknown, "file"), features: 3 }), JSON.stringify({ vaultPath: 42, large: "x".repeat(2 ** 21) })]) {
+      fs.writeFileSync(path.join(unknown, "file"), "not a directory");
+      fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, bad);
+      assert.equal((await attempt("write", path.join(found, "wiki/index.md")))?.block, true, bad.slice(0, 60));
+      for (const target of [path.join(found, "code.py"), process.env.OBSIDIAN_AGENT_CONFIG]) assert.equal(await attempt("write", target), undefined, `${bad.slice(0, 60)}: ${target}`);
+    }
+    // A config that breaks during a session keeps the remembered vault protected and may by now mean another one.
+    const remembered = path.join(unknown, "remembered");
+    fs.mkdirSync(path.join(remembered, "wiki"), { recursive: true });
+    for (const bad of ["{invalid", JSON.stringify({ vaultPath: 42 }), "[".repeat(200000)]) {
+      fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, JSON.stringify({ vaultPath: remembered }));
+      assert.equal(await attempt("write", path.join(found, "code.py")), undefined);
+      fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, bad);
+      for (const target of [path.join(found, "wiki/index.md"), path.join(remembered, "wiki/page.md")]) assert.equal((await attempt("write", target))?.block, true, `${bad.slice(0, 60)}: ${target}`);
+      for (const target of [path.join(found, "code.py"), process.env.OBSIDIAN_AGENT_CONFIG]) assert.equal(await attempt("write", target), undefined, `${bad.slice(0, 60)}: ${target}`);
+    }
+    // A check that cannot run refuses.
+    fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, "{invalid");
+    const helper = path.join(tmp, "scripts/config_contract.py");
+    const helperSource = fs.readFileSync(helper);
+    fs.renameSync(helper, `${helper}.real`);
+    fs.writeFileSync(helper, `import runpy, sys\nif any(a.startswith("--unknown-vault-write") for a in sys.argv):\n    raise SystemExit(3)\nrunpy.run_path(__file__ + ".real", run_name="__main__")\n`);
+    assert.equal((await attempt("write", path.join(found, "code.py")))?.block, true, "a check that cannot run refuses");
+    // Neither does a config read that fails before any vault is known, unless there is no config at all.
+    fs.writeFileSync(helper, "raise SystemExit(3)\n");
+    const failing = path.join(tmp, "extensions", "obsidian-failing.ts");
+    fs.writeFileSync(failing, fixtureSource);
+    const failingHandlers = new Map();
+    await (await import(pathToFileURL(failing))).default(register(failingHandlers));
+    const failingWrite = () => failingHandlers.get("tool_call")({ toolCallId: `failing-${calls++}`, toolName: "write", input: { path: path.join(found, "wiki/index.md") } }, { ...ctx, cwd: found });
+    assert.equal((await failingWrite())?.block, true, "a config read that fails refuses");
+    fs.rmSync(process.env.OBSIDIAN_AGENT_CONFIG);
+    assert.equal(await failingWrite(), undefined, "a failing helper without a config stays off");
+    fs.writeFileSync(helper, helperSource);
+    fs.rmSync(`${helper}.real`);
+    fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, JSON.stringify({ vaultPath: null }));
+    assert.equal(await attempt("write", path.join(found, "wiki/index.md")), undefined, "a valid config without a vault stays off");
+    fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, JSON.stringify({ vaultPath: "/nonexistent", sync: { owner: "external" } }));
+    assert.equal(await attempt("write", path.join(found, "wiki/index.md")), undefined, "a valid config whose external vault is missing stays off");
+    fs.rmSync(process.env.OBSIDIAN_AGENT_CONFIG);
+    assert.equal(await attempt("write", path.join(found, "wiki/index.md")), undefined, "a missing config stays off");
+    if (savedState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = savedState;
+    if (savedVault === undefined) delete process.env.OBSIDIAN_VAULT_PATH; else process.env.OBSIDIAN_VAULT_PATH = savedVault;
+  }
+
   // Same-session config changes are reloaded before guarded operations; an empty
   // invocation override is consistently treated as unset.
   process.env.OBSIDIAN_VAULT_PATH = "";

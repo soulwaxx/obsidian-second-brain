@@ -373,6 +373,11 @@ repair, and obtain approval of those changes before editing only the selected
 config. Preserve unrelated fields and revalidate in the same session. Do not
 repeat an unchanged repair proposal or reset other agent/plugin settings.
 
+If such a config names no usable vault and no valid override selects one, the
+vault is unknown. File-tool writes of Markdown pages and evidence ledgers are
+then refused under any `wiki/` folder beside `.obsidian/`, `.vault-meta/` or an
+external state marker, until the config is repaired. Other files stay writable.
+
 Before upgrading from 3.x, finish or recover any pending lifecycle work and
 reviewed batches with that release. A batch's approval binds the exact config
 bytes, so changing the config can prevent recovery of an unfinished batch.

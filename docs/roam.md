@@ -22,7 +22,9 @@ needs that version or a newer 1.x.
 
 A server that starts with a clean environment does not see your shell's
 `OBSIDIAN_AGENT_CONFIG` or `OBSIDIAN_VAULT_PATH`. It then uses
-`~/.config/obsidian-second-brain/properties.json`.
+`~/.config/obsidian-second-brain/properties.json`. A relative value of either
+variable means a path under the directory the server started in, not under a
+conversation's directory, and a leading `~/` means the server's home.
 
 Update with `pi-roam plugin update`. `pi-roam plugin off soulwaxx.wiki` turns the
 plugin off, and `on` turns it on again.

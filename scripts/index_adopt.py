@@ -8,7 +8,7 @@ import stat
 import sys
 import unicodedata
 
-from config_contract import state_agreement, validate_config
+from config_contract import parse_config, state_agreement, validate_config
 
 MW = Path(__file__).resolve().parents[1] / 'skills/wiki/scripts/okf_mw'
 sys.path.insert(0, str(MW))
@@ -78,7 +78,7 @@ def config_snapshot(config):
             finally:
                 os.close(file_fd)
             try:
-                value = json.loads(content.decode('utf-8'))
+                value = parse_config(content.decode('utf-8'))
             except (UnicodeError, ValueError) as exc:
                 raise OSError('invalid selected integration config: ' + str(exc)) from exc
             settings, error = validate_config(value, config)

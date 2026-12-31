@@ -84,7 +84,8 @@ canonical_dir() {
 
 read_hook_fields 12 < <(hook_json config "$properties") || exit 2
 properties=${fields[0]}
-OBSIDIAN_VAULT_PATH=${explicit_override:-${fields[1]}}
+# hook_json.py trims the override and treats a blank one as unset: bash whitespace depends on the caller's locale.
+OBSIDIAN_VAULT_PATH=${fields[1]}
 config_error=${fields[2]}
 guard_flag=${fields[3]}
 retrieval_refresh=${fields[4]}
@@ -112,6 +113,17 @@ feature_enabled() {
 
 # The config value arrives expanded from config_contract.py; the invocation override does not.
 case ${OBSIDIAN_VAULT_PATH:-} in '~' | '~/'*) OBSIDIAN_VAULT_PATH=$HOME${OBSIDIAN_VAULT_PATH#'~'} ;; esac
+# An invalid config without a usable vaultPath leaves the vault unknown, so a file-tool write is judged against the
+# wiki/ of anything that looks like a vault (config_contract.py). Refused too when that check fails. A state-layout-*
+# error comes from a valid config that names its vault, so a missing one (an unmounted drive) stays inactive.
+if [ "$cmd" = prewrite ] && [ -n "$config_error" ] && [ "${config_error#state-layout-}" = "$config_error" ] && ! canonical_dir "${OBSIDIAN_VAULT_PATH:-}" >/dev/null; then
+  read_hook_fields 5 < <(hook_json write) || exit 2
+  case ${fields[0]} in Edit | MultiEdit | NotebookEdit | Write) ;; '') exit 2 ;; *) exit 0 ;; esac
+  [ -n "${fields[1]}" ] || exit 2
+  hook_json unknown-vault-write "$properties" "${fields[1]}" "$(pwd -P)" \
+    || hook_json deny "Obsidian configuration is invalid ($config_error); only the selected config file may be repaired before wiki writes"
+  exit 0
+fi
 vault=$(canonical_dir "${OBSIDIAN_VAULT_PATH:-}") || exit 0
 invocation_cwd=$(pwd -P)
 

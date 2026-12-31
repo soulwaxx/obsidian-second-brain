@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
 import re
+import stat
 import sys
 import threading
 from pathlib import Path
@@ -89,15 +91,37 @@ def obsidian_git_diagnostics(vault: Path) -> list[tuple[str, str]]:
     return errors
 
 
-def load_config(path: str | Path) -> tuple[dict[str, Any] | None, str | None]:
+def _finite_number(text: str) -> float:
+    """NaN, Infinity and overflowing numbers are not JSON: the TypeScript readers could not parse them back."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"{text[:40]} is not a finite number")
+    return value
+
+
+def parse_config(text: str) -> Any:
+    """The JSON of a config; every failure is a ``ValueError``."""
+    try:
+        return json.loads(text, parse_float=_finite_number, parse_constant=_finite_number)
+    except RecursionError as exc:
+        raise ValueError("nested too deeply") from exc
+
+
+def load_config(path: str | Path, for_guard: bool = False) -> tuple[dict[str, Any] | None, str | None]:
+    """``for_guard``: the hook and Pi must neither block on a FIFO nor fail on a vaultPath they cannot pass on."""
     config_path = Path(path)
     try:
-        value = json.loads(config_path.read_text(encoding="utf-8"))
+        if for_guard and not stat.S_ISREG(config_path.stat().st_mode):
+            return None, f"cannot load {config_path}: not a regular file"
+        value = parse_config(config_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None, None
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         return None, f"cannot load {config_path}: {exc}"
-    return validate_config(value, config_path)
+    value, error = validate_config(value, config_path)
+    if for_guard and value and isinstance(value.get("vaultPath"), str) and re.search("[\0\ud800-\udfff]", value["vaultPath"]):
+        return None, f"invalid {config_path}: vaultPath contains a character that no path can have"
+    return value, error
 
 
 def validate_config(value: Any, config_path: str | Path) -> tuple[dict[str, Any] | None, str | None]:
@@ -367,13 +391,15 @@ def pi_tool_settings(config: dict[str, Any] | None) -> dict[str, Any]:
     return {"toolExposure": exposure, "skillExposure": skills, "valid": not errors, "error": "; ".join(errors) or None}
 
 
+def _tool_path(path: str) -> str:
+    """Expand ``~`` and ``~/`` only: file tools take ``~name`` literally."""
+    return os.path.expanduser(path) if path == "~" or path.startswith("~/") else path
+
+
 def repair_target(config_path: str | Path, target_path: str, cwd: str) -> bool:
     """Accept only the selected, existing regular config file, without symlinks."""
-    import os
-    import stat
-
     selected = Path(config_path).expanduser()
-    target = Path(target_path).expanduser()
+    target = Path(_tool_path(target_path))
     if not selected.is_absolute():
         selected = Path(cwd) / selected
     if not target.is_absolute():
@@ -387,6 +413,51 @@ def repair_target(config_path: str | Path, target_path: str, cwd: str) -> bool:
         return stat.S_ISREG(info.st_mode) and target.resolve(strict=True) == selected.resolve(strict=True)
     except (OSError, RuntimeError):
         return False
+
+
+def _is_wiki_folder(folder: Path) -> bool:
+    """``wiki/``, or another spelling that a case-insensitive filesystem opens as (or would create as) that folder."""
+    if folder.name.casefold() != "wiki":
+        return False
+    try:
+        return folder.name == "wiki" or folder.samefile(folder.parent / "wiki")
+    except FileNotFoundError:
+        return not os.path.lexists(folder) and not os.path.lexists(folder.parent / "wiki")
+
+
+def _looks_like_vault(folder: Path) -> bool:
+    """Whether ``folder`` has ``.obsidian/``, ``.vault-meta/`` or an external state marker."""
+    if (folder / ".obsidian").is_dir() or (folder / ".vault-meta").is_dir():
+        return True
+    layout = load_state_layout()
+    if layout is None:
+        return True  # the marker cannot be looked up
+    try:
+        return layout.registered(folder)
+    except layout.StateLayoutError:
+        return True  # a marker or state root that cannot be read proves nothing
+
+
+def unknown_vault_refuses(config_path: str | Path, target_path: str, cwd: str) -> bool:
+    """Whether a file-tool write must wait for the repair of an invalid config that names no usable vault.
+
+    The hook and the Pi extension ask only in that state. Any vault may then be the selected one, so Markdown pages
+    and evidence ledgers under the ``wiki/`` folder of anything that looks like a vault are refused; the selected
+    config stays writable. The path as written and what it resolves to are both judged.
+    """
+    if repair_target(config_path, target_path, cwd):
+        return False
+    written = os.path.join(cwd, _tool_path(target_path))
+    for spelling in {os.path.normpath(written), os.path.realpath(written), os.path.realpath(os.path.normpath(written))}:
+        target = Path(spelling)
+        name = target.name.casefold()
+        for folder in target.parents:
+            if not _is_wiki_folder(folder):
+                continue
+            ledger = name.endswith(".json") and [part.casefold() for part in target.relative_to(folder).parts[:2]] == ["meta", "evidence"]
+            if (name.endswith(".md") or ledger) and _looks_like_vault(folder.parent):
+                return True
+    return False
 
 
 def with_expanded_vault(config: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -406,15 +477,24 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("config")
     parser.add_argument("--repair-target")
+    parser.add_argument("--unknown-vault-write")
     parser.add_argument("--cwd", default=os.getcwd())
     args = parser.parse_args()
-    value, error = load_config(args.config)
+    value, error = load_config(args.config, for_guard=True)
     usable = None if error else value
     result = {"config": with_expanded_vault(value), "error": error, "autoRecall": auto_recall_settings(usable), "semantic": semantic_settings(usable), "pi": pi_tool_settings(usable),
               "sync": sync_settings(usable), "state": state_report(usable, os.environ.get("OBSIDIAN_VAULT_PATH"))}
     if args.repair_target is not None:
         result["repairTarget"] = repair_target(args.config, args.repair_target, args.cwd)
-    print(json.dumps(result))
+    if args.unknown_vault_write is not None:
+        result["refused"] = unknown_vault_refuses(args.config, args.unknown_vault_write, args.cwd)
+    try:
+        text = json.dumps(result)
+    except RecursionError:  # some Python versions parse deeper nesting than they can write
+        vault = (value or {}).get("vaultPath")
+        result.update(config={"vaultPath": vault if isinstance(vault, str) else None}, error=error or f"cannot load {args.config}: nested too deeply")
+        text = json.dumps(result)
+    print(text)
     return 0
 
 

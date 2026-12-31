@@ -60,13 +60,17 @@ def state_fix_owner(state, configured_owner):
     return string(configured_owner) if agreement.startswith("state-layout-missing") else ""
 
 
+def config_file(path):
+    """Trimmed like Pi and Pi Roam do; a blank ``OBSIDIAN_AGENT_CONFIG`` counts as unset."""
+    return Path(path.strip() or "~/.config/obsidian-second-brain/properties.json").expanduser()
+
+
 def config(path):
     from config_contract import (auto_recall_settings, load_config, semantic_settings, state_report,
                                  sync_settings, with_expanded_vault)
 
-    path = Path(path).expanduser().absolute()
-    config_exists = path.is_file()
-    value, error = load_config(path) if config_exists else (None, None)
+    path = config_file(path).absolute()
+    value, error = load_config(path, for_guard=True)
     usable = value if not error else None
     flags = obj(obj(usable).get("features"))
     recall = auto_recall_settings(usable)
@@ -75,8 +79,9 @@ def config(path):
     # sync.owner is reported like a config error, so every write path the hook already refuses refuses it too.
     # The state view reads the config even when it is invalid (only its vaultPath and sync matter here), so a
     # run's stale snapshot can still be found and discarded at session start.
-    state = state_report(value, os.environ.get("OBSIDIAN_VAULT_PATH"))
-    fields(path, string(obj(with_expanded_vault(value)).get("vaultPath")), error or state["agreement"] or "",
+    override = os.environ.get("OBSIDIAN_VAULT_PATH", "").strip()
+    state = state_report(value, override)
+    fields(path, override or string(obj(with_expanded_vault(value)).get("vaultPath")), error or state["agreement"] or "",
            flags.get("guard") is not False, flags.get("retrievalRefresh") is not False,
            recall["enabled"], recall["maxResults"], recall["tokenBudget"],
            all(semantic[key] is True for key in ("valid", "enabled", "refresh")),
@@ -89,11 +94,13 @@ def early(event, path, override):
     data = {}
     if session or "prompt" in event:
         try:
-            data = obj(json.loads(Path(path).expanduser().read_text(encoding="utf-8")))
+            path = config_file(path)
+            if path.is_file():  # a FIFO would block the prompt or the Bash call
+                data = obj(json.loads(path.read_text(encoding="utf-8")))
         except (OSError, ValueError, RuntimeError):
             pass
     enabled = obj(obj(data.get("features")).get("autoRecall")).get("enabled") is True
-    guess = override or string(data.get("vaultPath"))
+    guess = override.strip() or string(data.get("vaultPath"))
     return session, str(Path(guess).expanduser()) if guess else "", enabled
 
 
@@ -145,6 +152,10 @@ def main(operation, args):
         from config_contract import repair_target
 
         return 0 if repair_target(*args) else 1
+    elif operation == "unknown-vault-write":
+        from config_contract import unknown_vault_refuses
+
+        return 1 if unknown_vault_refuses(*args) else 0
     elif operation == "deny":
         hook_output("PreToolUse", permissionDecision="deny", permissionDecisionReason=args[0])
     elif operation == "context":
