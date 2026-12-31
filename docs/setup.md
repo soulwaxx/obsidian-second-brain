@@ -1393,6 +1393,12 @@ cleanly (log status `stopped`). A page being embedded is lost, but every page al
 published stays in `chunks.next.json` (or `chunks.json` for a first build), and a later
 run resumes from it.
 
+A manual build, the worker and the exclusion purge publish one at a time, under a lock on
+the retrieval directory (the one BM25 publication takes). Embedding runs outside it. A
+writer whose cache file was replaced since it read it is refused (`concurrent
+replacement`) instead of overwriting the newer one; rerun it. A writer waits at most 30 s
+for the lock, then fails; the lock of a process that died is released by the system.
+
 #### Model and profile migration
 
 When the configured model or profile differs from what `chunks.json` was built for,

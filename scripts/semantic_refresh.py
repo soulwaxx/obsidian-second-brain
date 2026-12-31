@@ -123,10 +123,12 @@ def run(vault: Path, config_path: Path) -> dict[str, Any]:
         why: dict[str, str] = {}
         if chunks.model_digest(url, options["model"], timeout=options["timeout"], why=why) is None:
             return {"status": "unavailable", "reason": why.get("reason", "model-unverified"), "model": options["model"], **purged}
+        # Taken before the decision, so migration progress published meanwhile is not taken for a leftover.
+        leftover = chunks.work_identity(vault)
         reason = build_needed(vault, options, chunks, retrieve)
         if reason is None:
             # Current for the configured model and profile: a migration cache left by an earlier change is moot.
-            discarded = {"discarded": NEXT_NAME} if chunks.discard_migration(vault) else {}
+            discarded = {"discarded": NEXT_NAME} if chunks.discard_migration(vault, leftover) else {}
             return {"status": "current", **discarded, **purged}
 
         def should_stop() -> bool:
