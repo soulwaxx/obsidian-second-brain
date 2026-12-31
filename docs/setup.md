@@ -148,12 +148,14 @@ the same JSON. Default `doctor`, Pi `wiki_doctor` and the MCP tool never run it.
   journal that was there before the run is never removed. It then removes the
   vault's state folder if this run created it and it is empty, not the parent
   folders `obsidian-second-brain/vaults` it may have created. A journal left after
-  a switch can make the next preview refuse with `ownership-journal-conflict`.
+  a switch can make the next preview refuse with `ownership-journal-conflict`; see
+  [Resolve an ownership journal conflict](#resolve-an-ownership-journal-conflict).
 - When an apply fails, setup undoes what it wrote (for every `sync.owner`). A file
   that was changed or replaced meanwhile is left as it is, the rest is still undone,
   and the error keeps the original reason and names the paths that were left. The
   rollback is best effort. A new file is written under a temporary name and linked
-  into place without replacing, so a write that fails part way leaves nothing.
+  into place without replacing, so a write that fails part way leaves nothing. The
+  vault's filesystem must support hard links.
 - A repeated run after apply previews no changes.
 
 ### Switching an existing vault
@@ -172,6 +174,20 @@ the same JSON. Default `doctor`, Pi `wiki_doctor` and the MCP tool never run it.
   `syncOwner` is replaced atomically.
 - Switching back to `obsidian-git` is not supported; it is refused with
   `sync-owner-downgrade-unsupported` and nothing is changed.
+
+### Resolve an ownership journal conflict
+
+`ownership-journal-conflict` names two journals that differ: the state folder's and
+the vault's own. After a failed switch, the state folder's journal is usually the
+vault's journal plus the indexes written since. Do not delete it: later syncs would
+refuse those indexes as unowned.
+
+1. Stop other agents that use this vault, and back up both files.
+2. Compare the `entries` of both. Continue only if every entry of the vault's own
+   journal is in the state folder's journal, unchanged. Otherwise the two histories
+   differ: keep both files and do not merge them by guessing.
+3. Copy the state folder's journal over the vault's own journal, then preview the
+   setup again.
 
 ### Moving or renaming the vault
 

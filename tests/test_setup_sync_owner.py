@@ -462,6 +462,60 @@ class SyncOwnerSetupTests(unittest.TestCase):
                                 env=self.env, text=True, capture_output=True)
         self.assertIn("[WRITE] wiki/new/index.md", result.stdout, result.stdout + result.stderr)
 
+    def test_a_conflicting_kept_journal_is_resolved_as_documented(self):
+        self.git_vault_with_journal()
+        self.config.unlink()
+        self.two_index_vault()
+        plan = self.bootstrap.plan_for(self.vault, self.config, sync_owner="external")
+        journal = self.state_dir() / "okf-index-ownership.json"
+
+        def record_another(*_):
+            value = json.loads(journal.read_text())
+            value["entries"]["wiki/other/index.md"] = {"path": "wiki/other/index.md", "before": None, "after": "abc"}
+            journal.write_text(json.dumps(value))
+            raise OSError("a later index changed")
+
+        with mock.patch.object(self.bootstrap, "record_created", side_effect=record_another):
+            with self.assertRaisesRegex(ValueError, "a later index changed"):
+                self.bootstrap.apply_plan(plan)
+        with self.assertRaisesRegex(ValueError, "already holds a different ownership journal"):
+            self.bootstrap.plan_for(self.vault, self.config, sync_owner="external")
+        own = self.vault / ".git" / "okf-index-ownership.json"
+        before, kept = json.loads(own.read_text())["entries"], json.loads(journal.read_text())["entries"]
+        self.assertEqual({**kept, **before}, kept)
+        own.write_bytes(journal.read_bytes())
+        self.bootstrap.plan_for(self.vault, self.config, sync_owner="external")
+
+    def test_scaffold_refuses_when_the_marker_disappears_before_the_index_sync(self):
+        self.two_index_vault()  # without a config, so the sync step itself could not notice the lost marker
+        plan = self.bootstrap.plan_for(self.vault, self.config, sync_owner="external")
+        marker = self.state_dir() / "vault.json"
+        real = self.bootstrap._public_parent_matches
+
+        def matches(*args):
+            marker.unlink(missing_ok=True)
+            return real(*args)
+
+        with mock.patch.object(self.bootstrap, "_public_parent_matches", side_effect=matches):
+            with self.assertRaisesRegex((OSError, ValueError), "only an external state layout"):
+                self.bootstrap.apply_plan(plan)
+        self.assertFalse((self.vault / ".vault-meta").exists())
+
+    def test_an_unreadable_journal_does_not_stop_the_rollback(self):
+        self.two_index_vault()
+        plan = self.bootstrap.plan_for(self.vault, self.config, sync_owner="external")
+        journal = self.state_dir() / "okf-index-ownership.json"
+
+        def damage(*_):
+            journal.write_text("[" * 200000)
+            raise OSError("a later index changed")
+
+        with mock.patch.object(self.bootstrap, "record_created", side_effect=damage):
+            with self.assertRaisesRegex(ValueError, "a later index changed") as caught:
+                self.bootstrap.apply_plan(plan)
+        self.assertIn(str(journal), str(caught.exception))
+        self.assertTrue(journal.is_file())
+
     def test_rollback_leaves_the_lock_another_process_holds_or_replaced(self):
         holder = ("import sys; sys.path.insert(0, sys.argv[1]); import ownership\n"
                   "with ownership.locked(sys.argv[2]) as context:\n"

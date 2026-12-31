@@ -737,7 +737,7 @@ def _undo_sync_state(state: dict, journal, created_indexes: list, vault: Path) -
                 os.unlink(JOURNAL_NAME, dir_fd=root_fd)
         if held and held == state["lock"] and not os.fstat(lock_fd).st_size:
             os.unlink(LOCK_NAME, dir_fd=root_fd)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         pass  # whatever is still there is named below
     finally:
         if lock_fd is not None:
@@ -883,8 +883,10 @@ def apply_plan(plan: dict) -> dict:
                 raise ValueError(f"destination changed during apply: {target}")
         if not plan.get("configure"):
             if external:
+                layout = state_layout.resolve(Path(plan["vault"]))
                 root = Path(state_layout.external_root(plan["vault"]))
-                sync_state = {"root": root, "fd": _directory_fd(root, created_dirs), "lock": None,
+                # Refuses when the marker has gone: the sync step would then write its state into the vault.
+                sync_state = {"root": root, "fd": state_layout.open_root(layout, create=False), "lock": None,
                               "hadJournal": os.path.lexists(root / JOURNAL_NAME)}
                 # Create a missing lock here, so rollback knows which file is this run's to remove.
                 with contextlib.suppress(FileExistsError):
