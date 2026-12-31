@@ -259,9 +259,9 @@ unchanged.
 
 ## 1. Prepare tools and select paths
 
-Install Claude Code or Pi and Python 3.14 or newer. In `obsidian-git` mode also install Git and Obsidian; `external` and `none` need neither (Obsidian is optional, and Git is only used to install the package from source and by `source-history`). Install the package's Python dependencies (PyYAML and markdown-it-py) in the Python environment used by both clients; see the [README requirements](../README.md#requirements). Ensure `python3 --version` reports the supported version. If the
+Install Claude Code or Pi, Node.js 22.19 or newer and Python 3.12 or newer. In `obsidian-git` mode also install Git and Obsidian; `external` and `none` need neither (Obsidian is optional, and Git is only used to install the package from source and by `source-history`). Install the package's Python dependencies (PyYAML and markdown-it-py) in the Python environment used by both clients; see the [README requirements](../README.md#requirements). Ensure `python3 --version` reports the supported version. If the
 launcher cannot start that interpreter, activate the environment or set
-`PYTHON=/path/to/python3.14`.
+`PYTHON=/path/to/python3.12`.
 
 ### Which Python runs
 
@@ -281,7 +281,7 @@ without PyYAML first on `PATH`; page checks then report a Python environment
 problem. Save an interpreter to avoid that: `setup --configure`
 ([below](#4-preview-the-configuration-profile)) writes `python` into the config.
 The default is the saved path, else the interpreter running setup; `--python
-PATH` chooses another. It must be Python 3.14 or newer and import `yaml`. The
+PATH` chooses another. It must be Python 3.12 or newer and import `yaml`. The
 path is saved as given, with symlinks unresolved, so a virtual environment's
 `python` stays that environment. Scaffold-only setup never adds the key.
 

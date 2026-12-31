@@ -23,7 +23,7 @@ from config_contract import (EXTERNAL_SYNC_OWNERS, SEMANTIC_DEFAULTS, SYNC_OWNER
                              obsidian_git_diagnostics, pi_tool_settings, saved_python, semantic_settings, state_agreement, sync_settings,
                              symlinked_config_component)
 from module_loading import load_source
-from python_probe import explicit_python, gap, saved_problem
+from python_probe import MIN_PYTHON, MIN_PYTHON_TEXT, explicit_python, gap, saved_problem
 import drive_hygiene
 import semantic_profiles
 import search_lifecycle
@@ -126,9 +126,9 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
                   "skipped": [name for name, left_out in (("okfUpgrade", not okf_upgrade), ("retrievalPolicy", quick),
                                                           ("semanticCoverage", quick)) if left_out]},
         "config": {"path": str(config_file), "valid": config_error is None, "exists": config_file.exists(), "error": config_error},
-        "dependencies": {"python": sys.version.split()[0], "pythonMinimum": "3.14",
-                         "pythonSupported": sys.version_info >= (3, 14),
-                         "pythonError": None if sys.version_info >= (3, 14) else "Python 3.14 or newer is required; select a supported Python environment for both clients.",
+        "dependencies": {"python": sys.version.split()[0], "pythonMinimum": MIN_PYTHON_TEXT,
+                         "pythonSupported": sys.version_info >= MIN_PYTHON,
+                         "pythonError": None if sys.version_info >= MIN_PYTHON else f"Python {MIN_PYTHON_TEXT} or newer is required; select a supported Python environment for both clients.",
                          "pyyaml": importlib.util.find_spec("yaml") is not None,
                          "git": bool(shutil.which("git"))},
         "vault": str(vault) if vault else None,
@@ -508,7 +508,7 @@ def _recover_batch_action(vault: Path, config_file: Path, batch_id: str) -> dict
     python = "<python-with-PyYAML>" if placeholder else sys.executable
     return _action(
         "recover-batch", "Recover the unfinished reviewed batch before changing the config, which it is bound to"
-        + ("; replace the placeholder with a Python 3.14+ that has PyYAML" if placeholder else "") + ".",
+        + (f"; replace the placeholder with a Python {MIN_PYTHON_TEXT}+ that has PyYAML" if placeholder else "") + ".",
         "which-python-runs", [python, str(PACKAGE_ROOT / "scripts/obsidian-second-brain.py"), "batch-recover", "--vault", str(vault),
                               "--batch-id", batch_id],
         env={"PYTHON": python, "OBSIDIAN_AGENT_CONFIG": str(config_file)}, mutates=True, review=True, manual=placeholder)
@@ -531,9 +531,9 @@ def _next_actions(reason: str, vault: Path | None, config_file: Path, sync_owner
         repair.append(python)
     actions = {
         "saved-python-unusable": [_action(
-            "repair-saved-python", "Preview the reviewed setup that saves a Python 3.14+ with PyYAML; apply only its reviewed plan hash.",
+            "repair-saved-python", f"Preview the reviewed setup that saves a Python {MIN_PYTHON_TEXT}+ with PyYAML; apply only its reviewed plan hash.",
             "1-prepare-tools-and-select-paths", repair, env=env, manual=not repair or repair[-1] != python)],
-        "python-unsupported": [_action("select-python", "Select a Python 3.14+ environment for both clients.", "1-prepare-tools-and-select-paths", manual=True)],
+        "python-unsupported": [_action("select-python", f"Select a Python {MIN_PYTHON_TEXT}+ environment for both clients.", "1-prepare-tools-and-select-paths", manual=True)],
         "pyyaml-missing": [_action("install-requirements", "Install the shipped requirements into this Python environment.",
                                    "1-prepare-tools-and-select-paths",
                                    [python, "-m", "pip", "install", "-r", str(PACKAGE_ROOT / "requirements.txt")],
@@ -629,7 +629,7 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
                                                   ("pyyaml-missing", not deps["pyyaml"])) if failed]
     stages = [_stage("package", "blocked" if package_problems else "ok", package_problems[0] if package_problems else None,
                      (f"saved Python {saved['path']} {saved['problem']}; wiki writes are refused" if saved.get("problem")
-                      else "Python 3.14+ and PyYAML are required") if package_problems else None,
+                      else f"Python {MIN_PYTHON_TEXT}+ and PyYAML are required") if package_problems else None,
                      root=str(PACKAGE_ROOT), version=package_version(), python=deps["python"], problems=package_problems,
                      optional={"markdownItPy": markdown_it, "git": deps["git"]})]
 
@@ -1604,7 +1604,7 @@ def main() -> int:
     parser.add_argument("--apply", action="store_true", help="setup: apply the plan confirmed by --confirm")
     parser.add_argument("--confirm", help="setup: exact plan hash shown by the reviewed preview")
     parser.add_argument("--sync-owner", choices=SYNC_OWNERS, help="setup: who syncs the vault. external or none keep all package state outside the vault (apply probes its filesystem first); required when --configure creates a new config, otherwise an existing config keeps its value")
-    parser.add_argument("--python", help="setup --configure: the Python 3.14+ with PyYAML to save as the config's `python` (default: the saved one, else the one running setup)")
+    parser.add_argument("--python", help=f"setup --configure: the Python {MIN_PYTHON_TEXT}+ with PyYAML to save as the config's `python` (default: the saved one, else the one running setup)")
     parser.add_argument("--quick", action="store_true", help="doctor: check freshness by file fingerprint and skip the checks that read every page (depth.skipped names them)")
     parser.add_argument("--skip-okf-upgrade", action="store_true", help="doctor: skip the OKF 0.3 readiness scan (okfUpgrade.skipped is true)")
     args = parser.parse_args()

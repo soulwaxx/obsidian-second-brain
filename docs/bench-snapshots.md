@@ -8,7 +8,7 @@ A future proposal needs an explicit filesystem/trust contract, collision and con
 
 ## Method
 
-Run from the repository root with Python 3.14+ and the package's dependencies. For example, isolate the profile and state without using a real vault:
+Run from the repository root with Python 3.12+ and the package's dependencies. For example, isolate the profile and state without using a real vault:
 
 ```sh
 T=$(mktemp -d)

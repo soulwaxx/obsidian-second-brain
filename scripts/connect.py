@@ -39,7 +39,7 @@ if str(SCRIPTS) not in sys.path:
 
 from config_contract import load_config, saved_python  # noqa: E402
 from module_loading import load_source  # noqa: E402
-from python_probe import MIN_PYTHON, Refusal, explicit_python, probe_flags, probe_interpreter  # noqa: E402
+from python_probe import MIN_PYTHON_TEXT, Refusal, explicit_python, probe_flags, probe_interpreter  # noqa: E402
 import connect_adapters  # noqa: E402
 from connect_adapters.spec import Adapter, ExtraEntry, Location  # noqa: E402
 
@@ -1579,7 +1579,7 @@ def _entry_state(record: dict[str, Any]) -> list[dict[str, str]]:
 
 
 def interpreter_problem(interpreter: str, probes: dict[str, str | None]) -> str | None:
-    """Why the pinned interpreter cannot run the server (Python < 3.14 or no yaml), else None.
+    """Why the pinned interpreter cannot run the server (too old a Python or no yaml), else None.
 
     The check runs the interpreter read-only with a 5 s timeout, once per interpreter in a doctor run
     (`probes` is that run's cache). It never compares against the interpreter that runs doctor.
@@ -1588,7 +1588,7 @@ def interpreter_problem(interpreter: str, probes: dict[str, str | None]) -> str 
         try:
             python_ok, yaml_ok, _ = probe_flags(Path(interpreter), 5)
             probes[interpreter] = (None if python_ok and yaml_ok else
-                                   f"{interpreter} is older than Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]}" if not python_ok else
+                                   f"{interpreter} is older than Python {MIN_PYTHON_TEXT}" if not python_ok else
                                    f"{interpreter} cannot import yaml")
         except subprocess.TimeoutExpired:
             probes[interpreter] = f"{interpreter} did not answer within 5 s"

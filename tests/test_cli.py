@@ -89,8 +89,8 @@ class CliTests(unittest.TestCase):
             "sys.version = '.'.join(map(str, sys.version_info)); "
             "raise SystemExit(namespace['main']())"
         )
-        for version, supported in (("3.9.6", False), ("3.13.7", False),
-                                   ("3.14.0", True), ("3.15.0", True)):
+        for version, supported in (("3.9.6", False), ("3.11.14", False),
+                                   ("3.12.0", True), ("3.15.0", True)):
             with self.subTest(version=version):
                 result = subprocess.run(
                     [sys.executable, "-c", launcher, str(CLI), version, "doctor", "--json"],
@@ -99,18 +99,18 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0 if supported else 1, result.stderr)
                 dependencies = json.loads(result.stdout)["dependencies"]
                 self.assertEqual(dependencies["python"], version)
-                self.assertEqual(dependencies["pythonMinimum"], "3.14")
+                self.assertEqual(dependencies["pythonMinimum"], "3.12")
                 self.assertIs(dependencies["pythonSupported"], supported)
                 if supported:
                     self.assertIsNone(dependencies["pythonError"])
                 else:
-                    self.assertIn("Python 3.14 or newer", dependencies["pythonError"])
+                    self.assertIn("Python 3.12 or newer", dependencies["pythonError"])
         text = subprocess.run(
-            [sys.executable, "-c", launcher, str(CLI), "3.13.7", "doctor"],
+            [sys.executable, "-c", launcher, str(CLI), "3.11.14", "doctor"],
             cwd=self.root, env=self.env, text=True, capture_output=True,
         )
         self.assertEqual(text.returncode, 1, text.stderr)
-        self.assertIn("Python 3.14 or newer", text.stderr)
+        self.assertIn("Python 3.12 or newer", text.stderr)
         self.assertFalse((self.vault / ".vault-meta").exists())
 
     def test_vault_override_selection_matches_hook_despite_conflicting_default(self):

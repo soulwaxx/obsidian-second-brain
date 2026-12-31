@@ -534,6 +534,21 @@ class FrameworkTests(ConnectCase):
             self.assertEqual(payload["code"], code, body)
         self.assertEqual(self.refused("fixture-json", "--python", str(self.root / "missing"))["code"], "interpreter-invalid")
 
+    def test_python_3_12_is_the_oldest_accepted_interpreter(self):
+        shim = self.root / "bin/versioned-python"
+
+        def pretend(version):  # the real probe code, run with another version number
+            shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" -B -c "import sys; sys.version_info = {version}\n$3"\n',
+                            encoding="utf-8")
+            shim.chmod(0o755)
+
+        pretend((3, 11, 14))
+        payload = self.refused("fixture-json", "--python", str(shim))
+        self.assertEqual(payload["code"], "interpreter-unsuitable")
+        self.assertIn("older than Python 3.12", payload["error"])
+        pretend((3, 12, 0))
+        self.apply("fixture-json", extra=("--python", str(shim)))
+
     def test_connect_makes_no_vault_write_git_network_or_agent_cli_call(self):
         calls = []
         vault_before = snapshot(self.vault)

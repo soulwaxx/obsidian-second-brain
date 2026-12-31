@@ -425,7 +425,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, "")
         self.assertIn("cannot start Python interpreter", result.stderr)
-        self.assertIn("Python 3.14+", result.stderr)
+        self.assertIn("Python 3.12+", result.stderr)
         self.assertIn("PYTHON=", result.stderr)
         self.assertFalse(self.vault.exists())
         routed = subprocess.run([node, str(LAUNCHER), "setup", "--vault", str(self.vault), "--json"], cwd=self.outside,

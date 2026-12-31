@@ -10,7 +10,7 @@ Each `tools/call` runs the existing bounded `--pi-tool` bridge, so validation, t
 
 ## Configure a client
 
-Use an absolute path to the installed package and pin the Python interpreter that has [`requirements.txt`](../requirements.txt) installed (Python 3.14 or newer):
+Use an absolute path to the installed package and pin the Python interpreter that has [`requirements.txt`](../requirements.txt) installed (Python 3.12 or newer):
 
 ```json
 {
@@ -18,7 +18,7 @@ Use an absolute path to the installed package and pin the Python interpreter tha
     "obsidian-wiki": {
       "command": "node",
       "args": ["<package root>/scripts/obsidian-second-brain.mjs", "mcp"],
-      "env": { "PYTHON": "/path/to/python3.14" }
+      "env": { "PYTHON": "/path/to/python3.12" }
     }
   }
 }
@@ -29,7 +29,7 @@ Use an absolute path to the installed package and pin the Python interpreter tha
 A version-pinned `npx` form works when no local install exists:
 
 ```json
-{ "command": "npx", "args": ["-y", "@soulwaxx/obsidian-second-brain@<version>", "mcp"], "env": { "PYTHON": "/path/to/python3.14" } }
+{ "command": "npx", "args": ["-y", "@soulwaxx/obsidian-second-brain@<version>", "mcp"], "env": { "PYTHON": "/path/to/python3.12" } }
 ```
 
 Do not use an unpinned `npx -y @soulwaxx/obsidian-second-brain mcp`: it contacts npm every time the agent starts and may run a version you have not reviewed. The absolute-path form makes no network call and runs exactly the installed, reviewed version.

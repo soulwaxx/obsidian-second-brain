@@ -87,8 +87,8 @@ if (!native && !mcp && refusal) {
     if (child.pid === undefined) {
       startFailed = true;
       console.error(`obsidian-second-brain: cannot start Python interpreter ${JSON.stringify(python)} (${error.code ?? error.message}). `
-        + "Python 3.14+ with the package requirements is required: activate that environment so python3 resolves to it, "
-        + "or set PYTHON=/path/to/python3.14. See docs/setup.md (Prepare tools and select paths).");
+        + "Python 3.12+ with the package requirements is required: activate that environment so python3 resolves to it, "
+        + "or set PYTHON=/path/to/python3.12. See docs/setup.md (Prepare tools and select paths).");
     } else {
       console.error(`obsidian-second-brain: ${error.message}`);
     }

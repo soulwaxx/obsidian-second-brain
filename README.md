@@ -20,13 +20,14 @@ preserves existing notes and unrelated settings, and refuses conflicts.
 
 Supported platforms: macOS and Linux.
 
-- Claude Code or Pi; Python 3.14 or newer with PyYAML; markdown-it-py for maintenance and evidence reports, outlines, and section-selected reads.
+- Claude Code or Pi; Python 3.12 or newer with PyYAML; markdown-it-py for maintenance and evidence reports, outlines, and section-selected reads.
   `setup --configure` saves the interpreter's path, so a project's virtual
   environment does not change which Python runs
   ([which Python runs](docs/setup.md#which-python-runs)).
-- Node.js 18 or newer for the package CLI launcher. Use a supported Node.js LTS
-  release; Node 18 is end-of-life. Pi has its own Node.js requirement, which can
-  be higher than this package minimum.
+- Node.js 22.19 or newer. Earlier 22.x releases are not supported: Pi requires
+  22.19, and before 22.18 Node.js cannot load TypeScript files without a flag.
+  Pi Roam has its own, higher requirement: Pi Roam 1.12.0 declares Node.js
+  26.15.1 or newer.
 - For `sync.owner: "obsidian-git"` (the default): Obsidian with the
   owner-installed Obsidian Git plugin for version control. Setup validates its
   installed manifest and enabled-plugin list before applying the configuration
@@ -39,7 +40,7 @@ Supported platforms: macOS and Linux.
   `obsidian-second-brain` bin is not on the shell path. Installing the agent
   package does not necessarily add that bin to the path.
 
-Ensure `python3 --version` reports Python 3.14 or newer. Install the Python runtime dependencies from the active package checkout (or unpacked package):
+Ensure `python3 --version` reports Python 3.12 or newer. Install the Python runtime dependencies from the active package checkout (or unpacked package):
 
 ```sh
 python3 -m venv "$HOME/.venvs/obsidian-second-brain"
@@ -576,8 +577,8 @@ shellcheck tests/install-smoke.sh
 ```
 
 Installation tests use temporary agent settings and a disposable vault, not the
-real profile, and do not send a model prompt. Required CI checks Linux with Node 26
-and Python 3.14/3.15; manual runs also check macOS. Use Conventional Commit PR titles: `feat:` releases a minor
+real profile, and do not send a model prompt. Required CI checks Linux with Python 3.12
+on Node 22 and Python 3.15 on Node 26; manual runs also check macOS. Use Conventional Commit PR titles: `feat:` releases a minor
 version, a breaking change a major version, and other types a patch. Full code
 checks run before merge; title/body edits run only metadata validation. After a
 squash merge, publishing verifies that the merged tree passed PR CI, smoke-tests

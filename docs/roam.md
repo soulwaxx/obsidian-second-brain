@@ -10,7 +10,7 @@ needs that version or a newer 1.x.
 ## Install
 
 1. Set up a vault first ([setup](setup.md)). The plugin has no setup of its own.
-2. Make sure that `python3` on the Pi Roam server's `PATH` is Python 3.14 or newer
+2. Make sure that `python3` on the Pi Roam server's `PATH` is Python 3.12 or newer
    with the packages of `requirements.txt`, or set `PYTHON` for the server, or
    save an interpreter in the integration config
    ([which Python runs](setup.md#which-python-runs)).

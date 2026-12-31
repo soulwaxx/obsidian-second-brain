@@ -10,7 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-MIN_PYTHON = (3, 14)
+MIN_PYTHON = (3, 12)
+MIN_PYTHON_TEXT = "%d.%d" % MIN_PYTHON
 
 
 class Refusal(Exception):
@@ -33,7 +34,7 @@ def explicit_python() -> str:
 def gap() -> str:
     """Why the running interpreter cannot validate pages, else ""."""
     if sys.version_info < MIN_PYTHON:
-        return "is older than Python %d.%d" % MIN_PYTHON
+        return "is older than Python " + MIN_PYTHON_TEXT
     try:
         import yaml  # noqa: F401
     except ImportError:
@@ -75,7 +76,7 @@ def saved_problem(path: str) -> str:
     except (OSError, ValueError, subprocess.SubprocessError):
         return "could not be run"
     if not python_ok:
-        return "is older than Python %d.%d" % MIN_PYTHON
+        return "is older than Python " + MIN_PYTHON_TEXT
     return "" if has_yaml else "cannot import yaml (PyYAML)"
 
 
@@ -89,7 +90,7 @@ def probe_interpreter(selected: str | None) -> tuple[str, list[str]]:
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise Refusal("interpreter-invalid", f"interpreter {path} could not be probed: {exc}") from exc
     if not python_ok:
-        raise Refusal("interpreter-unsuitable", f"interpreter {path} is older than Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]}; select one with --python")
+        raise Refusal("interpreter-unsuitable", f"interpreter {path} is older than Python {MIN_PYTHON_TEXT}; select one with --python")
     if not yaml_ok:
         raise Refusal("interpreter-unsuitable", f"interpreter {path} cannot import yaml; install requirements.txt there or select another with --python")
     notes = [] if markdown_ok else [f"interpreter {path} lacks markdown-it-py; wiki_outline and wiki_read need requirements.txt installed there"]
