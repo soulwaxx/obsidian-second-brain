@@ -37,7 +37,7 @@ obsidian-second-brain connect <agent>... --remove   # preview the removal; add -
 
 | Option | Meaning |
 | --- | --- |
-| `--python PATH` | Interpreter to pin in the MCP entries. Default: the interpreter running `connect` (the one your `obsidian-second-brain` command uses). It must be Python 3.14 or newer and import `yaml`; one without `markdown-it-py` is accepted with a note, because `wiki_outline` and `wiki_read` need it. The path is stored as given, so a virtual environment stays pinned. |
+| `--python PATH` | Interpreter to pin in the MCP entries. Default: the `python` saved in the integration config, else the interpreter running `connect` (the one your `obsidian-second-brain` command uses). It must be Python 3.14 or newer and import `yaml`; one without `markdown-it-py` is accepted with a note, because `wiki_outline` and `wiki_read` need it. The path is stored as given, so a virtual environment stays pinned. |
 | `--node PATH` | node executable to pin in the MCP entries. Default: the node that runs the `obsidian-second-brain` launcher (it passes its `process.execPath` as `OSB_NODE`), else `node` on `PATH`. It must be an executable that answers `--version` with a Node.js version. The path is stored as given. |
 | `--force` | Replace customized skill copies after backing them up (see below). |
 | `--remove` | Plan or apply the removal of what `connect` wrote. |
@@ -308,7 +308,7 @@ example or a successful server connection alone cannot establish those checks.
 
 ## Generic MCP snippets
 
-Agents without an adapter can use the same server. Put these values in the client's MCP configuration (consult the client's documentation for the file and its schema; most use an `mcpServers` object with `command`, `args` and `env`, while some, such as Zed and Continue, nest or name them differently). These generic snippets use plain `node`, which the client resolves from its own `PATH`; `connect` pins the absolute node instead, and you can do the same by replacing `node` with the output of `command -v node`. Replace `<package root>` with the directory that contains `package.json` (for example `…/node_modules/@soulwaxx/obsidian-second-brain`) and `/path/to/python3.14` with the interpreter that has [`requirements.txt`](../requirements.txt) installed. `obsidian-second-brain connect --json` prints these two snippets with your real values under `genericSnippets`.
+Agents without an adapter can use the same server. Put these values in the client's MCP configuration (consult the client's documentation for the file and its schema; most use an `mcpServers` object with `command`, `args` and `env`, while some, such as Zed and Continue, nest or name them differently). These generic snippets use plain `node`, which the client resolves from its own `PATH`; `connect` pins the absolute node instead, and you can do the same by replacing `node` with the output of `command -v node`. Replace `<package root>` with the directory that contains `package.json` (for example `…/node_modules/@soulwaxx/obsidian-second-brain`) and `/path/to/python3.14` with the interpreter that has [`requirements.txt`](../requirements.txt) installed. An `env.PYTHON` entry wins over the config's `python`; leave `env.PYTHON` out to use the saved one. `obsidian-second-brain connect --json` prints these two snippets with your real values under `genericSnippets`.
 
 Read-only (`read`): the five `wiki_*` read tools. Use this when the agent writes with its own guarded tools, or when you want a read-only connection.
 

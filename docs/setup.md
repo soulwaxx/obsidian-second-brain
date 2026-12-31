@@ -237,6 +237,37 @@ Install Claude Code or Pi and Python 3.14 or newer. In `obsidian-git` mode also 
 launcher cannot start that interpreter, activate the environment or set
 `PYTHON=/path/to/python3.14`.
 
+### Which Python runs
+
+The CLI, the MCP server, the Claude hook, Pi and Pi Roam choose the interpreter
+in this order:
+
+1. a non-blank `PYTHON` environment variable;
+2. the integration config's top-level `python`, an absolute path;
+3. `python3` from `PATH`.
+
+Without a saved path, a project's virtual environment can put a `python3`
+without PyYAML first on `PATH`; page checks then report a Python environment
+problem. Save an interpreter to avoid that: `setup --configure`
+([below](#4-preview-the-configuration-profile)) writes `python` into the config.
+The default is the saved path, else the interpreter running setup; `--python
+PATH` chooses another. It must be Python 3.14 or newer and import `yaml`. The
+path is saved as given, with symlinks unresolved, so a virtual environment's
+`python` stays that environment. Scaffold-only setup never adds the key.
+
+A saved interpreter that is missing or cannot do the work is never replaced
+silently. Page writes are refused with an error that names it and the repair
+command, and `doctor` reports `saved-python-unusable`. `doctor` and `setup` then
+run on `PYTHON` or `python3`, so preview the repair with them:
+
+```sh
+obsidian-second-brain setup --vault "$VAULT" --configure --python "$(command -v python3)"
+```
+
+Ordinary code writes go on as long as `python3` from `PATH` (standard library
+only) can tell that the target is not a wiki page; if nothing can, the write is
+refused. An interpreter named by `PYTHON` is used as is.
+
 Setup runs through the package CLI's `setup` command. The examples use the
 `obsidian-second-brain` bin; plugin installation does not necessarily put it on
 the shell path. If it is missing, run the same arguments as
@@ -358,13 +389,19 @@ changes. An open Obsidian instance can rewrite settings; re-preview if inputs
 change. Setup does not implicitly pause/reload the app or run commit/pull/push.
 A repeated completed configuration preview should propose no changes.
 
+The preview also shows the interpreter it saves as `python`
+([which Python runs](#which-python-runs)); the plan hash covers it. Adding or
+changing it changes the config bytes, so finish or recover any unfinished
+reviewed batch first.
+
 ### Selected config and repair
 
 The default config is `~/.config/obsidian-second-brain/properties.json`.
 `OBSIDIAN_AGENT_CONFIG` selects another path; `OBSIDIAN_VAULT_PATH` is an
 invocation override. Runtime paths may be absolute, and a leading `~` or `~/`
 in `vaultPath` or `OBSIDIAN_VAULT_PATH` expands to the home directory; internal
-authored links remain portable.
+authored links remain portable. `python` must be an absolute path or `null`
+(no `~`).
 
 Null/missing vault selection requires an explicit choice. A config targeting
 another vault is preserved, not silently retargeted. For malformed JSON or
@@ -1548,6 +1585,8 @@ Keep one wiki writer; multiple read-only agents can consult the vault concurrent
 
 | Symptom | Check |
 | --- | --- |
+| `saved-python-unusable`, "Saved Python … wiki writes are refused" | The saved interpreter was removed or lost PyYAML; see [Which Python runs](#which-python-runs). |
+| "Python environment problem" | The interpreter that ran cannot import `yaml`; the page was not judged. Save one that can with `setup --configure`, or set `PYTHON`. |
 | Missing/ambiguous vault | Inspect the selected config and invocation override; do not create a wiki in caller cwd. |
 | Configuration apply refuses plugin readiness | `obsidian-git` mode: install/enable the supported Obsidian Git version, then preview again. Scaffold creation can precede this. |
 | `sync-owner-required`, `filesystem-probe-failed`, `state-layout-*` | `sync.owner` setup and agreement problems; see [Choosing a sync owner](#choosing-a-sync-owner). |

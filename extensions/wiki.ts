@@ -128,11 +128,34 @@ async function runNativeTool(operation: string, params: Record<string, unknown>,
 	});
 }
 
+/** PYTHON, else the config's `python` (read as config_contract.py's saved_python does), else python3 from PATH. */
+function pythonInterpreter(file = configPath): { python: string; saved?: boolean; broken?: boolean } {
+	if (process.env.PYTHON?.trim()) return { python: process.env.PYTHON };
+	let saved: unknown;
+	try {
+		if (fs.statSync(file).isFile()) saved = JSON.parse(fs.readFileSync(file, "utf8"))?.python; // a FIFO would block
+	} catch { /* config_contract.py reports an unreadable or invalid config */ }
+	if (typeof saved !== "string" || !path.isAbsolute(saved) || /[\0\ud800-\udfff]/u.test(saved)) return { python: "python3" };
+	try {
+		fs.accessSync(saved, fs.constants.X_OK);
+		if (fs.statSync(saved).isFile()) return { python: saved, saved: true };
+	} catch { /* missing or not executable */ }
+	// The hook refuses page writes and names the repair; python3 from PATH still reads the config.
+	return { python: "python3", broken: true };
+}
+
+/** config_contract.py only needs the stdlib, so python3 from PATH still answers when the saved interpreter fails to. */
+async function configHelper(...args: string[]): Promise<string> {
+	const { python, saved } = pythonInterpreter();
+	const run = async (executable: string) => (await execFileAsync(executable, [CONFIG_HELPER, configPath, ...args], CONFIG_OUTPUT)).stdout;
+	return saved ? run(python).catch(() => run("python3")) : run(python);
+}
+
 async function selectedConfigRepairTarget(rawPath: unknown, cwd: string): Promise<boolean> {
 	// A state-layout disagreement is repaired by the reviewed setup that doctor names, never by editing the config.
 	if (typeof rawPath !== "string" || !configError || configError.startsWith("state-layout-")) return false;
 	try {
-		const { stdout } = await execFileAsync(process.env.PYTHON || "python3", [CONFIG_HELPER, configPath, "--repair-target", rawPath, "--cwd", cwd], CONFIG_OUTPUT);
+		const stdout = await configHelper("--repair-target", rawPath, "--cwd", cwd);
 		return (JSON.parse(stdout) as { repairTarget?: boolean }).repairTarget === true;
 	} catch {
 		return false;
@@ -143,7 +166,7 @@ async function selectedConfigRepairTarget(rawPath: unknown, cwd: string): Promis
 async function unknownVaultRefuses(rawPath: unknown, cwd: string): Promise<boolean> {
 	if (typeof rawPath !== "string") return false;
 	try {
-		const { stdout } = await execFileAsync(process.env.PYTHON || "python3", [CONFIG_HELPER, configPath, `--unknown-vault-write=${rawPath}`, "--cwd", cwd], CONFIG_OUTPUT);
+		const stdout = await configHelper(`--unknown-vault-write=${rawPath}`, "--cwd", cwd);
 		return (JSON.parse(stdout) as { refused?: boolean }).refused !== false;
 	} catch {
 		return true;
@@ -165,8 +188,7 @@ function configDiagnosticKey(): string {
 }
 
 async function readConfig(): Promise<ConfigResult> {
-	const { stdout } = await execFileAsync(process.env.PYTHON || "python3", [CONFIG_HELPER, configPath], CONFIG_OUTPUT);
-	return JSON.parse(stdout) as ConfigResult;
+	return JSON.parse(await configHelper()) as ConfigResult;
 }
 
 async function refreshConfig(): Promise<void> {
@@ -412,7 +434,7 @@ async function runHook(sub: string, cwd: string, args: string[] = [], vaultOverr
 		try {
 			child = spawn("bash", [HOOK, sub, ...args], {
 				cwd, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"],
-				env: { ...process.env, PYTHON: process.env.PYTHON || "python3", OBSIDIAN_AGENT_CONFIG: configPath, OBSIDIAN_VAULT_PATH: vaultOverride ?? "" },
+				env: { ...process.env, OBSIDIAN_AGENT_CONFIG: configPath, OBSIDIAN_VAULT_PATH: vaultOverride ?? "" },
 			});
 		} catch {
 			resolve({ output: "", error: `unable to start hook ${sub}` });
@@ -463,12 +485,13 @@ async function runHook(sub: string, cwd: string, args: string[] = [], vaultOverr
 const SEMANTIC_REFRESH_INTERVAL_MS = 30_000;
 const semanticRefreshStarted = new Map<string, number>();
 function startSemanticRefresh(vault: string | null): void {
-	if (!vault || !semanticRefresh || configError || !fs.existsSync(SEMANTIC_REFRESH)) return;
+	const { python, broken } = pythonInterpreter();
+	if (!vault || !semanticRefresh || configError || broken || !fs.existsSync(SEMANTIC_REFRESH)) return;
 	const now = Date.now();
 	if (now - (semanticRefreshStarted.get(vault) ?? 0) < SEMANTIC_REFRESH_INTERVAL_MS) return;
 	semanticRefreshStarted.set(vault, now);
 	try {
-		const child = spawn(process.env.PYTHON || "python3", [SEMANTIC_REFRESH, "start", "--vault", vault, "--config", configPath], {
+		const child = spawn(python, [SEMANTIC_REFRESH, "start", "--vault", vault, "--config", configPath], {
 			detached: process.platform !== "win32",
 			stdio: "ignore",
 			env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
@@ -545,7 +568,7 @@ async function expandHandoff(pi: ExtensionAPI, toolName: string, input: Record<s
 		return "The wiki-vault agent is not available. Save it in this session with the wiki-save skill.";
 	}
 	try {
-		const child = execFileAsync(process.env.PYTHON || "python3", [path.join(REPO, "scripts/save_handoff.py"), "pi"], { timeout: 10_000, maxBuffer: 64 * 1024 * 1024 });
+		const child = execFileAsync(pythonInterpreter().python, [path.join(REPO, "scripts/save_handoff.py"), "pi"], { timeout: 10_000, maxBuffer: 64 * 1024 * 1024 });
 		child.child.stdin?.on("error", () => {}); // A process that failed to start is reported by the promise.
 		child.child.stdin?.end(JSON.stringify({ prompt, messages: sessionMessages(ctx.sessionManager.getBranch() as BranchEntry[]) }));
 		const result = JSON.parse((await child).stdout) as { prompt?: string; refused?: string };

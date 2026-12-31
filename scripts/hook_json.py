@@ -66,7 +66,7 @@ def config_file(path):
 
 
 def config(path):
-    from config_contract import (auto_recall_settings, load_config, semantic_settings, state_report,
+    from config_contract import (auto_recall_settings, load_config, saved_python, semantic_settings, state_report,
                                  sync_settings, with_expanded_vault)
 
     path = config_file(path).absolute()
@@ -81,12 +81,22 @@ def config(path):
     # run's stale snapshot can still be found and discarded at session start.
     override = os.environ.get("OBSIDIAN_VAULT_PATH", "").strip()
     state = state_report(value, override)
+    saved = saved_python(value)
     fields(path, override or string(obj(with_expanded_vault(value)).get("vaultPath")), error or state["agreement"] or "",
            flags.get("guard") is not False, flags.get("retrievalRefresh") is not False,
            recall["enabled"], recall["maxResults"], recall["tokenBudget"],
            all(semantic[key] is True for key in ("valid", "enabled", "refresh")),
            string(state["lifecycleDir"]), string(sync_settings(value)["owner"]),
-           state_fix_owner(state, sync_settings(value)["owner"]))
+           state_fix_owner(state, sync_settings(value)["owner"]),
+           # Only for a config that names an interpreter: the one it really names (the hook started from the
+           # config's text), and whether the one running this can validate pages.
+           *((saved, interpreter_gap()) if saved else ()))
+
+
+def interpreter_gap():
+    from python_probe import gap
+
+    return gap()
 
 
 def early(event, path, override):

@@ -130,6 +130,36 @@ it("finalizes a page written with Roam's write and edit tools, directly and from
 	assert.match(fs.readFileSync(page("topic/index.md"), "utf8"), /nested/i);
 });
 
+it("writes pages with the saved Python, and refuses them by name when it is broken", async () => {
+	const before = { PATH: process.env.PATH, PYTHON: process.env.PYTHON };
+	const real = spawnSync(python, ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).stdout.trim();
+	const noyaml = path.join(WORK, `noyaml-${vaults}`);
+	assert.equal(spawnSync(real, ["-m", "venv", "--without-pip", noyaml]).status, 0);
+	const saved = path.join(noyaml, "saved-python");
+	const ran = path.join(noyaml, "saved-python.log");
+	fs.writeFileSync(saved, `#!/bin/sh\necho saved >> '${ran}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+	process.env.PATH = `${path.join(noyaml, "bin")}${path.delimiter}${before.PATH}`;
+	delete process.env.PYTHON;
+	try {
+		select({ vaultPath: vault, python: saved });
+		const written = (await turn("Save.", ["write", { path: page("kept.md"), content: note("Kept") }])).at(-1)!;
+		assert.equal(written.isError, false, written.text);
+		assert.match(log(), /kept\.md/);
+		assert.ok(fs.existsSync(ran), "the saved interpreter ran");
+
+		select({ vaultPath: vault, python: path.join(noyaml, "bin/python3") });
+		const refused = (await turn("Save.", ["write", { path: page("refused.md"), content: note("Refused") }])).at(-1)!;
+		assert.equal(refused.isError, true, refused.text);
+		assert.match(refused.text, /Saved Python .*noyaml.*cannot import yaml.*setup --vault/s);
+		assert.equal(fs.existsSync(page("refused.md")), false);
+		const code = (await turn("Save.", ["write", { path: path.join(project, "code.py"), content: "x = 1\n" }])).at(-1)!;
+		assert.equal(code.isError, false, code.text);
+	} finally {
+		process.env.PATH = before.PATH;
+		if (before.PYTHON !== undefined) process.env.PYTHON = before.PYTHON;
+	}
+});
+
 it("refuses protected pages, likely secrets and other spellings of them, and writes nothing", async () => {
 	const token = ["gh", "p_", "x9Kq2Lm8Zr4Tv7Bn3Wc6Hd1Fs5Jg0Ya8Pu2Q"].join("");
 	const relative = path.relative(project, page("log.md"));

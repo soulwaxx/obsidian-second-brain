@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,9 @@ const args = process.argv.slice(2);
 const native = args[0] === "--pi-tool" || args[0] === "--mcp-tool-read" || args[0] === "--mcp-tool-all";
 const mcp = args[0] === "mcp";
 const target = native ? bridge : script;
-const python = process.env.PYTHON || "python3";
+const home = (value) => (value === "~" ? os.homedir() : value?.startsWith("~/") ? path.join(os.homedir(), value.slice(2)) : value);
+const selectedConfig = (given) => path.resolve(home(given?.trim()) || path.join(os.homedir(), ".config/obsidian-second-brain/properties.json"));
+const { python, refusal } = selectPython();
 const childArgs = native ? ["-B", target, ...args.slice(1)] : ["-B", target, ...args];
 const MAX_STDOUT = 256 * 1024;
 const MAX_STDERR = 8 * 1024;
@@ -24,6 +26,32 @@ const JOURNAL_PERSISTED = "osb-journal-persisted";
 const requestedDeadline = Number(process.env.OSB_PI_TOOL_DEADLINE_MS);
 const DEADLINE = Number.isFinite(requestedDeadline) && requestedDeadline > 0 ? Math.min(requestedDeadline, 30_000) : 30_000;
 
+// An explicit PYTHON, then the integration config's `python` (read as config_contract.py's saved_python does), then
+// python3 from PATH. A saved interpreter that cannot do the work is never silently replaced: `refusal` names it, and
+// python3 from PATH runs only what reports or repairs it (doctor, setup, and the MCP server that offers doctor).
+function selectPython() {
+  if (process.env.PYTHON?.trim()) return { python: process.env.PYTHON };
+  let command = 0;
+  while (!native && args[command]?.startsWith("--")) command += args[command] === "--config" || args[command] === "--vault" ? 2 : 1;
+  const named = native ? -1 : args.findIndex((arg) => arg === "--config" || arg.startsWith("--config="));
+  const file = selectedConfig(named < 0 ? process.env.OBSIDIAN_AGENT_CONFIG : args[named].includes("=") ? args[named].slice(9) : args[named + 1]);
+  let config;
+  try {
+    if (statSync(file).isFile()) config = JSON.parse(readFileSync(file, "utf8")); // a FIFO would block
+  } catch { /* the Python side reports an unreadable or invalid config */ }
+  const saved = config?.python;
+  if (typeof saved !== "string" || !path.isAbsolute(saved) || /[\0\ud800-\udfff]/u.test(saved)) return { python: "python3" };
+  const probe = fileURLToPath(new URL("./python_probe.py", import.meta.url));
+  const result = spawnSync(saved, ["-B", probe], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 });
+  if (result.status === 0) return { python: saved };
+  if (["doctor", "setup", "mcp"].includes(args[native ? 1 : command])) return { python: "python3" };
+  const problem = ["ENOENT", "EACCES"].includes(result.error?.code) ? "is missing or is not executable" : result.stdout?.trim() || "could not be run";
+  const quote = (text) => `'${String(text).replaceAll("'", "'\\''")}'`;
+  return { python: "python3", refusal: `Saved Python ${saved} ${problem}; wiki work is refused. Preview the repair, then run the command it prints: `
+    + `OBSIDIAN_AGENT_CONFIG=${quote(file)} node ${quote(fileURLToPath(import.meta.url))} setup --vault ${quote(typeof config.vaultPath === "string" ? config.vaultPath : "<vault>")} `
+    + '--configure --python "$(command -v python3)"' };
+}
+
 function terminate(child) {
   if (!child.pid) return;
   try {
@@ -32,9 +60,12 @@ function terminate(child) {
   } catch { /* already exited */ }
 }
 
-if (!native && !mcp) {
+if (!native && !mcp && refusal) {
+  console.error(`obsidian-second-brain: ${refusal}`);
+  process.exitCode = 1;
+} else if (!native && !mcp) {
   // OSB_NODE lets `connect` pin this exact node executable in the MCP entries it writes.
-  const child = spawn(python, childArgs, { stdio: "inherit", detached: process.platform !== "win32", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", OSB_NODE: process.execPath } });
+  const child = spawn(python, childArgs, { stdio: "inherit", detached: process.platform !== "win32", env: { ...process.env, PYTHON: python, PYTHONDONTWRITEBYTECODE: "1", OSB_NODE: process.execPath } });
   let stopping = false;
   const stop = () => { if (!stopping) { stopping = true; terminate(child); } };
   process.on("SIGINT", stop);
@@ -72,7 +103,8 @@ if (!native && !mcp) {
   process.on("SIGINT", abort);
   process.on("SIGTERM", abort);
   try {
-    child = spawn(python, childArgs, { stdio: [STDIN_OPERATIONS.has(args[1]) ? "inherit" : "ignore", "pipe", "pipe"], detached: process.platform !== "win32", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", OSB_TOOL_CLIENT: args[0] === "--mcp-tool-all" ? "mcp-all" : args[0] === "--mcp-tool-read" ? "mcp-read" : "pi" } });
+    if (refusal) finish(failure("process-start", refusal, null));
+    else child = spawn(python, childArgs, { stdio: [STDIN_OPERATIONS.has(args[1]) ? "inherit" : "ignore", "pipe", "pipe"], detached: process.platform !== "win32", env: { ...process.env, PYTHON: python, PYTHONDONTWRITEBYTECODE: "1", OSB_TOOL_CLIENT: args[0] === "--mcp-tool-all" ? "mcp-all" : args[0] === "--mcp-tool-read" ? "mcp-read" : "pi" } });
   } catch (error) {
     finish(failure("process-start", "Unable to start the Python tool process", null));
   }
@@ -257,13 +289,12 @@ function serveMcp() {
   let locator;
   let locatorChild;
   const resolveLocator = () => locator ??= new Promise((resolve) => {
-    const home = (value) => (value === "~" ? os.homedir() : value?.startsWith("~/") ? path.join(os.homedir(), value.slice(2)) : value);
-    const configPath = path.resolve(home(process.env.OBSIDIAN_AGENT_CONFIG?.trim()) || path.join(os.homedir(), ".config/obsidian-second-brain/properties.json"));
+    const configPath = selectedConfig(process.env.OBSIDIAN_AGENT_CONFIG);
     let output = "";
     const done = (value) => { clearTimeout(timer); resolve(value); };
     const timer = setTimeout(() => { locatorChild?.kill("SIGKILL"); done(null); }, MCP_LOCATOR_DEADLINE);
     try {
-      locatorChild = spawn(python, ["-B", MCP_CONFIG_HELPER, configPath], { stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
+      locatorChild = spawn(python, ["-B", MCP_CONFIG_HELPER, configPath], { stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, PYTHON: python, PYTHONDONTWRITEBYTECODE: "1" } });
     } catch { return done(null); }
     locatorChild.stdout.on("data", (chunk) => { if (output.length < MAX_RESULT) output += chunk; });
     locatorChild.on("error", () => done(null));
