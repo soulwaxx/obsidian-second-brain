@@ -879,11 +879,26 @@ rm "$unknown_config"; mkdir "$unknown_config"
 refused Write "$unknown/obsidian/wiki/index.md"
 rmdir "$unknown_config"; mkfifo "$unknown_config"
 refused Write "$unknown/obsidian/wiki/index.md"
+# The prompt and Bash hooks must not wait for a FIFO's writer.
+for event in recall bash-pre; do
+  printf '{"session_id":"fifo","prompt":"wiki","tool_input":{"command":"ls wiki"}}' \
+    | OBSIDIAN_AGENT_CONFIG=$unknown_config OBSIDIAN_VAULT_PATH= python3 -c 'import subprocess, sys; subprocess.run(sys.argv[1:], timeout=30, check=True)' bash "$hook" "$event" >/dev/null 2>&1 \
+    || { printf '%s blocked on a FIFO config\n' "$event" >&2; exit 1; }
+done
 rm "$unknown_config"; ln -s "$unknown_config" "$unknown_config"
 refused Write "$unknown/obsidian/wiki/index.md"
 rm "$unknown_config"
-# A check that cannot run refuses.
+# A padded config path is trimmed and a blank one means the default, as in Pi and Pi Roam.
 printf '{invalid' >"$unknown_config"
+real_config=$unknown_config
+unknown_config="  $real_config "
+refused Write "$unknown/obsidian/wiki/index.md"
+mkdir -p "$unknown/home/.config/obsidian-second-brain"
+printf '{invalid' >"$unknown/home/.config/obsidian-second-brain/properties.json"
+unknown_config='  '
+HOME=$unknown/home refused Write "$unknown/obsidian/wiki/index.md"
+unknown_config=$real_config
+# A check that cannot run refuses.
 printf '#!/usr/bin/env bash\ncase " $* " in *" unknown-vault-write "*) exit 3 ;; esac\nexec python3 "$@"\n' >"$unknown/broken-python"
 chmod +x "$unknown/broken-python"
 PYTHON=$unknown/broken-python refused Write "$unknown/obsidian/code.py"

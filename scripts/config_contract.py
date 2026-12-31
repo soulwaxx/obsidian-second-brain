@@ -488,7 +488,13 @@ def main() -> int:
         result["repairTarget"] = repair_target(args.config, args.repair_target, args.cwd)
     if args.unknown_vault_write is not None:
         result["refused"] = unknown_vault_refuses(args.config, args.unknown_vault_write, args.cwd)
-    print(json.dumps(result))
+    try:
+        text = json.dumps(result)
+    except RecursionError:  # some Python versions parse deeper nesting than they can write
+        vault = (value or {}).get("vaultPath")
+        result.update(config={"vaultPath": vault if isinstance(vault, str) else None}, error=error or f"cannot load {args.config}: nested too deeply")
+        text = json.dumps(result)
+    print(text)
     return 0
 
 

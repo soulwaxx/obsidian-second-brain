@@ -60,11 +60,16 @@ def state_fix_owner(state, configured_owner):
     return string(configured_owner) if agreement.startswith("state-layout-missing") else ""
 
 
+def config_file(path):
+    """Trimmed like Pi and Pi Roam do; a blank ``OBSIDIAN_AGENT_CONFIG`` counts as unset."""
+    return Path(path.strip() or "~/.config/obsidian-second-brain/properties.json").expanduser()
+
+
 def config(path):
     from config_contract import (auto_recall_settings, load_config, semantic_settings, state_report,
                                  sync_settings, with_expanded_vault)
 
-    path = Path(path).expanduser().absolute()
+    path = config_file(path).absolute()
     value, error = load_config(path, for_guard=True)
     usable = value if not error else None
     flags = obj(obj(usable).get("features"))
@@ -89,7 +94,9 @@ def early(event, path, override):
     data = {}
     if session or "prompt" in event:
         try:
-            data = obj(json.loads(Path(path).expanduser().read_text(encoding="utf-8")))
+            path = config_file(path)
+            if path.is_file():  # a FIFO would block the prompt or the Bash call
+                data = obj(json.loads(path.read_text(encoding="utf-8")))
         except (OSError, ValueError, RuntimeError):
             pass
     enabled = obj(obj(data.get("features")).get("autoRecall")).get("enabled") is True

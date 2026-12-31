@@ -419,6 +419,16 @@ try {
     fs.renameSync(helper, `${helper}.real`);
     fs.writeFileSync(helper, `import runpy, sys\nif any(a.startswith("--unknown-vault-write") for a in sys.argv):\n    raise SystemExit(3)\nrunpy.run_path(__file__ + ".real", run_name="__main__")\n`);
     assert.equal((await attempt("write", path.join(found, "code.py")))?.block, true, "a check that cannot run refuses");
+    // Neither does a config read that fails before any vault is known, unless there is no config at all.
+    fs.writeFileSync(helper, "raise SystemExit(3)\n");
+    const failing = path.join(tmp, "extensions", "obsidian-failing.ts");
+    fs.writeFileSync(failing, fixtureSource);
+    const failingHandlers = new Map();
+    await (await import(pathToFileURL(failing))).default(register(failingHandlers));
+    const failingWrite = () => failingHandlers.get("tool_call")({ toolCallId: `failing-${calls++}`, toolName: "write", input: { path: path.join(found, "wiki/index.md") } }, { ...ctx, cwd: found });
+    assert.equal((await failingWrite())?.block, true, "a config read that fails refuses");
+    fs.rmSync(process.env.OBSIDIAN_AGENT_CONFIG);
+    assert.equal(await failingWrite(), undefined, "a failing helper without a config stays off");
     fs.writeFileSync(helper, helperSource);
     fs.rmSync(`${helper}.real`);
     fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, JSON.stringify({ vaultPath: null }));

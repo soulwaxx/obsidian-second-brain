@@ -199,6 +199,17 @@ async function refreshConfig(): Promise<void> {
 		semanticError = null;
 		configError = `cannot load ${configPath}: ${(err as Error).message}`;
 		knownVault = vaultDirectory(invocationOverride ?? knownVault);
+		vaultUnknown = !knownVault && configExists();
+	}
+}
+
+/** Only ENOENT means not configured: any other failure leaves a config that this process cannot judge. */
+function configExists(): boolean {
+	try {
+		fs.statSync(configPath);
+		return true;
+	} catch (err) {
+		return (err as NodeJS.ErrnoException).code !== "ENOENT";
 	}
 }
 
