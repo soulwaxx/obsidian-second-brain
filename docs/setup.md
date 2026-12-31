@@ -904,7 +904,7 @@ than a new command.
 ```sh
 V=/absolute/path/to/vault
 obsidian-second-brain okf-upgrade --vault "$V" --to 0.3 [--json]            # read-only report
-obsidian-second-brain okf-upgrade --vault "$V" --to 0.3 --plan [--mapping m.json] [--steps status,sources,timestamps] [--assume-offset Z]
+obsidian-second-brain okf-upgrade --vault "$V" --to 0.3 --plan [--mapping m.json] [--steps status,sources,timestamps] [--assume-offset=Z]
 obsidian-second-brain okf-upgrade --vault "$V" --to 0.3 <same arguments> --apply --confirm <planHash>
 obsidian-second-brain okf-upgrade --vault "$V" --to 0.3 --recover --confirm <planHash>
 ```
@@ -946,7 +946,9 @@ obsidian-second-brain okf-upgrade --vault "$V" --to 0.3 --recover --confirm <pla
   of an interrupted or unfinished apply are shell-quoted for a POSIX shell and
   name the absolute `--vault` and `--config`, so another directory or
   `OBSIDIAN_AGENT_CONFIG` selects the same files. A recover hint names the
-  config the batch was approved with.
+  config the batch was approved with. Repeating an interrupted apply prints it
+  too, even when the mapping file is gone. Once a rollback has started, the hint
+  names `batch-rollback` instead, because recovery is then refused.
 - **Re-plan** after a successful apply is empty: every step is idempotent.
 
 Steps (`--steps`, default `status,sources,timestamps`; `x-keys`, `legacy-updated` and `version` are
@@ -956,7 +958,7 @@ always explicit). For the standalone reviewed correction workflow, see [frontmat
 |---|---|---|
 | `status` | `status` to one of `draft`, `stable`, `deprecated` from the mapping; the original value is kept under `keepOriginalAs` | values without a mapping (they stop the plan); `superseded` pages without a `supersededBy` entry |
 | `sources` | each legacy string or scalar entry becomes `{ resource, title }` | pages with an entry that is plain text, a dead link, or in a flow-style list (the whole page is skipped); mappings without `resource` (never synthesized) |
-| `timestamps` | appends `--assume-offset` (`Z` or `±hh:mm`) to date-times without an offset; date-only values stay | every naive value, while `--assume-offset` is absent |
+| `timestamps` | appends `--assume-offset=<offset>` (`Z` or `±hh:mm`; keep the `=`, which a negative offset needs) to date-times without an offset; date-only values stay | every naive value, while `--assume-offset` is absent |
 | `x-keys` | renames the top-level keys named in `renameKeys` to `x-osb-<name>` | keys already prefixed, OKF keys, nested keys |
 | `legacy-updated` | renames literal top-level `updated` to `last_updated`, preserving the value and surrounding text | pages with both keys, unsafe YAML or a nonliteral key; resolve by hand |
 | `version` | sets `okf_version: "0.3"` in the root `wiki/index.md`, the rest of its frontmatter byte for byte | refused until the bundle, as this plan would leave it, has no blocking count |

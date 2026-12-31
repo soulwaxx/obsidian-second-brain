@@ -951,6 +951,11 @@ def review(vault: Path, bundle: dict, config: Path, authority: str = "wiki-page"
             "targets": [item["path"] for item in operations], "operations": operations}
 
 
+def rollback_started(journal: dict) -> bool:
+    """Recovery refuses a batch whose rollback has started; that one can only be rolled back."""
+    return journal["phase"] == "rollback-conflict" or any(entry["state"] == "rolled-back" for entry in journal["entries"])
+
+
 def batch_status(vault: Path, limit: int = 20) -> dict:
     """Read-only list of unfinished journals for doctor; never creates state or takes the writer lock."""
     vault = Path(vault).resolve(strict=True)
