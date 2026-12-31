@@ -45,17 +45,25 @@ assert set(checks['jobs']) == {'test', 'ci'}
 job = checks['jobs']['test']
 assert job['if'] == "github.event_name != 'pull_request' || !github.event.pull_request.draft"
 matrix = job['strategy']['matrix']
-assert set(matrix) == {'os', 'python-version', 'part'}
+assert set(matrix) == {'os', 'python-version', 'part', 'include'}
 # Only an independent manual run can wait for macOS capacity.
 assert "${{ github.event_name }}" in checks['concurrency']['group']
 assert matrix['os'] == """${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}"""
 assert job['runs-on'] == '${{ matrix.os }}'
 python_versions = matrix['python-version']
 assert len(python_versions) == len(set(python_versions)) == 2
-assert python_versions[0] == '3.14', 'Keep testing the minimum supported Python version'
+assert python_versions[0] == '3.12', 'Keep testing the minimum supported Python version'
 assert tuple(map(int, python_versions[-1].split('.'))) >= (3, 15)
 ci_python = next(step for step in job['steps'] if step.get('uses', '').startswith('actions/setup-python@'))
 assert ci_python['with']['python-version'] == '${{ matrix.python-version }}'
+# One Node per Python: `include` adds it to the existing combinations, so the job count stays the same.
+assert [entry['python-version'] for entry in matrix['include']] == python_versions
+assert all(set(entry) == {'python-version', 'node-version'} for entry in matrix['include'])
+node_versions = [entry['node-version'] for entry in matrix['include']]
+assert node_versions[0] == '22', 'Keep testing the minimum supported Node.js version'
+assert int(node_versions[-1]) >= 26
+ci_node = next(step for step in job['steps'] if step.get('uses', '').startswith('actions/setup-node@'))
+assert ci_node['with']['node-version'] == '${{ matrix.node-version }}'
 assert job['steps'][0]['with']['ref'] == '${{ github.sha }}'
 commands = '\n'.join(step.get('run', '') for step in job['steps'])
 for command in ('npm run release:check', 'npm run "test:$TEST_PART"', 'npm run test:release', 'npm run test:package',
@@ -211,6 +219,10 @@ assert candidate['with']['path'] == 'candidate'
 assert candidate['with']['fetch-depth'] == '0'
 python = next(step for step in prepare['steps'] if step.get('uses', '').startswith('actions/setup-python@'))
 assert python['with']['python-version'] == python_versions[-1], 'Release uses the newest tested Python'
+for release_job in release['jobs'].values():
+    for step in release_job['steps']:
+        if step.get('uses', '').startswith('actions/setup-node@'):
+            assert step['with']['node-version'] == node_versions[-1], 'Release uses the newest tested Node.js'
 prerequisites = next(step for step in prepare['steps'] if step.get('name') == 'Install artifact-check prerequisites')
 assert 'apt-get install -y jq' in prerequisites['run']
 assert 'pip install --requirement .github/requirements-ci.txt' in prerequisites['run']
