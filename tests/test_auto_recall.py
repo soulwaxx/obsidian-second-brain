@@ -1591,6 +1591,23 @@ class AutoRecallTests(unittest.TestCase):
         denied({**self.env, "LC_ALL": "C", "OBSIDIAN_VAULT_PATH": "\u00a0"}, self.vault)
         denied({**self.env, "LC_ALL": "C", "OBSIDIAN_VAULT_PATH": f"\u00a0{other}\u3000"}, other)
 
+    def test_config_helper_reports_a_config_it_can_parse_but_not_write(self):
+        path = self.root / "deep.json"
+        path.write_text(json.dumps({"vaultPath": str(self.vault), "extra": []}), encoding="utf-8")
+        real = json.dumps
+
+        def dumps(value, **options):
+            if "extra" in (value.get("config") or {}):
+                raise RecursionError
+            return real(value, **options)
+
+        with mock.patch.object(sys, "argv", ["config_contract.py", str(path)]), \
+                mock.patch.object(config_contract.json, "dumps", dumps), mock.patch("builtins.print") as printed:
+            self.assertEqual(config_contract.main(), 0)
+        result = json.loads(printed.call_args.args[0])
+        self.assertEqual(result["config"], {"vaultPath": str(self.vault)})
+        self.assertIn("nested too deeply", result["error"])
+
     def test_hook_json_uses_utf8_despite_callers_stdio_encoding(self):
         target = self.vault / "wiki/café/index.md"
         target.parent.mkdir()

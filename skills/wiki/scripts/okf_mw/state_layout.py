@@ -205,6 +205,25 @@ def resolve(vault: str | os.PathLike[str], tolerate_unsafe_root: bool = False) -
                   marker=root / MARKER_NAME, sync_owner=marker["syncOwner"])
 
 
+def registered(vault: str | os.PathLike[str]) -> bool:
+    """Whether a state marker names ``vault``, also under another spelling (the state id hashes the path text)."""
+    if resolve(vault).external:
+        return True
+    base = state_home() / APP_DIR / VAULTS_DIR
+    try:
+        names = os.listdir(base)
+    except FileNotFoundError:
+        return False
+    for name in names:
+        try:
+            marker = _read_marker(base / name)
+            if marker is not None and os.path.samefile(marker["vault"], vault):
+                return True
+        except (OSError, ValueError):
+            continue  # another vault's unreadable marker, or its missing vault, says nothing about this one
+    return False
+
+
 def state_path(vault: str | os.PathLike[str], rel: str | os.PathLike[str]) -> Path:
     """Map a vault-relative default such as ``.vault-meta/retrieval/bm25.json`` to where this vault keeps it.
 

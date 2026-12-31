@@ -814,4 +814,101 @@ assert_parser_only bash-pre
 printf 'not json' | OBSIDIAN_AGENT_CONFIG=$oob_config bash "$hook" bash-pre
 jq -nc '{tool_input:{command:"echo > wiki/a.md"}}' | OBSIDIAN_VAULT_PATH=$work/no-such-vault OBSIDIAN_AGENT_CONFIG=$work/missing.json bash "$hook" bash-pre
 
+# An invalid config without a usable vaultPath leaves the vault unknown: file-tool writes of pages and evidence
+# ledgers under the wiki/ of anything that looks like a vault are refused; the config and all else stay writable.
+unknown=$work/unknown
+mkdir -p "$unknown/obsidian/.obsidian" "$unknown/obsidian/wiki/meta/evidence" "$unknown/obsidian/Notes" \
+  "$unknown/meta/.vault-meta" "$unknown/external/wiki" "$unknown/plain/wiki"
+printf 'x\n' >"$unknown/obsidian/wiki/index.md"
+XDG_STATE_HOME=$unknown/state PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import state_layout; state_layout.create_external(sys.argv[2], "external")' "$middleware" "$unknown/external"
+ln -s "$unknown/obsidian/wiki" "$unknown/plain/pages"
+ln -s "$unknown/obsidian/wiki/index.md" "$unknown/plain/alias.md"
+ln -s "$unknown/obsidian/Notes" "$unknown/plain/notes"
+ln -s "$unknown/plain" "$unknown/obsidian/wiki/out"
+# File tools take ~name literally, so this folder is a vault of its own.
+mkdir -p "$unknown/obsidian/~root/.obsidian"
+unknown_config=$unknown/properties.json
+unknown_write() { # tool path
+  (cd "$unknown/obsidian" && jq -nc --arg t "$1" --arg p "$2" '{session_id:"unknown",tool_use_id:"u",tool_name:$t,tool_input:(if $t == "NotebookEdit" then {notebook_path:$p} else {file_path:$p} end)}' \
+    | env -u OBSIDIAN_VAULT_PATH XDG_STATE_HOME="$unknown/state" OBSIDIAN_AGENT_CONFIG="$unknown_config" WIKI_MIDDLEWARE_DIR="$middleware" bash "$hook" prewrite 2>/dev/null)
+}
+refused() {
+  unknown_write "$1" "$2" | jq -e '.hookSpecificOutput.permissionDecision == "deny" and (.hookSpecificOutput.permissionDecisionReason | contains("configuration is invalid") and contains("repaired"))' >/dev/null \
+    || { printf 'not refused: %s %s\n' "$1" "$2" >&2; return 1; }
+}
+allowed() {
+  local out
+  out=$(unknown_write "$1" "$2") && [ -z "$out" ] || { printf 'not allowed: %s %s: %s\n' "$1" "$2" "$out" >&2; return 1; }
+}
+protected=(
+  "$unknown/obsidian/wiki/index.md" "$unknown/obsidian/wiki/new/deeper/page.md" "$unknown/obsidian/wiki/meta/evidence/claim.json"
+  wiki/index.md Notes/../wiki/relative.md "$unknown/meta/wiki/new.md" "$unknown/external/wiki/index.md"
+  "$unknown/plain/pages/index.md" "$unknown/plain/alias.md" "$unknown/plain/pages/new/page.md" "$unknown/plain/notes/../wiki/index.md"
+  "~root/wiki/literal.md" "$unknown/obsidian/wiki/out/through-the-wiki.md" "$unknown/plain/missing/../../obsidian/wiki/index.md"
+)
+if [ -e "$unknown/OBSIDIAN" ]; then
+  protected+=("$unknown/obsidian/WIKI/index.MD" "$unknown/OBSIDIAN/Wiki/META/Evidence/claim.JSON" "$unknown/EXTERNAL/WIKI/index.md" "$unknown/respelled/wiki/index.md")
+  # A marker registered under another spelling of the folder's name.
+  mkdir -p "$unknown/respelled/wiki"
+  XDG_STATE_HOME=$unknown/state PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import state_layout; state_layout.create_external(sys.argv[2], "external")' "$middleware" "$unknown/Respelled"
+fi
+free=(
+  "$unknown/obsidian/code.py" "$unknown/obsidian/Notes/note.md" "$unknown/obsidian/wiki/data.json" "$unknown/obsidian/wiki/meta/other.json"
+  "$unknown/plain/wiki/page.md" "$unknown/plain/wiki/meta/evidence/claim.json" "~no-such-user.py" "$unknown_config"
+)
+for bad in '{invalid' '\377\376{' '[]' '"text"' '{"vaultPath":42}' '{"vaultPath":null,"features":3}' '{"vaultPath":"/nonexistent","features":3}'; do
+  printf "$bad" >"$unknown_config"
+  for target in "${protected[@]}"; do refused Write "$target"; done
+  for target in "${free[@]}"; do allowed Write "$target"; done
+done
+for tool in Edit MultiEdit NotebookEdit; do
+  refused "$tool" "$unknown/obsidian/wiki/index.md"
+  allowed "$tool" "$unknown_config"
+done
+# Configs that a JSON parser accepts, or gives up on, without a usable result count as invalid too.
+deep=$(head -c 200000 /dev/zero | tr '\0' '[')
+digits=$(head -c 5000 /dev/zero | tr '\0' '9')
+for bad in "$deep" "{\"n\":$digits}" '{"vaultPath":42,"n":NaN}' '{"vaultPath":null,"n":1e999}' '{"vaultPath":"/a\u0000b"}' '{"vaultPath":"/a\ud800b","features":3}'; do
+  printf '%s' "$bad" >"$unknown_config"
+  refused Write "$unknown/obsidian/wiki/index.md"
+  allowed Write "$unknown/obsidian/code.py"
+  allowed Write "$unknown_config"
+done
+# A config path that exists but cannot be read as a file is invalid, not missing.
+rm "$unknown_config"; mkdir "$unknown_config"
+refused Write "$unknown/obsidian/wiki/index.md"
+rmdir "$unknown_config"; mkfifo "$unknown_config"
+refused Write "$unknown/obsidian/wiki/index.md"
+# The prompt and Bash hooks must not wait for a FIFO's writer.
+for event in recall bash-pre; do
+  printf '{"session_id":"fifo","prompt":"wiki","tool_input":{"command":"ls wiki"}}' \
+    | OBSIDIAN_AGENT_CONFIG=$unknown_config OBSIDIAN_VAULT_PATH= python3 -c 'import subprocess, sys; subprocess.run(sys.argv[1:], timeout=30, check=True)' bash "$hook" "$event" >/dev/null 2>&1 \
+    || { printf '%s blocked on a FIFO config\n' "$event" >&2; exit 1; }
+done
+rm "$unknown_config"; ln -s "$unknown_config" "$unknown_config"
+refused Write "$unknown/obsidian/wiki/index.md"
+rm "$unknown_config"
+# A padded config path is trimmed and a blank one means the default, as in Pi and Pi Roam.
+printf '{invalid' >"$unknown_config"
+real_config=$unknown_config
+unknown_config="  $real_config "
+refused Write "$unknown/obsidian/wiki/index.md"
+mkdir -p "$unknown/home/.config/obsidian-second-brain"
+printf '{invalid' >"$unknown/home/.config/obsidian-second-brain/properties.json"
+unknown_config='  '
+HOME=$unknown/home refused Write "$unknown/obsidian/wiki/index.md"
+unknown_config=$real_config
+# A check that cannot run refuses.
+printf '#!/usr/bin/env bash\ncase " $* " in *" unknown-vault-write "*) exit 3 ;; esac\nexec python3 "$@"\n' >"$unknown/broken-python"
+chmod +x "$unknown/broken-python"
+PYTHON=$unknown/broken-python refused Write "$unknown/obsidian/code.py"
+# Without a config, or with a valid one that names no vault, the integration stays off.
+printf '{"vaultPath":null}\n' >"$unknown_config"
+for target in "${protected[@]}"; do allowed Write "$target"; done
+# So does a valid config whose external vault is missing (an unmounted drive): it names its vault, needs no repair.
+printf '{"vaultPath":"/nonexistent","sync":{"owner":"external"}}\n' >"$unknown_config"
+for target in "${protected[@]}"; do allowed Write "$target"; done
+rm "$unknown_config"
+for target in "${protected[@]}"; do allowed Write "$target"; done
+
 printf 'vault lifecycle checks PASS\n'

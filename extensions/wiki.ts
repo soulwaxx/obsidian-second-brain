@@ -18,6 +18,8 @@ type SemanticSettings = { enabled: boolean; refresh: boolean; valid: boolean; er
 type ConfigResult = { config: Config | null; error: string | null; autoRecall: { enabled: boolean }; semantic?: SemanticSettings; pi: PiToolSettings; state?: { agreement: string | null } };
 let config: Config = {};
 let configError: string | null = null;
+const CONFIG_OUTPUT = { encoding: "utf8", maxBuffer: Infinity } as const; // the helper repeats the config
+let vaultUnknown = false; // the config is invalid (not only its vault's state layout) and names no usable vault
 // features.autoRecall as normalized by scripts/config_contract.py (the one shared reader).
 let autoRecallEnabled = false;
 // features.semantic as normalized by the same helper: background refresh needs a valid enabled+refresh value.
@@ -130,10 +132,21 @@ async function selectedConfigRepairTarget(rawPath: unknown, cwd: string): Promis
 	// A state-layout disagreement is repaired by the reviewed setup that doctor names, never by editing the config.
 	if (typeof rawPath !== "string" || !configError || configError.startsWith("state-layout-")) return false;
 	try {
-		const { stdout } = await execFileAsync(process.env.PYTHON || "python3", [CONFIG_HELPER, configPath, "--repair-target", rawPath, "--cwd", cwd], { encoding: "utf8" });
+		const { stdout } = await execFileAsync(process.env.PYTHON || "python3", [CONFIG_HELPER, configPath, "--repair-target", rawPath, "--cwd", cwd], CONFIG_OUTPUT);
 		return (JSON.parse(stdout) as { repairTarget?: boolean }).repairTarget === true;
 	} catch {
 		return false;
+	}
+}
+
+/** An invalid config without a usable vaultPath leaves the vault unknown: config_contract.py judges the write, and a check that fails refuses. */
+async function unknownVaultRefuses(rawPath: unknown, cwd: string): Promise<boolean> {
+	if (typeof rawPath !== "string") return false;
+	try {
+		const { stdout } = await execFileAsync(process.env.PYTHON || "python3", [CONFIG_HELPER, configPath, `--unknown-vault-write=${rawPath}`, "--cwd", cwd], CONFIG_OUTPUT);
+		return (JSON.parse(stdout) as { refused?: boolean }).refused !== false;
+	} catch {
+		return true;
 	}
 }
 
@@ -152,7 +165,7 @@ function configDiagnosticKey(): string {
 }
 
 async function readConfig(): Promise<ConfigResult> {
-	const { stdout } = await execFileAsync(process.env.PYTHON || "python3", [CONFIG_HELPER, configPath], { encoding: "utf8" });
+	const { stdout } = await execFileAsync(process.env.PYTHON || "python3", [CONFIG_HELPER, configPath], CONFIG_OUTPUT);
 	return JSON.parse(stdout) as ConfigResult;
 }
 
@@ -166,22 +179,37 @@ async function refreshConfig(): Promise<void> {
 		// A sync.owner that disagrees with the vault's state layout (scripts/config_contract.py state_report) is
 		// reported like a config error, so every write path that already refuses on an invalid config refuses on it.
 		const stateProblem = result.error ? null : (result.state?.agreement ?? null);
+		let selected: string | null;
 		if (!result.error && !stateProblem) {
 			config = result.config ?? {};
-			const selected = invocationOverride ?? resolveHome(config.vaultPath);
-			knownVault = canonicalDirectory(selected);
+			selected = invocationOverride ?? resolveHome(config.vaultPath);
+			knownVault = vaultDirectory(selected);
 			configError = null;
 		} else {
 			configError = result.error ?? stateProblem;
 			const possible = result.config?.vaultPath;
-			knownVault = canonicalDirectory(invocationOverride ?? resolveHome(possible) ?? knownVault);
+			selected = invocationOverride ?? resolveHome(typeof possible === "string" ? possible : null);
+			knownVault = vaultDirectory(selected ?? knownVault);
 		}
+		// A remembered vault stays protected, but the broken config may by now mean another one.
+		vaultUnknown = Boolean(result.error) && (!selected || !knownVault);
 	} catch (err) {
 		autoRecallEnabled = false;
 		semanticRefresh = false;
 		semanticError = null;
 		configError = `cannot load ${configPath}: ${(err as Error).message}`;
-		knownVault = canonicalDirectory(invocationOverride ?? knownVault);
+		knownVault = vaultDirectory(invocationOverride ?? knownVault);
+		vaultUnknown = !knownVault && configExists();
+	}
+}
+
+/** Only ENOENT means not configured: any other failure leaves a config that this process cannot judge. */
+function configExists(): boolean {
+	try {
+		fs.statSync(configPath);
+		return true;
+	} catch (err) {
+		return (err as NodeJS.ErrnoException).code !== "ENOENT";
 	}
 }
 
@@ -199,6 +227,12 @@ function canonicalDirectory(p: string | null): string | null {
 	} catch {
 		return null;
 	}
+}
+
+/** Like the hook's `cd`: a file is no vault. */
+function vaultDirectory(p: string | null): string | null {
+	const real = canonicalDirectory(p);
+	return real && fs.statSync(real, { throwIfNoEntry: false })?.isDirectory() ? real : null;
 }
 
 const HOOK = path.join(REPO, "hooks/wiki-session.sh");
@@ -764,7 +798,12 @@ export default async function (pi: ExtensionAPI) {
 			pendingWikiWrites.delete(pendingId);
 			return { block: true, reason: "Obsidian vault boundary changed during write; retry after revalidation" };
 		}
-		if (!isWrite || !knownVault) return;
+		if (!isWrite) return;
+		if (vaultUnknown && await unknownVaultRefuses(inputPath, ctx.cwd)) {
+			if (pendingId) pendingWikiWrites.delete(pendingId);
+			return { block: true, reason: `Obsidian configuration needs repair: ${configError}` };
+		}
+		if (!knownVault) return;
 		const rawPath = inputPath;
 		if (typeof rawPath !== "string" || !rawPath) {
 			if (pendingId) pendingWikiWrites.delete(pendingId);

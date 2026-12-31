@@ -180,9 +180,12 @@ class IndexAdopt(unittest.TestCase):
                                      str(self.root / 'alias/config.json'))[0], 0)
         self.assertEqual(self.cli('--vault', str(self.vault), '--config',
                                   str(self.root / 'missing.json'))[0], 0)
-        (real / 'config.json').write_text('{')
-        self.assertNotEqual(self.cli('--vault', str(self.vault), '--config',
-                                     str(real / 'config.json'))[0], 0)
+        for bad in ('{', '{"n":NaN}', '[' * 200000):
+            (real / 'config.json').write_text(bad)
+            with self.assertRaisesRegex(OSError, 'invalid selected integration config'):
+                adopt.config_snapshot(real / 'config.json')
+            self.assertNotEqual(self.cli('--vault', str(self.vault), '--config',
+                                         str(real / 'config.json'))[0], 0)
 
     def test_path_components_and_nfd(self):
         for name in ('bad\\name', 'bad\x1bname'):
