@@ -1608,6 +1608,11 @@ def main() -> int:
     parser.add_argument("--quick", action="store_true", help="doctor: check freshness by file fingerprint and skip the checks that read every page (depth.skipped names them)")
     parser.add_argument("--skip-okf-upgrade", action="store_true", help="doctor: skip the OKF 0.3 readiness scan (okfUpgrade.skipped is true)")
     args = parser.parse_args()
+    # Parse again with option defaults suppressed: what is left was typed, even if it repeats a default or is false.
+    for action in parser._actions:
+        if action.option_strings:
+            action.default = argparse.SUPPRESS
+    supplied = set(vars(parser.parse_args())) - {"command", "query"}
     if (args.prefix is not None or args.expected_snapshot is not None) and args.command != "catalog":
         parser.error("--prefix and --expected-snapshot require catalog")
     if args.answer_window and args.command != "search":
@@ -1647,17 +1652,43 @@ def main() -> int:
     except ValueError as exc:
         return fail(str(exc), "invalid-filter")
 
-    setup_options = {"command", "vault", "configure", "apply", "confirm", "json", "sync_owner", "python"}
+    # What each command reads besides --json. Every other typed option is refused before any config, vault or state access.
+    located = {"vault", "config"}
+    # doctor and build read the embedding settings only in the mode that embeds.
+    embedding = {"ollama_url", "ollama_model", "timeout"}
+    accepted = {
+        "setup": {"vault", "configure", "apply", "confirm", "sync_owner", "python"},
+        "doctor": located | {"quick", "skip_okf_upgrade", "probe_semantic", "probe_filesystem"} | (embedding if args.probe_semantic else set()),
+        "search": located | embedding | {"limit", "hybrid", "prompt_profile", "answer_window"} | {"filter_" + field for field in filter_fields},
+        "read": {"vault", "page", "expected_hash", "section", "start", "end", "view", "max_chars", "cursor"},
+        "outline": {"vault", "page", "expected_hash", "limit", "offset"},
+        "catalog": {"vault", "prefix", "limit", "offset", "expected_snapshot"},
+        "build": located | {"semantic_chunks"} | (embedding | {"prompt_profile", "batch_size", "batch_timeout"} if args.semantic_chunks else set()),
+        "evidence-report": located | {"as_of"},
+        "batch-inspect": located | {"bundle", "authority"},
+        "batch-apply": located | {"bundle", "authority", "plan_hash"},
+        "batch-recover": located | {"batch_id"},
+        "batch-rollback": located | {"batch_id"},
+        "capture-inspect": located | {"source", "page", "adapter", "field", "show_text"},
+        "capture-apply": located | {"source", "page", "adapter", "field", "plan_hash"},
+        "observe-inspect": located | {"selection", "source_root", "allow_move"},
+        "observe-apply": located | {"selection", "source_root", "allow_move", "plan_hash"},
+        "baseline-inspect": located | {"selection"},
+        "baseline-apply": located | {"selection", "plan_hash"},
+        "source-history": located | {"observation_id", "source_root"},
+        "source-check": located | {"root_id", "source_root"},
+        "source-record": {"locator", "source", "content_hash"},
+    }
+    unsupported = sorted(supplied - accepted[args.command] - {"json"})
+    unsupported_message = f"unsupported option for {args.command}: " + ", ".join("--" + dest.replace("_", "-") for dest in unsupported)
     if args.command == "setup":
         # Config selection mirrors bootstrap-vault.py exactly; no other selector applies.
         if args.config is not None:
             parser.error("setup does not accept --config; select the config with OBSIDIAN_AGENT_CONFIG")
         if args.query is not None:
             parser.error("setup does not accept query terms")
-        unsupported = sorted(dest for dest, value in vars(args).items()
-                             if dest not in setup_options and value != parser.get_default(dest))
         if unsupported:
-            parser.error("unsupported option for setup: " + ", ".join("--" + dest.replace("_", "-") for dest in unsupported))
+            parser.error(unsupported_message)
         if not args.vault:
             parser.error("setup requires --vault")
         if args.confirm is not None and not args.apply:
@@ -1675,9 +1706,7 @@ def main() -> int:
         parser.error("--configure, --apply, --confirm, --sync-owner, and --python require setup")
     if args.command == "catalog":
         try:
-            allowed = {"command", "vault", "json", "prefix", "limit", "offset", "expected_snapshot"}
-            unsupported = [key for key, value in vars(args).items() if key not in allowed and value != parser.get_default(key)]
-            if unsupported or not args.vault:
+            if unsupported or args.query is not None or not args.vault:
                 raise ValueError("catalog requires --vault and accepts only catalog options")
             module = load_source("wiki_cli_catalog", str(Path(__file__).with_name("wiki_catalog.py")))
             result = module.catalog(Path(args.vault).expanduser(), prefix=args.prefix if args.prefix is not None else "wiki", limit=args.limit,
@@ -1699,20 +1728,20 @@ def main() -> int:
                 raise ValueError(f"{args.command} requires exactly one --page")
             if args.query is not None:
                 raise ValueError(f"{args.command} does not accept query terms")
-            if args.semantic_chunks or args.hybrid or args.source or args.bundle:
-                raise ValueError(f"unsupported option for {args.command}")
+            if args.command == "outline" and supplied & {"section", "start", "end", "cursor"}:
+                raise ValueError("outline does not accept read selectors or cursor")
+            if args.command == "read" and supplied & {"offset", "limit"}:
+                raise ValueError("read does not accept --offset or --limit")
+            if unsupported:
+                raise ValueError(unsupported_message)
             reads = load_source("wiki_cli_retrieval_reads", str(Path(__file__).with_name("retrieval_reads.py")))
             vault_root = Path(args.vault).expanduser()
             if args.command == "outline":
-                if any(value is not None for value in (args.section, args.start, args.end, args.cursor)):
-                    raise ValueError("outline does not accept read selectors or cursor")
                 if args.offset and not args.expected_hash:
                     raise ValueError("paginated outline continuation requires --expected-hash")
                 result = reads.outline_page(vault_root, args.page[0], expected_hash=args.expected_hash,
                                             limit=args.limit, offset=args.offset)
             else:
-                if args.offset != 0 or args.limit != 10:
-                    raise ValueError("read does not accept --offset or --limit")
                 result = reads.read_page(vault_root, args.page[0], args.expected_hash or "",
                                          section=args.section, start=args.start, end=args.end,
                                          view=args.view, max_chars=args.max_chars, cursor=args.cursor)
@@ -1732,11 +1761,10 @@ def main() -> int:
     if args.command == "source-record":
         # Read-only: prints a canonical source record; touches no vault, config or lifecycle state.
         try:
-            allowed = {"command", "locator", "source", "content_hash", "json"}
-            unsupported = sorted(dest for dest, value in vars(args).items()
-                                 if dest not in allowed and value != parser.get_default(dest))
+            if args.query is not None:
+                raise ValueError("source-record does not accept query terms")
             if unsupported:
-                raise ValueError("unsupported option for source-record: " + ", ".join("--" + dest.replace("_", "-") for dest in unsupported))
+                raise ValueError(unsupported_message)
             if args.locator is None:
                 raise ValueError("source-record requires --locator")
             if len(args.source) + (args.content_hash is not None) != 1:
@@ -1758,6 +1786,10 @@ def main() -> int:
         except (OSError, ValueError) as exc:
             return fail(str(exc), "invalid-arguments")
     if args.command == "source-check":
+        if args.query is not None:
+            return fail("source-check does not accept query terms", "source-check-error")
+        if unsupported:
+            return fail("source-check received an unsupported selector", "source-check-error")
         drift = None
         try:
             config_file = config_path(args.config)
@@ -1766,16 +1798,6 @@ def main() -> int:
                 return fail("invalid selected integration config", "invalid-config")
             vault = resolve_vault(args.vault, config)
             drift = load_source("wiki_cli_source_drift", str(Path(__file__).with_name("source_drift.py")))
-            if args.query is not None:
-                raise drift.DriftInputError("source-check does not accept query terms")
-            unsupported = (args.source or args.page or args.selection or args.observation_id or args.allow_move
-                           or args.bundle or args.plan_hash or args.batch_id or args.authority != "wiki-page"
-                           or args.semantic_chunks or args.hybrid or args.as_of is not None
-                           or args.start is not None or args.end is not None or args.section is not None
-                           or args.expected_hash is not None or args.view != "raw" or args.cursor is not None
-                           or args.offset != 0 or args.limit != 10)
-            if unsupported:
-                raise drift.DriftInputError("source-check received an unsupported selector")
             if not args.root_id:
                 raise drift.DriftInputError("source-check requires --root-id")
             if not args.source_root:
@@ -1810,6 +1832,26 @@ def main() -> int:
                 if cause != "inspection-failed":
                     message += f" ({cause})"
             return fail(message, "source-check-error")
+    if args.command == "search" and not args.query:
+        parser.error("search requires query terms")
+    if args.command == "search" and args.limit < 0:
+        parser.error("search --limit must not be negative")
+    if args.command != "search" and args.query is not None:
+        parser.error(f"{args.command} does not accept query terms")
+    if args.semantic_chunks and args.command != "build":
+        parser.error("--semantic-chunks requires build")
+    if args.hybrid is not None and args.command != "search":
+        parser.error("--hybrid and --no-hybrid require search")
+    if args.quick and args.command != "doctor":
+        parser.error("--quick requires doctor")
+    if args.skip_okf_upgrade and args.command != "doctor":
+        parser.error("--skip-okf-upgrade requires doctor")
+    if args.as_of is not None and args.command != "evidence-report":
+        parser.error("--as-of requires evidence-report")
+    if unsupported:
+        if args.command in {"doctor", "build"} and embedding & set(unsupported):
+            unsupported_message += " (embedding options require doctor --probe-semantic or build --semantic-chunks)"
+        parser.error(unsupported_message)
     config_file = config_path(args.config)
     config, error = load_config(config_file)
     write_commands = {"batch-inspect", "batch-apply", "batch-recover", "batch-rollback",
@@ -1894,8 +1936,6 @@ def main() -> int:
             if vault is None:
                 raise ValueError("no vault selected")
             reports = load_source("wiki_cli_evidence_reports", str(Path(__file__).with_name("evidence_reports.py")))
-            if args.query is not None:
-                parser.error("evidence-report does not accept query terms")
             result = reports.build_report(vault, args.as_of)
             print(json.dumps(result, ensure_ascii=False, sort_keys=True))
             return 0
@@ -1908,8 +1948,6 @@ def main() -> int:
             return fail(str(exc), "dependency-missing")
         except (OSError, UnicodeError, ValueError) as exc:
             return fail(str(exc))
-    if args.as_of is not None:
-        parser.error("--as-of requires evidence-report")
     if args.command in {"capture-inspect", "capture-apply"}:
         try:
             capture_module = load_source("wiki_cli_capture", str(Path(__file__).with_name("local_capture.py")))
@@ -1953,20 +1991,6 @@ def main() -> int:
             return fail(str(exc), "dependency-missing")
         except (OSError, ValueError, batch_module.BatchError, batch_module.LIFECYCLE.LifecycleError) as exc:
             return fail(str(exc))
-    if args.command == "search" and not args.query:
-        parser.error("search requires query terms")
-    if args.command == "search" and args.limit < 0:
-        parser.error("search --limit must not be negative")
-    if args.command != "search" and args.query is not None:
-        parser.error(f"{args.command} does not accept query terms")
-    if args.semantic_chunks and args.command != "build":
-        parser.error("--semantic-chunks requires build")
-    if args.hybrid is not None and args.command != "search":
-        parser.error("--hybrid and --no-hybrid require search")
-    if args.quick and args.command != "doctor":
-        parser.error("--quick requires doctor")
-    if args.skip_okf_upgrade and args.command != "doctor":
-        parser.error("--skip-okf-upgrade requires doctor")
     semantic = semantic_profiles.resolve(
         semantic_settings(None if error else config), url=args.ollama_url, model=args.ollama_model, timeout=args.timeout,
         profile=args.prompt_profile, batch_size=args.batch_size, batch_timeout=args.batch_timeout)
