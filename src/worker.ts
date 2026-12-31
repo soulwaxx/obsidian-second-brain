@@ -51,8 +51,11 @@ function selectedPath(value: string | undefined): string {
 const configFile = () =>
 	selectedPath(process.env.OBSIDIAN_AGENT_CONFIG) || path.join(os.homedir(), ".config/obsidian-second-brain/properties.json");
 
-/** Run a program with `input` on stdin, bounded in time and output; its process group ends with it. */
-function run(command: string, args: string[], input: string, seconds: number, cwd: string, signal?: AbortSignal) {
+/**
+ * Run a program with `input` on stdin, bounded in time and output; its process group ends with it. `grace` is for the
+ * launcher of the read tools: it runs Python in another process group, which it can end after SIGTERM, not SIGKILL.
+ */
+function run(command: string, args: string[], input: string, seconds: number, cwd: string, signal?: AbortSignal, grace = false) {
 	return new Promise<{ output: string; error?: string }>((resolve) => {
 		let output = "";
 		let errors = "";
@@ -68,19 +71,27 @@ function run(command: string, args: string[], input: string, seconds: number, cw
 				OBSIDIAN_VAULT_PATH: selectedPath(process.env.OBSIDIAN_VAULT_PATH),
 			},
 		});
-		const stop = (reason: string) => {
-			failure ||= reason;
+		let escalation: NodeJS.Timeout | undefined;
+		const end = (name: NodeJS.Signals) => {
 			try {
-				if (child.pid) process.kill(-child.pid, "SIGKILL");
+				if (child.pid) process.kill(-child.pid, name);
 			} catch {
 				// already exited
 			}
+		};
+		const stop = (reason: string) => {
+			failure ||= reason;
+			if (!grace) return end("SIGKILL");
+			if (escalation) return;
+			end("SIGTERM");
+			escalation = setTimeout(() => end("SIGKILL"), 1500); // as long as extensions/wiki.ts waits
 		};
 		const cancel = () => stop("cancelled");
 		const timer = setTimeout(() => stop(`timed out after ${seconds} seconds`), seconds * 1000);
 		if (signal?.aborted) cancel();
 		signal?.addEventListener("abort", cancel, { once: true });
 		child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+			if (escalation) return; // what a stopped launcher still writes is no result
 			output += chunk;
 			if (output.length > MAX_OUTPUT) stop("too much output");
 		});
@@ -93,6 +104,10 @@ function run(command: string, args: string[], input: string, seconds: number, cw
 		});
 		child.on("close", (code) => {
 			clearTimeout(timer);
+			if (escalation) {
+				clearTimeout(escalation);
+				end("SIGKILL"); // whatever of its group outlived it
+			}
 			signal?.removeEventListener("abort", cancel);
 			if (!failure && code !== 0) failure = errors.trim() || output.trim() || `exit code ${code}`;
 			resolve(failure ? { output, error: failure } : { output });
@@ -166,6 +181,7 @@ const tools = surface.tools
 					32,
 					os.homedir(),
 					context.abortSignal,
+					true,
 				);
 				let result: Json;
 				try {
