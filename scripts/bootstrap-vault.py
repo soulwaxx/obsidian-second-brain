@@ -544,12 +544,12 @@ def _directory_fd(path: Path, created_dirs: list) -> int:
             except FileExistsError:
                 pass
             else:
-                created_dirs.append((os.dup(fd), part, None))
+                created_dirs.append((os.dup(fd), part, None, current / part))
             child_fd = os.open(part, flags, dir_fd=fd)
             if created_dirs and created_dirs[-1][1] == part and created_dirs[-1][2] is None:
-                parent_fd, name, _ = created_dirs[-1]
+                parent_fd, name, _, created = created_dirs[-1]
                 stat = os.fstat(child_fd)
-                created_dirs[-1] = (parent_fd, name, (stat.st_dev, stat.st_ino))
+                created_dirs[-1] = (parent_fd, name, (stat.st_dev, stat.st_ino), created)
         os.close(fd)
         fd = child_fd
         current = current / part
@@ -558,7 +558,8 @@ def _directory_fd(path: Path, created_dirs: list) -> int:
 
 def _read_at(parent_fd: int, name: str):
     """Read a regular no-follow file and return its bytes and opened identity."""
-    fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=parent_fd)
+    # O_NONBLOCK: a FIFO substituted for a file must be refused below, not block the open.
+    fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), dir_fd=parent_fd)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
@@ -808,21 +809,17 @@ def apply_plan(plan: dict) -> dict:
                 raise ValueError("index synchronization failed: " + _sync_reason(result))
             for rel, identity, content in created_indexes:
                 record_created(plan["vault"], rel, identity, content)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        # Undo only what is still exactly what this run wrote. An item that cannot be undone, for example because
+        # someone changed or substituted it meanwhile, is left as it is and named; it never stops the others.
         if external:
             _external_rollback(plan, undo)
+        left = []
         for parent_fd, name, identity, old_content, new_content, old_mode, parent_path, parent_identity in reversed(replaced_files):
             try:
-                if not _public_parent_matches(parent_path, parent_identity):
-                    continue
-                stat = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-                if (stat.st_dev, stat.st_ino) == identity:
-                    fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=parent_fd)
-                    try:
-                        current = os.read(fd, os.fstat(fd).st_size).decode("utf-8")
-                    finally:
-                        os.close(fd)
-                    if current == new_content:
+                if _public_parent_matches(parent_path, parent_identity):
+                    current, current_identity, _ = _read_at(parent_fd, name)
+                    if current_identity == identity and current == new_content.encode("utf-8"):
                         rollback_name = f".{name}.rollback-{os.getpid()}"
                         fd = os.open(rollback_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), old_mode, dir_fd=parent_fd)
                         try:
@@ -836,36 +833,52 @@ def apply_plan(plan: dict) -> dict:
                                     and (latest_public.st_dev, latest_public.st_ino) == identity
                                     and _public_parent_matches(parent_path, parent_identity)):
                                 os.replace(rollback_name, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+                                continue
                         finally:
                             try:
                                 os.unlink(rollback_name, dir_fd=parent_fd)
                             except FileNotFoundError:
                                 pass
-            except OSError:
+            except (OSError, ValueError):
                 pass
+            left.append(str(parent_path / name))
         for parent_fd, name, identity, expected_content, parent_path, parent_identity in reversed(created_files):
             try:
-                if not _public_parent_matches(parent_path, parent_identity):
-                    continue
-                current, current_identity, _ = _read_at(parent_fd, name)
-                if current_identity == identity and current == expected_content:
-                    os.unlink(name, dir_fd=parent_fd)
-            except OSError:
+                if _public_parent_matches(parent_path, parent_identity):
+                    current, current_identity, _ = _read_at(parent_fd, name)
+                    if current_identity == identity and current == expected_content:
+                        os.unlink(name, dir_fd=parent_fd)
+                        continue
+            except FileNotFoundError:
+                continue  # already gone
+            except (OSError, ValueError):
                 pass
-        for parent_fd, name, identity in reversed(created_dirs):
+            left.append(str(parent_path / name))
+        for parent_fd, name, identity, path in reversed(created_dirs):
             try:
                 stat = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
                 if identity is not None and (stat.st_dev, stat.st_ino) == identity:
                     os.rmdir(name, dir_fd=parent_fd)
+                    continue
+            except FileNotFoundError:
+                continue
             except OSError:
                 pass
-        raise
+            if not any(Path(item).is_relative_to(path) for item in left):  # a named path already explains it
+                left.append(str(path))
+        if not left:
+            raise
+        error = ValueError(f"{exc}; rollback left these paths as they are, because they are no longer what setup "
+                           f"wrote or could not be removed: {', '.join(left)}")
+        if hasattr(exc, "code"):
+            error.code = exc.code
+        raise error from exc
     finally:
         for parent_fd, _, _, _, _, _, _, _ in replaced_files:
             os.close(parent_fd)
         for parent_fd, _, _, _, _, _ in created_files:
             os.close(parent_fd)
-        for parent_fd, _, _ in created_dirs:
+        for parent_fd, _, _, _ in created_dirs:
             os.close(parent_fd)
         for pinned_fd, _, _, _ in write_checks.values():
             os.close(pinned_fd)

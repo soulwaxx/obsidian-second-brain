@@ -4,6 +4,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -628,6 +630,72 @@ with tempfile.TemporaryDirectory() as temp:
     assert rollback_marker.read_text() == "user edit to newly-created marker\\n"
     assert not (rollback_vault / "wiki").exists()
     assert not (rollback_vault / ".gitignore").exists()
+
+    # A path that someone else substituted is left alone and named, and neither
+    # stops the rest of the rollback nor hides the original failure (BUG-07).
+    def foreign_bytes(path):
+        path.write_bytes(b"\xff\xfe foreign")
+
+    def foreign_directory(path):
+        path.unlink()
+        path.mkdir()
+        (path / "foreign.txt").write_text("keep")
+
+    def foreign_fifo(path):
+        path.unlink()
+        os.mkfifo(path)
+
+    def blocked_rollback(signum, frame):
+        raise AssertionError("rollback blocked on a substituted path")
+
+    for case_name, victim_name, substitute in (
+            ("binary-replacement", "settings.json", foreign_bytes),
+            ("directory-creation", "late/page.md", foreign_directory),
+            ("fifo-creation", "late/page.md", foreign_fifo)):
+        case_vault = root.resolve() / case_name
+        case_vault.mkdir()
+        (case_vault / "settings.json").write_text("before")
+        targets = {name: case_vault / name
+                   for name in ("settings.json", "early/page.md", "late/page.md", "trigger/page.md")}
+        case_plan = {"vault": str(case_vault), "directories": [], "configure": True, "pluginReady": True,
+                     "writes": [{"path": str(path), "content": f"{name}\n",
+                                 **({"preimage": "before"} if name == "settings.json" else {})}
+                                for name, path in targets.items()]}
+        victim = targets[victim_name]
+        real_parent_matches = bootstrap._public_parent_matches
+        substituted = [False]
+
+        def fail_after_substitution(path, identity):
+            if path == targets["trigger/page.md"].parent and not substituted[0]:
+                substituted[0] = True
+                substitute(victim)
+                return False
+            return real_parent_matches(path, identity)
+
+        previous_alarm = signal.signal(signal.SIGALRM, blocked_rollback)
+        signal.alarm(10)
+        try:
+            with mock.patch.object(bootstrap, "_public_parent_matches", side_effect=fail_after_substitution):
+                bootstrap.apply_plan(case_plan)
+            raise AssertionError("injected parent failure should abort setup")
+        except ValueError as exc:
+            assert "destination parent changed during apply" in str(exc), exc
+            assert str(exc).endswith(f": {victim}"), exc
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous_alarm)
+        assert substituted[0]
+        if substitute is foreign_bytes:
+            assert victim.read_bytes() == b"\xff\xfe foreign"
+        elif substitute is foreign_directory:
+            assert (victim / "foreign.txt").read_text() == "keep"
+        else:
+            assert stat.S_ISFIFO(os.lstat(victim).st_mode)
+        if victim_name != "settings.json":
+            assert targets["settings.json"].read_text() == "before"
+        for name in ("early/page.md", "trigger/page.md"):
+            assert not targets[name].parent.exists(), name
+        assert victim.parent.exists()
 
     # A settings parent swapped after file creation/replacement cannot make the
     # apply report success based on a freshly reopened, unrelated directory.
