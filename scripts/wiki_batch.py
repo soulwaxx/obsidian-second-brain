@@ -37,6 +37,7 @@ try:
 finally:
     sys.path.remove(str(MIDDLEWARE))
 PATHS = load_source("wiki_batch_paths", str(MIDDLEWARE / "okf_paths.py"))
+LEDGER = load_source("wiki_batch_evidence_ledger", str(Path(__file__).with_name("evidence_ledger.py")))
 BM25_SCRIPT = PACKAGE_ROOT / "scripts/bm25-index.py"
 # `okf-upgrade` is CLI-only (never an MCP or Pi tool): wiki-page rules plus the root `wiki/index.md`, whose
 # `okf_version` only that command changes (`scripts/okf_upgrade.py`).
@@ -299,15 +300,12 @@ def _validate_draft(vault: Path, op: dict, authority: str, preimage: bytes | Non
             os.unlink(temp)
     elif authority == "wiki-ledger":
         try:
-            parsed = json.loads(content)
+            parsed = LEDGER.decode_record(content, PurePosixPath(op["path"]).stem)
+            if op["path"] != LEDGER.record_path(parsed):
+                raise BatchError("ledger destination must match the canonical evidence ledger path")
         except json.JSONDecodeError as exc:
             raise BatchError(f"ledger draft is not valid JSON: {exc}") from exc
-        try:
-            ledger = load_source("wiki_batch_evidence_ledger", str(Path(__file__).with_name("evidence_ledger.py")))
-            ledger.validate_record(parsed, expected_id=PurePosixPath(op["path"]).stem)
-            if op["path"] != ledger.record_path(parsed):
-                raise BatchError("ledger destination must match the canonical evidence ledger path")
-        except (OSError, ValueError, TypeError) as exc:
+        except (ValueError, TypeError) as exc:
             raise BatchError(f"ledger draft failed evidence schema validation: {exc}") from exc
     elif authority == "source-capture" and (not content or "\x00" in content):
         raise BatchError("source capture draft must be nonempty text without NUL bytes")
@@ -397,12 +395,10 @@ def _ledger_files(vault: Path, *, reject_hardlinks: bool = False) -> dict[str, b
 def _ledger_snapshot(vault: Path) -> dict[str, tuple[dict, bytes]]:
     files = _ledger_files(vault)
     result = {}
-    ledger = load_source("wiki_batch_evidence_ledger", str(Path(__file__).with_name("evidence_ledger.py")))
     for name, raw in files.items():
         try:
-            value = json.loads(raw)
-            ledger.validate_record(value, expected_id=name[:-5], check_source_identity=False)
-            if ledger.record_path(value).rsplit("/", 1)[-1] != name:
+            value = LEDGER.decode_record(raw, name[:-5], check_source_identity=False)
+            if LEDGER.record_path(value).rsplit("/", 1)[-1] != name:
                 raise ValueError("record path does not match canonical filename")
         except (ValueError, TypeError) as exc:
             raise BatchError(f"invalid ledger record {name}: {exc}") from exc
@@ -439,12 +435,10 @@ def _validate_ledger_operations(vault: Path, operations: list[dict], *, publicat
                                 current_batch_id: str | None = None) -> None:
     ensure_no_unfinished_ledger_publication(vault, set(), except_batch_id=current_batch_id,
                                             operations=operations)
-    ledger = load_source("wiki_batch_evidence_ledger", str(Path(__file__).with_name("evidence_ledger.py")))
     records = {key: value for key, (value, _raw) in _ledger_snapshot(vault).items()}
     for operation in operations:
         try:
-            record = json.loads(operation["content"])
-            ledger.validate_record(record, expected_id=PurePosixPath(operation["path"]).stem)
+            record = LEDGER.decode_record(operation["content"], PurePosixPath(operation["path"]).stem)
         except (ValueError, TypeError) as exc:
             raise BatchError(f"invalid ledger operation: {exc}") from exc
         raw_before = (original_preimages or {}).get(operation["path"], ...)
@@ -453,16 +447,16 @@ def _validate_ledger_operations(vault: Path, operations: list[dict], *, publicat
             prior = None
             if raw_before is not None:
                 try:
-                    prior = json.loads(raw_before)
-                    ledger.validate_record(prior, expected_id=record["id"], check_source_identity=False)
+                    prior = LEDGER.decode_record(raw_before, record["id"], check_source_identity=False)
                 except (ValueError, TypeError) as exc:
-                    raise BatchError("journal ledger preimage is invalid") from exc
+                    # Rollback never decodes: it restores these exact bytes.
+                    raise BatchError(f"journal ledger preimage is invalid: {exc}; roll the batch back") from exc
         if prior is not None:
             if record["kind"] in {"asset", "observation", "baseline"}:
-                merged = ledger.merge_record(prior, record)
+                merged = LEDGER.merge_record(prior, record)
                 if merged != record:
                     raise BatchError("ledger update must preserve existing fields and unknown extensions")
-            if record["kind"] == "observation" and ledger._observation_material(prior) != ledger._observation_material(record):
+            if record["kind"] == "observation" and LEDGER._observation_material(prior) != LEDGER._observation_material(record):
                 raise BatchError("observation immutable identity material cannot change")
             # A source's locator and content cannot change under its ID: the record was validated
             # against source_identity(locator, contentHash) above, so any change needs a new ID.
@@ -493,7 +487,7 @@ def _validate_ledger_operations(vault: Path, operations: list[dict], *, publicat
             if not publication and record["sourceId"] not in records:
                 raise BatchError("observation source must precede it in the approved ledger batch")
             expected_locator = "local:" + record["rootId"] + "/" + "/".join(quote(part, safe="-._~") for part in record["locator"].split("/"))
-            source_id = ledger.make_source_digest(source["locator"], source["contentHash"])["id"]
+            source_id = LEDGER.make_source_digest(source["locator"], source["contentHash"])["id"]
             if (source["locator"] != expected_locator or source_id != source["id"]
                     or source["contentHash"] != record["contentHash"]):
                 raise BatchError("observation source identity, locator, or content does not match its asset")
@@ -511,7 +505,7 @@ def _validate_ledger_operations(vault: Path, operations: list[dict], *, publicat
                 source = records.get(entry["sourceId"])
                 if source is None or source["kind"] != "source" or observation["sourceId"] != entry["sourceId"]:
                     raise BatchError("baseline entry source does not match its observation")
-                source_id = ledger.make_source_digest(source["locator"], source["contentHash"])["id"]
+                source_id = LEDGER.make_source_digest(source["locator"], source["contentHash"])["id"]
                 expected_locator = "local:" + observation["rootId"] + "/" + "/".join(quote(part, safe="-._~") for part in observation["locator"].split("/"))
                 if (source_id != source["id"] or source["locator"] != expected_locator
                         or observation["contentHash"] != source["contentHash"]
@@ -586,11 +580,11 @@ def _receipt(journal: dict) -> dict:
         item = {key: entry[key] for key in ("path", "beforeHash", "afterHash", "state")}
         if journal["authority"] == "wiki-ledger" and journal["phase"] == "complete":
             op = journal["bundle"]["operations"][entry["index"]]
-            if json.loads(op["content"])["kind"] == "baseline":
+            if LEDGER.parse_record(op["content"])["kind"] == "baseline":
                 # Only this suffix was approved by this batch. Older history can
                 # reference page versions that are no longer current.
                 before = entry["beforeContent"]
-                item["historyStart"] = len(json.loads(base64.b64decode(before))["history"]) if before else 0
+                item["historyStart"] = len(LEDGER.parse_record(base64.b64decode(before))["history"]) if before else 0
         receipt["entries"].append(item)
     receipt["receiptHash"] = sha(canonical_json(receipt))
     return receipt
@@ -749,9 +743,9 @@ def _ledger_dependency_ids(vault: Path, operations: list[dict], seeds: set[str] 
     ids = set(seeds or ())
     for operation in operations:
         try:
-            record = json.loads(operation["content"])
-        except (KeyError, TypeError, json.JSONDecodeError) as exc:
-            raise BatchError("cannot determine ledger batch dependencies") from exc
+            record = LEDGER.parse_record(operation["content"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise BatchError(f"cannot determine ledger batch dependencies: {exc}") from exc
         if not isinstance(record, dict) or not isinstance(record.get("id"), str):
             raise BatchError("cannot determine ledger batch dependencies")
         ids.add(record["id"])
@@ -804,7 +798,11 @@ def ensure_no_unfinished_ledger_publication(vault: Path, record_ids: set[str],
             if (journal["authority"] != "wiki-ledger" or journal["phase"] in {"complete", "rolled-back"}
                     or journal["batchId"] == except_batch_id):
                 continue
-            touched = _ledger_dependency_ids(vault, journal["bundle"]["operations"])
+            try:
+                touched = _ledger_dependency_ids(vault, journal["bundle"]["operations"])
+            except BatchError as exc:
+                raise BatchError(f"unfinished wiki-ledger batch {journal['batchId']}: {exc}; "
+                                 "recover or roll it back first") from exc
             if touched & record_ids:
                 raise BatchError("a relevant wiki-ledger batch is unfinished; recover or roll it back first")
     finally:

@@ -218,6 +218,30 @@ def validate_record(record: Any, expected_id: str | None = None, *, check_source
     return record
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise LedgerError("duplicate key in evidence ledger record")
+    return result
+
+
+def parse_record(raw: bytes | str) -> Any:
+    """Parse stored or drafted record JSON: UTF-8 without BOM, each key once per object.
+
+    A repeated key at any depth, even with an equal value, would let a reader that keeps the
+    last value accept what another reader or a person reads differently, so such a record is
+    never evidence. Callers bound the size and keep the raw bytes for hashes and preimages.
+    """
+    text = raw if isinstance(raw, str) else raw.decode("utf-8")
+    return json.loads(text, object_pairs_hook=_unique_object)
+
+
+def decode_record(raw: bytes | str, expected_id: str | None = None, *,
+                  check_source_identity: bool = True) -> dict[str, Any]:
+    """The one decoder of ledger records: parse_record, then validate_record."""
+    return validate_record(parse_record(raw), expected_id, check_source_identity=check_source_identity)
+
+
 def source_identity(locator: str, content_hash: str) -> str:
     """The only source id scheme: "source-" + first 24 hex of SHA-256 over the compact JSON
     array [locator, <contentHash without "sha256:">] (UTF-8, ensure_ascii=False)."""

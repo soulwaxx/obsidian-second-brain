@@ -5,7 +5,6 @@ from __future__ import annotations
 import errno
 import contextvars
 import hashlib
-import json
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -113,12 +112,11 @@ def _load(vault: Path) -> tuple[dict[str, dict[str, Any]], dict[str, bytes], lis
     issues: list[dict[str, Any]] = []
     for name, raw in sorted(raw_records.items()):
         try:
-            record = json.loads(raw)
-            LEDGER.validate_record(record, expected_id=Path(name).stem, check_source_identity=False)
+            record = LEDGER.decode_record(raw, Path(name).stem, check_source_identity=False)
             if LEDGER.record_path(record).rsplit("/", 1)[-1] != name:
                 raise ValueError("record path mismatch")
             records[record["id"]] = record
-        except (UnicodeError, ValueError, TypeError, json.JSONDecodeError):
+        except (UnicodeError, ValueError, TypeError):
             safe_name = name if re.fullmatch(r"[a-z0-9._-]{1,140}\.json", name) else "unrecognized-record"
             issues.append({"path": "wiki/meta/evidence/" + safe_name, "state": "invalid", "reason": "invalid-ledger-record"})
     return records, raw_records, issues

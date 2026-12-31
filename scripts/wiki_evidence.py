@@ -30,15 +30,6 @@ def _fingerprint(info):
     return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate key in evidence ledger record")
-        result[key] = value
-    return result
-
-
 def _ledger(vault):
     """Read an independently bounded snapshot; reject unsafe or changing inputs."""
     try:
@@ -77,8 +68,7 @@ def _ledger(vault):
                 if len(raw) != info.st_size or _fingerprint(info) != _fingerprint(after):
                     raise ValueError("evidence ledger changed during read")
                 try:
-                    record = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
-                    evidence_ledger.validate_record(record, expected_id=name[:-5], check_source_identity=False)
+                    record = evidence_ledger.decode_record(raw, name[:-5], check_source_identity=False)
                 except (TypeError, ValueError) as exc:
                     raise ValueError(f"invalid evidence ledger record {name}: {exc}") from exc
                 records[record["id"]] = record

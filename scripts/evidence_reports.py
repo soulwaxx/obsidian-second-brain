@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, time
-import json
 import os
 from pathlib import Path
 import re
@@ -85,11 +84,11 @@ def _load_ledger(vault: Path) -> tuple[dict[str, dict], dict[str, Any]]:
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
                     invalid.append({"path": name, "issues": ["unsafe-or-unrecognized-ledger-entry"]})
                     continue
-                with os.fdopen(fd, "r", encoding="utf-8") as stream:
+                with os.fdopen(fd, "rb") as stream:
                     fd = None
-                    record = json.load(stream)
-                _LEDGER.validate_record(record, expected_id=Path(name).stem, check_source_identity=False)
-            except (OSError, UnicodeError, ValueError, TypeError, json.JSONDecodeError) as exc:
+                    raw = stream.read()
+                record = _LEDGER.decode_record(raw, Path(name).stem, check_source_identity=False)
+            except (OSError, UnicodeError, ValueError, TypeError) as exc:
                 invalid.append({"path": name, "issues": ["unsafe-or-invalid-ledger-record"], "detail": str(exc)})
                 continue
             finally:
