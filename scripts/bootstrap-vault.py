@@ -16,8 +16,9 @@ import uuid
 
 from wiki_lifecycle import GIT_SCOPES, _git_directory_ignored, _git_ignore_record, git_worktree, visible_outputs
 from config_contract import (EXTERNAL_SYNC_OWNERS as EXTERNAL_OWNERS, OBSIDIAN_GIT_ID, SYNC_OWNERS, load_config,
-                             obsidian_git_diagnostics, sync_settings, symlinked_config_component,
+                             obsidian_git_diagnostics, saved_python, sync_settings, symlinked_config_component,
                              system_path_alias as _system_path_alias)
+from python_probe import Refusal, probe_interpreter
 import fs_probe
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,8 +63,8 @@ def config_path() -> Path:
     return path
 
 
-def config_text(vault: Path, sync_owner: str | None = None) -> str:
-    content = {"vaultPath": str(vault)}
+def config_text(vault: Path, sync_owner: str | None = None, python: str | None = None) -> str:
+    content = {"vaultPath": str(vault), **({"python": python} if python else {})}
     if sync_owner in EXTERNAL_OWNERS:  # obsidian-git is the value an absent key already means
         content["sync"] = {"owner": sync_owner}
     return json.dumps(content, indent=2) + "\n"
@@ -214,7 +215,21 @@ def _sync_reason(result: subprocess.CompletedProcess) -> str:
     return "\n".join(filter(None, [result.stderr.strip(), *errors]))
 
 
-def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str | None = None) -> dict:
+def _configured_python(data: dict | None, python: str | None) -> str:
+    """The interpreter ``--configure`` saves: ``--python``, else the saved one, else the one running setup; checked."""
+    saved = saved_python(data)
+    try:
+        checked = probe_interpreter(python or saved or None)[0]
+    except Refusal as exc:
+        raise ValueError(str(exc)) from exc
+    return saved if saved and not python else checked
+
+
+def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str | None = None,
+             python: str | None = None) -> dict:
+    if python is not None and not configure:
+        raise ValueError("--python requires --configure; scaffold-only setup never edits the config")
+    interpreter = None
     if vault.exists() and (not vault.is_dir() or vault.is_symlink()):
         raise ValueError("vault must be a directory, not a symlink or file")
     if not vault.exists():
@@ -271,7 +286,6 @@ def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str
         # Creating the directory itself is an intentional Obsidian vault marker.
         pass
 
-    ctext = config_text(vault, sync_owner)
     if not config.parent.exists() and configure:
         dirs.append(str(config.parent))
     config_status = {"configuredForVault": False, "migrationRequired": bool(config.exists())}
@@ -297,15 +311,21 @@ def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str
                 config_differences["sync.owner"] = {
                     "from": owner["stored"] if owner["storedExplicit"] else "<missing>", "to": sync_owner}
                 migrated["sync"] = {**sync_block, "owner": sync_owner}
+            interpreter = _configured_python(data, python)
+            if migrated.get("python") != interpreter:
+                config_differences["python"] = {"from": migrated.get("python") or "<missing>", "to": interpreter}
+                migrated["python"] = interpreter
             if config_differences:
                 writes[str(config)] = {"content": json.dumps(migrated, indent=2) + "\n",
                                        "preimage": config.read_text(encoding="utf-8")}
             config_status = {"configuredForVault": True, "migration": bool(config_differences)}
     elif configure:
-        config_differences = {"vaultPath": {"from": "<missing>", "to": str(vault)}}
+        interpreter = _configured_python(None, python)
+        config_differences = {"vaultPath": {"from": "<missing>", "to": str(vault)},
+                              "python": {"from": "<missing>", "to": interpreter}}
         if sync_owner in EXTERNAL_OWNERS:
             config_differences["sync.owner"] = {"from": "<missing>", "to": sync_owner}
-        writes[str(config)] = ctext
+        writes[str(config)] = config_text(vault, sync_owner, interpreter)
         config_status = {"configuredForVault": True, "migration": False}
 
     # Obsidian Git is operator-installed. Preview readiness without requiring it
@@ -464,6 +484,7 @@ def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str
             external_plan["ownershipJournalCopy"] = copy
     return {"vault": str(vault), "directories": dirs,
             "configure": configure,
+            **({"python": interpreter} if interpreter else {}),
             "pluginReady": None if external else not plugin_errors,
             "pluginDiagnostics": plugin_errors,
             "profileDiffs": profile_diffs,
@@ -874,12 +895,14 @@ def main() -> int:
     parser.add_argument("--configure", action="store_true", help="explicitly review/migrate integration config and Obsidian Git settings")
     parser.add_argument("--sync-owner", choices=SYNC_OWNERS, help="who syncs the vault: obsidian-git (state in the vault), external or none (state outside it; "
                         "apply probes the filesystem first). Required when --configure creates a new config; an existing config keeps its value")
+    parser.add_argument("--python", help="with --configure: the interpreter to save as the config's `python` "
+                        "(default: the saved one, else the one running this)")
     args = parser.parse_args()
     vault = args.vault.expanduser().resolve()
     config = config_path()
     try:
         require_sync_owner(config, args.configure, args.sync_owner, vault)
-        plan = plan_for(vault, config, configure=args.configure, sync_owner=args.sync_owner)
+        plan = plan_for(vault, config, configure=args.configure, sync_owner=args.sync_owner, python=args.python)
     except (OSError, ValueError) as exc:
         print(f"bootstrap-vault: {exc}", file=sys.stderr)
         return 1

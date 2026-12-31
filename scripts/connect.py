@@ -19,7 +19,6 @@ import argparse
 import copy
 import hashlib
 import importlib
-import importlib.util
 import json
 import os
 import re
@@ -38,8 +37,9 @@ SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
-from config_contract import load_config  # noqa: E402
+from config_contract import load_config, saved_python  # noqa: E402
 from module_loading import load_source  # noqa: E402
+from python_probe import MIN_PYTHON, Refusal, probe_flags, probe_interpreter  # noqa: E402
 import connect_adapters  # noqa: E402
 from connect_adapters.spec import Adapter, ExtraEntry, Location  # noqa: E402
 
@@ -55,7 +55,6 @@ RULES_END = "<!-- obsidian-second-brain:end -->"
 TOML_START = "# obsidian-second-brain:start"
 TOML_END = "# obsidian-second-brain:end"
 SKILL_NAMES = ("wiki", "wiki-query", "wiki-save", "wiki-ingest", "wiki-research", "wiki-health")
-MIN_PYTHON = (3, 14)
 GENERIC_PROFILES = ("read", "all")
 PI_PACKAGE = "obsidian-second-brain"  # substring of the Pi package source (`npm:@soulwaxx/obsidian-second-brain`, a git URL or a checkout path)
 
@@ -65,17 +64,6 @@ class ConnectError(Exception):
         super().__init__(message)
         self.code = code
         self.extra = extra
-
-
-class Refusal(Exception):
-    """A file or selection that cannot be changed safely; carries the manual snippet."""
-
-    def __init__(self, code: str, message: str, path: Path | None = None) -> None:
-        super().__init__(message)
-        self.code = code
-        self.path = path
-        self.snippet: str | None = None
-        self.agent: str | None = None
 
 
 def sha256(data: bytes | str) -> str:
@@ -841,48 +829,6 @@ def mcp_env(interpreter: str, config_file: Path) -> dict[str, str]:
     return env
 
 
-PROBE_CODE = """import sys, importlib.util as u
-try:
-    import yaml
-    has_yaml = 1
-except Exception:
-    has_yaml = 0
-print(int(sys.version_info >= %r), has_yaml, int(u.find_spec('markdown_it') is not None))
-""" % (MIN_PYTHON,)
-
-
-def probe_flags(path: Path, timeout: int) -> tuple[bool, bool, bool]:
-    """(Python version is new enough, yaml imports, markdown_it is installed) for an interpreter; read-only."""
-    if path == Path(os.path.abspath(sys.executable)):
-        try:
-            import yaml  # noqa: F401
-            has_yaml = True
-        except ImportError:
-            has_yaml = False
-        return sys.version_info >= MIN_PYTHON, has_yaml, importlib.util.find_spec("markdown_it") is not None
-    result = subprocess.run([str(path), "-B", "-c", PROBE_CODE], capture_output=True, text=True, timeout=timeout,
-                            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-    python_ok, yaml_ok, markdown_ok = (bool(int(value)) for value in result.stdout.split())
-    return python_ok, yaml_ok, markdown_ok
-
-
-def probe_interpreter(selected: str | None) -> tuple[str, list[str]]:
-    """Absolute interpreter path (symlinks kept, so venvs stay pinned) and advisory notes; refuses unusable ones."""
-    path = Path(os.path.abspath(os.path.expanduser(selected or sys.executable)))
-    if not path.is_file() or not os.access(path, os.X_OK):
-        raise Refusal("interpreter-invalid", f"interpreter {path} is not an executable file")
-    try:
-        python_ok, yaml_ok, markdown_ok = probe_flags(path, 30)
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        raise Refusal("interpreter-invalid", f"interpreter {path} could not be probed: {exc}") from exc
-    if not python_ok:
-        raise Refusal("interpreter-unsuitable", f"interpreter {path} is older than Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]}; select one with --python")
-    if not yaml_ok:
-        raise Refusal("interpreter-unsuitable", f"interpreter {path} cannot import yaml; install requirements.txt there or select another with --python")
-    notes = [] if markdown_ok else [f"interpreter {path} lacks markdown-it-py; wiki_outline and wiki_read need requirements.txt installed there"]
-    return str(path), notes
-
-
 def resolve_node(selected: str | None) -> str:
     """Absolute node executable to pin in MCP entries: --node, else the launcher's own node, else the one on PATH.
 
@@ -1383,7 +1329,7 @@ def build_plan(names: list[str], *, remove: bool, force: bool, python: str | Non
     interpreter = node_path = None
     try:
         if not remove:
-            interpreter, interpreter_notes = probe_interpreter(python)
+            interpreter, interpreter_notes = probe_interpreter(python or saved_python(config))
             node_path = resolve_node(node)
             notes.extend(interpreter_notes)
             if not (PACKAGE_ROOT / LAUNCHER).is_file():

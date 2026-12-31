@@ -170,7 +170,8 @@ class SyncOwnerSetupTests(unittest.TestCase):
         self.assertTrue(applied["filesystemProbe"]["allOk"])
         self.apply("--sync-owner", "external")
         self.assertEqual(self.marker_owner(), "external")
-        self.assertEqual(json.loads(self.config.read_text()), {"vaultPath": str(self.vault), "sync": {"owner": "external"}})
+        self.assertEqual(json.loads(self.config.read_text()),
+                         {"vaultPath": str(self.vault), "sync": {"owner": "external"}, "python": sys.executable})
         self.assertTrue((self.vault / "wiki/index.md").is_file() and (self.vault / "wiki/quickstart.md").is_file())
         for name in (".obsidian", ".gitignore", ".vault-meta", ".git"):
             self.assertFalse((self.vault / name).exists(), name)
@@ -370,7 +371,7 @@ class SyncOwnerSetupTests(unittest.TestCase):
     def test_a_marker_without_config_is_repaired_by_the_stored_owner(self):
         # What doctor's state-layout-missing action runs: configure with the stored owner.
         self.vault.mkdir()
-        self.write_config({"vaultPath": str(self.vault), "sync": {"owner": "external"}})
+        self.write_config({"vaultPath": str(self.vault), "sync": {"owner": "external"}, "python": sys.executable})
         preview, _ = self.apply("--configure", "--sync-owner", "external")
         self.assertEqual((preview["plan"]["writes"], preview["plan"]["syncOwner"]["markerAction"]), ([], "create"))
         self.assertEqual(self.marker_owner(), "external")

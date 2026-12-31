@@ -141,9 +141,23 @@ def validate_config(value: Any, config_path: str | Path) -> tuple[dict[str, Any]
         flag = (features or {}).get(name)
         if flag is not None and not isinstance(flag, bool):
             return value, f"invalid {config_path}: features.{name} must be a boolean or null"
+    if value.get("python") is not None and not saved_python(value):
+        return value, f"invalid {config_path}: python must be an absolute path string or null"
     if (message := sync_owner_error(value)) is not None:
         return value, f"invalid {config_path}: {message}"
     return value, None
+
+
+def saved_python(config: Any) -> str:
+    """The interpreter a config names (``python``), as given (a venv's python must stay the venv's path), else "".
+
+    It applies even when other settings are invalid, so the launchers judge a broken config with the same one.
+    scripts/obsidian-second-brain.mjs and extensions/wiki.ts read this one key themselves: they need it to start
+    Python at all. The hook starts from the line setup writes and takes this function's answer.
+    """
+    path = config.get("python") if isinstance(config, dict) else None
+    usable = isinstance(path, str) and os.path.isabs(path) and not re.search("[\0\ud800-\udfff]", path)
+    return path if usable else ""
 
 
 def sync_owner_error(config: Any) -> str | None:

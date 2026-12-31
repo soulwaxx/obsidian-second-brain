@@ -20,9 +20,10 @@ import shutil
 from typing import Any
 
 from config_contract import (EXTERNAL_SYNC_OWNERS, SEMANTIC_DEFAULTS, SYNC_OWNERS, SYNC_OWNER_DEFAULT, auto_recall_settings, load_config, load_state_layout,
-                             obsidian_git_diagnostics, pi_tool_settings, semantic_settings, state_agreement, sync_settings,
+                             obsidian_git_diagnostics, pi_tool_settings, saved_python, semantic_settings, state_agreement, sync_settings,
                              symlinked_config_component)
 from module_loading import load_source
+from python_probe import gap, saved_problem
 import drive_hygiene
 import semantic_profiles
 import search_lifecycle
@@ -133,6 +134,8 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
         "vault": str(vault) if vault else None,
         "retrievalPolicy": retrieval_policy_report(None),
     }
+    if (saved := saved_python(config)):
+        checks["dependencies"]["savedPython"] = {"path": saved, "problem": saved_problem(saved) or None}
     if vault is None:
         checks.update({"cacheExclusions": {"applicable": False, "effective": None, "detail": "no vault selected"},
                        "lifecycle": {"pending": False, "count": 0, "state": "unavailable: no vault selected"},
@@ -507,7 +510,13 @@ def _next_actions(reason: str, vault: Path | None, config_file: Path, sync_owner
                     "local-retrieval", [python, str(PACKAGE_ROOT / "scripts/obsidian-second-brain.py"), "build", "--vault", str(vault)],
                     mutates=True, review=True)
     new_config = _configure_new_config(python, cli, vault, env, sync_owner) if reason == "config-missing" else None  # runs git, so only when needed
+    repair = [python, cli, "setup", "--vault", str(vault), "--configure", "--python"] if vault else None
+    if repair and not gap():
+        repair.append(python)
     actions = {
+        "saved-python-unusable": [_action(
+            "repair-saved-python", "Preview the reviewed setup that saves a Python 3.14+ with PyYAML; apply only its reviewed plan hash.",
+            "1-prepare-tools-and-select-paths", repair, env=env, manual=not repair or repair[-1] != python)],
         "python-unsupported": [_action("select-python", "Select a Python 3.14+ environment for both clients.", "1-prepare-tools-and-select-paths", manual=True)],
         "pyyaml-missing": [_action("install-requirements", "Install the shipped requirements into this Python environment.",
                                    "1-prepare-tools-and-select-paths",
@@ -596,10 +605,13 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
     vault_ok = vault is not None and bool(checks.get("vaultExists"))
     wiki_ok = vault_ok and bool(checks.get("wikiExists"))
 
-    package_problems = [code for code, failed in (("python-unsupported", not deps["pythonSupported"]),
+    saved = deps.get("savedPython") or {}
+    package_problems = [code for code, failed in (("saved-python-unusable", saved.get("problem")),
+                                                  ("python-unsupported", not deps["pythonSupported"]),
                                                   ("pyyaml-missing", not deps["pyyaml"])) if failed]
     stages = [_stage("package", "blocked" if package_problems else "ok", package_problems[0] if package_problems else None,
-                     "Python 3.14+ and PyYAML are required" if package_problems else None,
+                     (f"saved Python {saved['path']} {saved['problem']}; wiki writes are refused" if saved.get("problem")
+                      else "Python 3.14+ and PyYAML are required") if package_problems else None,
                      root=str(PACKAGE_ROOT), version=package_version(), python=deps["python"], problems=package_problems,
                      optional={"markdownItPy": markdown_it, "git": deps["git"]})]
 
@@ -729,7 +741,9 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
 
     # Capabilities describe local availability only; optional gaps never mark
     # local Markdown reads or BM25 search as broken.
-    if not deps["pythonSupported"]:
+    if saved.get("problem"):
+        base = "saved-python-unusable"
+    elif not deps["pythonSupported"]:
         base = "python-unsupported"
     elif vault is None:
         base = "no-vault"
@@ -931,7 +945,8 @@ class SetupError(Exception):
         self.code = code
 
 
-def setup(vault_arg: str, configure: bool, apply: bool, confirm: str | None, sync_owner: str | None = None) -> dict[str, Any]:
+def setup(vault_arg: str, configure: bool, apply: bool, confirm: str | None, sync_owner: str | None = None,
+          python: str | None = None) -> dict[str, Any]:
     """Preview or apply one reviewed bootstrap phase, then report doctor readiness.
 
     Plan generation, hashing and apply are bootstrap-vault.py's own functions, so
@@ -943,7 +958,7 @@ def setup(vault_arg: str, configure: bool, apply: bool, confirm: str | None, syn
     vault = Path(vault_arg).expanduser().resolve()
     try:
         bootstrap.require_sync_owner(config_file, configure, sync_owner, vault)
-        plan = bootstrap.plan_for(vault, config_file, configure=configure, sync_owner=sync_owner)
+        plan = bootstrap.plan_for(vault, config_file, configure=configure, sync_owner=sync_owner, python=python)
     except (OSError, ValueError) as exc:
         raise SetupError(getattr(exc, "code", "setup-refused"), str(exc)) from exc
     plan_hash = bootstrap.digest(plan)
@@ -965,6 +980,7 @@ def setup(vault_arg: str, configure: bool, apply: bool, confirm: str | None, syn
             "mode": "apply" if apply else "preview", "planHash": plan_hash,
             "plan": bootstrap.public_preview(plan, config_file), "applied": apply,
             **applied_extra, **({"requestedSyncOwner": sync_owner} if sync_owner else {}),
+            **({"requestedPython": python} if python else {}),
             "readiness": readiness, "nextActions": next_actions}
 
 
@@ -976,6 +992,8 @@ def print_setup(output: dict[str, Any]) -> None:
         print(f"Create directory: {directory}")
     for write in plan["writes"]:
         print(f"Write: {write['path']}" + (" (private content bound to the plan hash)" if write.get("privateContentBoundToPlanHash") else ""))
+    if plan.get("python"):
+        print(f"Python interpreter: {plan['python']}")
     for label, differences in (("Config", plan["configDifferences"]), ("Obsidian Git setting", plan["profileDiffs"])):
         for key, change in differences.items():
             print(f"{label} {key}: {json.dumps(change['from'], ensure_ascii=False)} -> {json.dumps(change['to'], ensure_ascii=False)}")
@@ -1006,6 +1024,8 @@ def print_setup(output: dict[str, Any]) -> None:
         argv = ["obsidian-second-brain", "setup", "--vault", plan["vault"]] + (["--configure"] if output["phase"] == "configure" else [])
         if output.get("requestedSyncOwner"):
             argv += ["--sync-owner", output["requestedSyncOwner"]]
+        if output.get("requestedPython"):
+            argv += ["--python", plan["python"]]
         # The hash binds the selected config, so keep the same selection when applying.
         # Print it absolute (as bootstrap resolves it) so the hint works from any cwd.
         selected = os.environ.get("OBSIDIAN_AGENT_CONFIG")
@@ -1540,6 +1560,7 @@ def main() -> int:
     parser.add_argument("--apply", action="store_true", help="setup: apply the plan confirmed by --confirm")
     parser.add_argument("--confirm", help="setup: exact plan hash shown by the reviewed preview")
     parser.add_argument("--sync-owner", choices=SYNC_OWNERS, help="setup: who syncs the vault. external or none keep all package state outside the vault (apply probes its filesystem first); required when --configure creates a new config, otherwise an existing config keeps its value")
+    parser.add_argument("--python", help="setup --configure: the Python 3.14+ with PyYAML to save as the config's `python` (default: the saved one, else the one running setup)")
     parser.add_argument("--quick", action="store_true", help="doctor: check freshness by file fingerprint and skip the checks that read every page (depth.skipped names them)")
     parser.add_argument("--skip-okf-upgrade", action="store_true", help="doctor: skip the OKF 0.3 readiness scan (okfUpgrade.skipped is true)")
     args = parser.parse_args()
@@ -1582,7 +1603,7 @@ def main() -> int:
     except ValueError as exc:
         return fail(str(exc), "invalid-filter")
 
-    setup_options = {"command", "vault", "configure", "apply", "confirm", "json", "sync_owner"}
+    setup_options = {"command", "vault", "configure", "apply", "confirm", "json", "sync_owner", "python"}
     if args.command == "setup":
         # Config selection mirrors bootstrap-vault.py exactly; no other selector applies.
         if args.config is not None:
@@ -1598,7 +1619,7 @@ def main() -> int:
         if args.confirm is not None and not args.apply:
             parser.error("--confirm requires --apply")
         try:
-            output = setup(args.vault, args.configure, args.apply, args.confirm, args.sync_owner)
+            output = setup(args.vault, args.configure, args.apply, args.confirm, args.sync_owner, args.python)
         except SetupError as exc:
             return fail(str(exc), exc.code)
         if args.json:
@@ -1606,8 +1627,8 @@ def main() -> int:
         else:
             print_setup(output)
         return 0
-    if args.configure or args.apply or args.confirm is not None or args.sync_owner is not None:
-        parser.error("--configure, --apply, --confirm, and --sync-owner require setup")
+    if args.configure or args.apply or args.confirm is not None or args.sync_owner is not None or args.python is not None:
+        parser.error("--configure, --apply, --confirm, --sync-owner, and --python require setup")
     if args.command == "catalog":
         try:
             allowed = {"command", "vault", "json", "prefix", "limit", "offset", "expected_snapshot"}

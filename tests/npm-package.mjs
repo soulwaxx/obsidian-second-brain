@@ -23,7 +23,7 @@ try {
     ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json",
     "extensions/wiki.ts", "scripts/wiki-tools.json", "plugin.json", "src/plugin.ts", "src/worker.ts", "hooks/wiki-session.sh", "hooks/hooks.json",
     "agents/pi/wiki-vault.md", "agents/pi/nicobailon/wiki-vault.md", "agents/wiki-vault.md",
-    "scripts/module_loading.py", "scripts/config_contract.py", "scripts/hook_json.py", "scripts/semantic_profiles.py", "scripts/loopback_url.py", "scripts/semantic_refresh.py", "scripts/semantic-chunks.py", "scripts/auto_recall.py", "scripts/wiki_lifecycle.py", "scripts/bash_wiki_warning.py", "scripts/bootstrap-vault.py",
+    "scripts/module_loading.py", "scripts/python_probe.py", "scripts/config_contract.py", "scripts/hook_json.py", "scripts/semantic_profiles.py", "scripts/loopback_url.py", "scripts/semantic_refresh.py", "scripts/semantic-chunks.py", "scripts/auto_recall.py", "scripts/wiki_lifecycle.py", "scripts/bash_wiki_warning.py", "scripts/bootstrap-vault.py",
     "scripts/bm25-index.py", "scripts/bm25_history.py", "scripts/bm25_postings.py", "scripts/bm25_sources.py",
     "scripts/retrieval.py", "scripts/retrieval_filters.py", "scripts/search_lifecycle.py", "scripts/declared_freshness.py", "scripts/evaluate-retrieval.py", "scripts/retrieval_policy.py", "scripts/retrieval_projection.py", "scripts/retrieval_tokenizer.py",
     "scripts/obsidian-second-brain.py", "scripts/obsidian-second-brain.mjs", "scripts/pi_wiki_tools.py", "scripts/wiki_catalog.py", "scripts/evidence_reports.py", "scripts/evidence_ledger.py", "scripts/wiki_batch.py", "scripts/source_baselines.py", "scripts/source_drift.py", "scripts/source_review.py", "scripts/retrieval_reads.py",
