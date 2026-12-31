@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Integration tests for the preview/confirm/apply vault bootstrapper."""
 import importlib.util
+import errno
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import stat
 import subprocess
@@ -696,6 +698,82 @@ with tempfile.TemporaryDirectory() as temp:
         for name in ("early/page.md", "trigger/page.md"):
             assert not targets[name].parent.exists(), name
         assert victim.parent.exists()
+
+    # A write cut short (disk full) leaves no file or temporary file behind, so a
+    # repeat run succeeds; a file that appears before publication is preserved.
+    full_vault = root.resolve() / "disk-full"
+    full_vault.mkdir()
+    full_plan = {"vault": str(full_vault), "directories": [], "configure": True, "pluginReady": True,
+                 "writes": [{"path": str(full_vault / name), "content": f"content of {name}\n"}
+                            for name in ("one.md", "two.md")]}
+    real_fdopen = os.fdopen
+
+    class DiskFull:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return self.stream.__exit__(*args)
+
+        def write(self, content):
+            if "two.md" not in content:
+                return self.stream.write(content)
+            self.stream.write(content[:5])
+            self.stream.flush()
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    with mock.patch.object(bootstrap.os, "fdopen",
+                           side_effect=lambda *args, **kwargs: DiskFull(real_fdopen(*args, **kwargs))):
+        try:
+            bootstrap.apply_plan(full_plan)
+            raise AssertionError("a full disk should abort setup")
+        except OSError as exc:
+            assert exc.errno == errno.ENOSPC, exc
+    assert not list(full_vault.iterdir()), list(full_vault.iterdir())
+
+    real_link = os.link
+
+    def appear_before_link(source, name, *args, **kwargs):
+        if name == "two.md":
+            (full_vault / name).write_text("foreign")
+        return real_link(source, name, *args, **kwargs)
+
+    with mock.patch.object(bootstrap.os, "link", side_effect=appear_before_link):
+        try:
+            bootstrap.apply_plan(full_plan)
+            raise AssertionError("a file appearing before publication should abort setup")
+        except ValueError as exc:
+            assert str(exc) == f"collision appeared during apply: {full_vault / 'two.md'}", exc
+    assert [path.name for path in full_vault.iterdir()] == ["two.md"]
+    assert (full_vault / "two.md").read_text() == "foreign"
+    (full_vault / "two.md").unlink()
+    bootstrap.apply_plan(full_plan)
+    assert sorted(path.name for path in full_vault.iterdir()) == ["one.md", "two.md"]
+
+    # A created file that someone removed meanwhile, with its folder, is not named as left.
+    gone_vault = root.resolve() / "gone"
+    gone_vault.mkdir()
+    gone_plan = {"vault": str(gone_vault), "directories": [], "configure": True, "pluginReady": True,
+                 "writes": [{"path": str(gone_vault / name), "content": f"{name}\n"}
+                            for name in ("wiki/page.md", "trigger/page.md")]}
+    real_parent_matches = bootstrap._public_parent_matches
+
+    def fail_after_removal(path, identity):
+        if path == gone_vault / "trigger" and (gone_vault / "wiki").exists():
+            shutil.rmtree(gone_vault / "wiki")
+            return False
+        return real_parent_matches(path, identity)
+
+    with mock.patch.object(bootstrap, "_public_parent_matches", side_effect=fail_after_removal):
+        try:
+            bootstrap.apply_plan(gone_plan)
+            raise AssertionError("injected parent failure should abort setup")
+        except ValueError as exc:
+            assert str(exc) == f"destination parent changed during apply: {gone_vault / 'trigger'}", exc
+    assert not list(gone_vault.iterdir())
 
     # A settings parent swapped after file creation/replacement cannot make the
     # apply report success based on a freshly reopened, unrelated directory.

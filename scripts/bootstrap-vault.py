@@ -834,26 +834,37 @@ def apply_plan(plan: dict) -> dict:
                     write_checks[target] = (os.dup(parent_fd), parent_identity,
                                             content.encode("utf-8"), post_identity)
                     continue
+                # Written under a temporary name and linked without replacing, so a failed write leaves no
+                # partial file behind.
+                temp_name = f".{name}.{uuid.uuid4().hex}.tmp"
                 flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(temp_name, flags, 0o666, dir_fd=parent_fd)
                 try:
-                    fd = os.open(name, flags, 0o666, dir_fd=parent_fd)
-                except FileExistsError as exc:
-                    raise ValueError(f"collision appeared during apply: {target}") from exc
-                file_stat = os.fstat(fd)
-                identity = (file_stat.st_dev, file_stat.st_ino)
-                created_files.append((os.dup(parent_fd), name, identity, content.encode("utf-8"),
-                                      target.parent, parent_identity))
-                if target.name.casefold() == "index.md" and target.is_relative_to(Path(plan["vault"]) / "wiki"):
-                    created_indexes.append((target.relative_to(Path(plan["vault"])).as_posix(), identity, content.encode("utf-8")))
-                try:
-                    with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                        stream.write(content)
-                except BaseException:
+                    file_stat = os.fstat(fd)
+                    identity = (file_stat.st_dev, file_stat.st_ino)
                     try:
-                        os.close(fd)
-                    except OSError:
+                        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                            stream.write(content)
+                    except BaseException:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
+                        raise
+                    try:
+                        os.link(temp_name, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd, follow_symlinks=False)
+                    except FileExistsError as exc:
+                        raise ValueError(f"collision appeared during apply: {target}") from exc
+                    created_files.append((os.dup(parent_fd), name, identity, content.encode("utf-8"),
+                                          target.parent, parent_identity))
+                    if target.name.casefold() == "index.md" and target.is_relative_to(Path(plan["vault"]) / "wiki"):
+                        created_indexes.append((target.relative_to(Path(plan["vault"])).as_posix(), identity,
+                                                content.encode("utf-8")))
+                finally:
+                    try:
+                        os.unlink(temp_name, dir_fd=parent_fd)
+                    except FileNotFoundError:
                         pass
-                    raise
                 write_checks[target] = (os.dup(parent_fd), parent_identity,
                                         content.encode("utf-8"), identity)
             finally:

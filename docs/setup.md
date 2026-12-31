@@ -152,7 +152,8 @@ the same JSON. Default `doctor`, Pi `wiki_doctor` and the MCP tool never run it.
 - When an apply fails, setup undoes what it wrote (for every `sync.owner`). A file
   that was changed or replaced meanwhile is left as it is, the rest is still undone,
   and the error keeps the original reason and names the paths that were left. The
-  rollback is best effort.
+  rollback is best effort. A new file is written under a temporary name and linked
+  into place without replacing, so a write that fails part way leaves nothing.
 - A repeated run after apply previews no changes.
 
 ### Switching an existing vault
