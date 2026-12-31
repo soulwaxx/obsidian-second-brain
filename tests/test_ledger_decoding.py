@@ -133,6 +133,11 @@ class LedgerDecodingTests(unittest.TestCase):
                 self.write("claim-one", CLAIM, encoding)
                 self.assert_refused_everywhere(CLAIM.encode(encoding), ".")
 
+    def test_readers_refuse_an_extremely_nested_record_and_keep_valid_peers(self):
+        text = '{"x": ' + "[" * 120_000 + "]" * 120_000 + "}"
+        self.write("claim-one", text)
+        self.assert_refused_everywhere(text.encode(), "nested too deeply")
+
     def test_writers_refuse_an_ambiguous_draft(self):
         for variant, text in AMBIGUOUS.items():
             with self.subTest(variant=variant, writer="inspect"), self.assertRaisesRegex(BATCH.BatchError, "duplicate key"):

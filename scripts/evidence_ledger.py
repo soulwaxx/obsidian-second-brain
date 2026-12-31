@@ -233,7 +233,10 @@ def parse_record(raw: bytes | str) -> Any:
     never evidence. Callers bound the size and keep the raw bytes for hashes and preimages.
     """
     text = raw if isinstance(raw, str) else raw.decode("utf-8")
-    return json.loads(text, object_pairs_hook=_unique_object)
+    try:
+        return json.loads(text, object_pairs_hook=_unique_object)
+    except RecursionError as exc:
+        raise LedgerError("evidence ledger record is nested too deeply") from exc
 
 
 def decode_record(raw: bytes | str, expected_id: str | None = None, *,
