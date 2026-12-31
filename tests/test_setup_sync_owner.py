@@ -418,6 +418,96 @@ class SyncOwnerSetupTests(unittest.TestCase):
         self.assertIn(b"foreign", index.read_bytes())
         self.assertFalse(self.state_dir().exists())
 
+    def test_rollback_leaves_a_journal_copy_that_gained_another_record(self):
+        self.git_vault_with_journal()
+        self.config.unlink()
+        (self.vault / ".git" / "okf-index-ownership.json").write_text('{"schema":1,"entries":{}}\n')
+        self.two_index_vault()
+        plan = self.bootstrap.plan_for(self.vault, self.config, sync_owner="external")
+        journal = self.state_dir() / "okf-index-ownership.json"
+
+        def record_another(*_):
+            value = json.loads(journal.read_text())
+            value["entries"]["wiki/other/index.md"] = {"path": "wiki/other/index.md", "before": None, "after": "abc"}
+            journal.write_text(json.dumps(value))
+            raise OSError("a later index changed")
+
+        with mock.patch.object(self.bootstrap, "record_created", side_effect=record_another):
+            with self.assertRaisesRegex(ValueError, "a later index changed") as caught:
+                self.bootstrap.apply_plan(plan)
+        self.assertIn(str(journal), str(caught.exception))
+        self.assertIn("wiki/other/index.md", json.loads(journal.read_text())["entries"])
+
+    def test_rollback_keeps_a_journal_that_records_an_index_it_leaves_behind(self):
+        self.vault.mkdir()
+        self.apply("--configure", "--sync-owner", "external")
+        plan = self.bootstrap.plan_for(self.vault, self.config)
+        new = self.vault / "wiki" / "new"
+        real_run = subprocess.run
+
+        def add_a_folder_before_sync(args, **kwargs):
+            if str(args[1]).endswith("sync.py"):
+                new.mkdir()
+                (new / "p.md").write_text("---\ntype: note\ntitle: P\ndescription: A page.\n---\n# P\n")
+            return real_run(args, **kwargs)
+
+        with mock.patch.object(self.bootstrap.subprocess, "run", side_effect=add_a_folder_before_sync):
+            with self.assertRaisesRegex(ValueError, "index synchronization failed") as caught:
+                self.bootstrap.apply_plan(plan)
+        journal = self.state_dir() / "okf-index-ownership.json"
+        self.assertTrue((new / "index.md").is_file())
+        self.assertIn(str(journal), str(caught.exception))
+        (new / "q.md").write_text("---\ntype: note\ntitle: Q\ndescription: A page.\n---\n# Q\n")
+        result = subprocess.run([sys.executable, str(self.bootstrap.MIDDLEWARE / "sync.py"), str(self.vault), "--no-adopt"],
+                                env=self.env, text=True, capture_output=True)
+        self.assertIn("[WRITE] wiki/new/index.md", result.stdout, result.stdout + result.stderr)
+
+    def test_rollback_leaves_the_lock_another_process_holds_or_replaced(self):
+        holder = ("import sys; sys.path.insert(0, sys.argv[1]); import ownership\n"
+                  "with ownership.locked(sys.argv[2]) as context:\n"
+                  "    print('held', flush=True); sys.stdin.readline(); ownership._assert_lock(context)\n")
+        self.two_index_vault()
+        journal, lock = (self.state_dir() / f"okf-index-ownership.{suffix}" for suffix in ("json", "lock"))
+        processes = []
+
+        def hold(vault):
+            process = subprocess.Popen([sys.executable, "-c", holder, str(self.bootstrap.MIDDLEWARE), str(vault)],
+                                       env=self.env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE)
+            processes.append(process)
+            self.addCleanup(process.kill)
+            self.assertEqual(process.stdout.readline(), "held\n")
+
+        def replace(vault):
+            lock.unlink()
+            lock.write_bytes(b"")
+
+        real_record = self.bootstrap.record_created
+        for interfere in (hold, replace):
+            with self.subTest(interfere.__name__):
+                plan = self.bootstrap.plan_for(self.vault, self.config, sync_owner="external")
+                recorded = []
+
+                def fail_on_the_second(*args):
+                    if recorded:
+                        interfere(args[0])
+                        raise OSError("a later index changed")
+                    recorded.append(args)
+                    real_record(*args)
+
+                with mock.patch.object(self.bootstrap, "record_created", side_effect=fail_on_the_second):
+                    with self.assertRaises((OSError, ValueError)) as caught:
+                        self.bootstrap.apply_plan(plan)
+                if interfere is hold:  # the other process still finds the lock it holds
+                    _, errors = processes[0].communicate("\n", timeout=30)
+                    self.assertEqual((processes[0].returncode, errors), (0, ""))
+                    self.assertIn(str(journal), str(caught.exception))
+                    self.assertTrue(journal.is_file())
+                self.assertIn(str(lock), str(caught.exception))
+                self.assertTrue(lock.is_file())
+                lock.unlink()
+                journal.unlink(missing_ok=True)
+
     def test_external_scaffold_without_the_flag_keeps_todays_obsidian_directory(self):
         self.vault.mkdir()
         plan = self.bootstrap.plan_for(self.vault, self.config)

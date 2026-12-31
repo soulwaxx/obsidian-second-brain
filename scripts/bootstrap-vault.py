@@ -3,6 +3,7 @@
 
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -668,8 +669,12 @@ def _external_prelude(plan: dict, created_files: list, replaced_files: list, cre
                 created_dirs.append((parent_fd, root.name, (info.st_dev, info.st_ino), root))
             if previous_owner != owner and state_layout.resolve(vault).sync_owner == owner:
                 root_fd = state_layout.open_root(state_layout.resolve(vault), create=False)
-                info = os.fstat(root_fd)
-                marker, identity, _ = _read_at(root_fd, state_layout.MARKER_NAME)
+                try:
+                    info = os.fstat(root_fd)
+                    marker, identity, _ = _read_at(root_fd, state_layout.MARKER_NAME)
+                except (OSError, ValueError):
+                    os.close(root_fd)
+                    raise
                 if previous is None:
                     created_files.append((root_fd, state_layout.MARKER_NAME, identity, marker,
                                           root, (info.st_dev, info.st_ino)))
@@ -688,52 +693,56 @@ def _external_prelude(plan: dict, created_files: list, replaced_files: list, cre
     return {"filesystemProbe": result} if result is not None else {}
 
 
-def _state_file(root_fd: int, name: str):
-    """(bytes, identity) of a state file, None when there is none, False when it cannot be read."""
-    try:
-        return _read_at(root_fd, name)[:2]
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError):
-        return False
+def _records_only_undone(data: bytes, published: bytes | None, created_indexes: list, vault: Path) -> bool:
+    """Whether every journal entry is unchanged from the published copy, or records an index this run created
+    that rollback removed. Any other entry may still own an index that stays."""
+    copied = json.loads(published)["entries"] if published else {}
+    created = {rel for rel, _, _ in created_indexes}
+    return all(copied.get(rel) == entry or (rel in created and not os.path.lexists(vault / rel))
+               for rel, entry in json.loads(data)["entries"].items())
 
 
-@contextlib.contextmanager
-def _tracking_state_files(plan: dict, created_files: list, external: bool):
-    """Add what the enclosed step writes to the external ownership journal and lock to the apply's rollback.
+def _undo_sync_state(state: dict, journal, created_indexes: list, vault: Path) -> list[str]:
+    """Remove the external journal and lock of this run's index sync step.
 
-    Only a file that did not exist before the step, or was still exactly what this run had tracked, is taken,
-    so rollback never deletes an earlier or foreign journal. Vault-local and Git journals are not tracked.
+    ``journal`` is the rollback item of the copy setup published, None without one. A journal that was there
+    before and is not that copy is not touched. Nothing is removed while another process holds the ownership
+    lock, which stays held through the unlinks. Returns what is left of the two, so the error can name it.
     """
-    if not external:
-        yield
-        return
-    root = Path(state_layout.external_root(plan["vault"]))
-    root_fd = state_layout.open_root(state_layout.resolve(Path(plan["vault"])), create=False)
+    root_fd, root = state["fd"], state["root"]
+    ours = [JOURNAL_NAME] if journal or not state["hadJournal"] else []
+    if state["lock"]:
+        ours.append(LOCK_NAME)
+    lock_fd = held = None
     try:
-        before = {name: _state_file(root_fd, name) for name in (JOURNAL_NAME, LOCK_NAME)}
-
-        def track(name):
-            current = _state_file(root_fd, name)
-            number = next((n for n, item in enumerate(created_files) if item[1] == name and item[4] == root), None)
-            expected = None if number is None else (created_files[number][3], created_files[number][2])
-            if not current or before[name] != expected or (name == LOCK_NAME and current[0]):
-                return
-            info = os.fstat(root_fd)
-            fd = os.dup(root_fd) if number is None else created_files[number][0]
-            item = (fd, name, current[1], current[0], root, (info.st_dev, info.st_ino))
-            if number is None:
-                created_files.append(item)
-            else:
-                created_files[number] = item
-
-        try:
-            yield
-            track(JOURNAL_NAME)  # only after a step that returned: a failed one published no journal
-        finally:
-            track(LOCK_NAME)  # the lock stays behind also when the step failed
+        info = os.fstat(root_fd)
+        if not _public_parent_matches(root, (info.st_dev, info.st_ino)):
+            raise ValueError("state directory changed")
+        with contextlib.suppress(FileNotFoundError):
+            lock_fd = os.open(LOCK_NAME, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+                              dir_fd=root_fd)
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            opened, public = os.fstat(lock_fd), os.stat(LOCK_NAME, dir_fd=root_fd, follow_symlinks=False)
+            held = (opened.st_dev, opened.st_ino)
+            if held != (public.st_dev, public.st_ino):
+                raise ValueError("ownership lock replaced")
+        if JOURNAL_NAME in ours:
+            with contextlib.suppress(FileNotFoundError):
+                data, identity, _ = _read_at(root_fd, JOURNAL_NAME)
+                published = journal[3] if journal else None
+                # The untouched copy must still be the same file; one the step stored again is judged by entry.
+                if not (identity == journal[2] if data == published else
+                        _records_only_undone(data, published, created_indexes, vault)):
+                    raise ValueError("ownership journal holds other records")
+                os.unlink(JOURNAL_NAME, dir_fd=root_fd)
+        if held and held == state["lock"] and not os.fstat(lock_fd).st_size:
+            os.unlink(LOCK_NAME, dir_fd=root_fd)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass  # whatever is still there is named below
     finally:
-        os.close(root_fd)
+        if lock_fd is not None:
+            os.close(lock_fd)
+    return [str(root / name) for name in ours if os.path.lexists(root / name)]
 
 
 def apply_plan(plan: dict) -> dict:
@@ -762,6 +771,7 @@ def apply_plan(plan: dict) -> dict:
     created_indexes = []
     created_dirs = []
     external = plan.get("syncOwner", {}).get("owner") in EXTERNAL_OWNERS
+    sync_state = None  # external journal and lock, noted when the index sync step is reached
     extra = {}
     try:
         if plan.get("configure") and not external and not plan.get("pluginReady"):
@@ -861,14 +871,23 @@ def apply_plan(plan: dict) -> dict:
                     or not _public_parent_matches(target.parent, parent_identity)):
                 raise ValueError(f"destination changed during apply: {target}")
         if not plan.get("configure"):
-            with _tracking_state_files(plan, created_files, external):
-                result = subprocess.run([sys.executable, str(MIDDLEWARE / "sync.py"), plan["vault"], "--no-adopt"],
-                                        text=True, capture_output=True, check=False)
+            if external:
+                root = Path(state_layout.external_root(plan["vault"]))
+                sync_state = {"root": root, "fd": _directory_fd(root, created_dirs), "lock": None,
+                              "hadJournal": os.path.lexists(root / JOURNAL_NAME)}
+                # Create a missing lock here, so rollback knows which file is this run's to remove.
+                with contextlib.suppress(FileExistsError):
+                    fd = os.open(LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                                 0o600, dir_fd=sync_state["fd"])
+                    info = os.fstat(fd)
+                    sync_state["lock"] = (info.st_dev, info.st_ino)
+                    os.close(fd)
+            result = subprocess.run([sys.executable, str(MIDDLEWARE / "sync.py"), plan["vault"], "--no-adopt"],
+                                    text=True, capture_output=True, check=False)
             if result.returncode:
                 raise ValueError("index synchronization failed: " + _sync_reason(result))
             for rel, identity, content in created_indexes:
-                with _tracking_state_files(plan, created_files, external):
-                    record_created(plan["vault"], rel, identity, content)
+                record_created(plan["vault"], rel, identity, content)
     except (OSError, ValueError) as exc:
         # Undo only what is still exactly what this run wrote. An item that cannot be undone, for example because
         # someone changed or substituted it meanwhile, is left as it is and named; it never stops the others.
@@ -900,8 +919,14 @@ def apply_plan(plan: dict) -> dict:
             except (OSError, ValueError):
                 pass
             left.append(str(parent_path / name))
-        for parent_fd, name, identity, expected_content, parent_path, parent_identity in reversed(created_files):
+        journal = None  # the published copy, undone together with the lock below once the indexes are gone
+        for item in reversed(created_files):
+            parent_fd, name, identity, expected_content, parent_path, parent_identity = item
+            if sync_state and name == JOURNAL_NAME and parent_path == sync_state["root"]:
+                journal = item
+                continue
             try:
+                os.stat(name, dir_fd=parent_fd, follow_symlinks=False)  # it may be gone already
                 if _public_parent_matches(parent_path, parent_identity):
                     current, current_identity, _ = _read_at(parent_fd, name)
                     if current_identity == identity and current == expected_content:
@@ -912,6 +937,8 @@ def apply_plan(plan: dict) -> dict:
             except (OSError, ValueError):
                 pass
             left.append(str(parent_path / name))
+        if sync_state:
+            left += _undo_sync_state(sync_state, journal, created_indexes, Path(plan["vault"]))
         for parent_fd, name, identity, path in reversed(created_dirs):
             try:
                 stat = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
@@ -940,6 +967,8 @@ def apply_plan(plan: dict) -> dict:
             os.close(parent_fd)
         for pinned_fd, _, _, _ in write_checks.values():
             os.close(pinned_fd)
+        if sync_state:
+            os.close(sync_state["fd"])
     return extra
 
 

@@ -140,10 +140,15 @@ the same JSON. Default `doctor`, Pi `wiki_doctor` and the MCP tool never run it.
   `filesystem-probe-failed`, lists the checks and writes nothing. The result is
   part of the apply output (`filesystemProbe`). Then the marker is created, then the
   config and scaffold, so no `.vault-meta` is created in the vault. If a later write
-  fails, setup removes the journal (copied or new), its lock and the marker that this run created (or puts
-  back the previous marker), then the vault's state folder if this run created it and
-  it is empty. It does not remove the parent folders `obsidian-second-brain/vaults`
-  it may have created.
+  fails, setup removes the marker this run created (or puts back the previous one)
+  and the journal copy it published. Once the index sync step has run, it removes
+  the journal (copied or new) only if every entry is unchanged from that copy or
+  records an index this run created and the rollback removed, and the lock only if
+  this run created it; neither is removed while another process holds the lock. A
+  journal that was there before the run is never removed. It then removes the
+  vault's state folder if this run created it and it is empty, not the parent
+  folders `obsidian-second-brain/vaults` it may have created. A journal left after
+  a switch can make the next preview refuse with `ownership-journal-conflict`.
 - When an apply fails, setup undoes what it wrote (for every `sync.owner`). A file
   that was changed or replaced meanwhile is left as it is, the rest is still undone,
   and the error keeps the original reason and names the paths that were left. The
