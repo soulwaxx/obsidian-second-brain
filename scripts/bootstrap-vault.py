@@ -222,7 +222,8 @@ def _configured_python(data: dict | None, python: str | None) -> str:
         checked = probe_interpreter(python or saved or None)[0]
     except Refusal as exc:
         raise ValueError(str(exc)) from exc
-    return saved if saved and not python else checked
+    # Naming the saved path keeps its spelling, so the plan hash does not depend on the flag.
+    return saved if saved and python in (None, "", saved) else checked
 
 
 def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str | None = None,

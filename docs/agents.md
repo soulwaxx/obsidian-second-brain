@@ -37,7 +37,7 @@ obsidian-second-brain connect <agent>... --remove   # preview the removal; add -
 
 | Option | Meaning |
 | --- | --- |
-| `--python PATH` | Interpreter to pin in the MCP entries. Default: the `python` saved in the integration config, else the interpreter running `connect` (the one your `obsidian-second-brain` command uses). It must be Python 3.14 or newer and import `yaml`; one without `markdown-it-py` is accepted with a note, because `wiki_outline` and `wiki_read` need it. The path is stored as given, so a virtual environment stays pinned. |
+| `--python PATH` | Interpreter to pin in the MCP entries. Default: your own non-blank `PYTHON`, else the `python` saved in the integration config, else the interpreter running `connect` (the one your `obsidian-second-brain` command uses). It must be Python 3.14 or newer and import `yaml`; one without `markdown-it-py` is accepted with a note, because `wiki_outline` and `wiki_read` need it. The path is stored as given, so a virtual environment stays pinned. |
 | `--node PATH` | node executable to pin in the MCP entries. Default: the node that runs the `obsidian-second-brain` launcher (it passes its `process.execPath` as `OSB_NODE`), else `node` on `PATH`. It must be an executable that answers `--version` with a Node.js version. The path is stored as given. |
 | `--force` | Replace customized skill copies after backing them up (see below). |
 | `--remove` | Plan or apply the removal of what `connect` wrote. |

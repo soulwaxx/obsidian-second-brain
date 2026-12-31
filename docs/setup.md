@@ -246,6 +246,10 @@ in this order:
 2. the integration config's top-level `python`, an absolute path;
 3. `python3` from `PATH`.
 
+The order holds for `doctor` and `connect` too. A launcher or hook passes its
+choice on to child processes in `PYTHON` and names it in `OSB_CHOSEN_PYTHON`, so
+it is not mistaken for your own.
+
 Without a saved path, a project's virtual environment can put a `python3`
 without PyYAML first on `PATH`; page checks then report a Python environment
 problem. Save an interpreter to avoid that: `setup --configure`
@@ -255,10 +259,21 @@ PATH` chooses another. It must be Python 3.14 or newer and import `yaml`. The
 path is saved as given, with symlinks unresolved, so a virtual environment's
 `python` stays that environment. Scaffold-only setup never adds the key.
 
-A saved interpreter that is missing or cannot do the work is never replaced
-silently. Page writes are refused with an error that names it and the repair
-command, and `doctor` reports `saved-python-unusable`. `doctor` and `setup` then
-run on `PYTHON` or `python3`, so preview the repair with them:
+A saved interpreter that is missing, cannot do the work or does not answer in a
+few seconds (the hook waits 3, Pi 5, the launcher 10) is never replaced silently.
+Page writes are refused with an error that names it and the repair command, and
+`doctor` reports `saved-python-unusable`. `doctor`, `setup` and `--help` then run
+on `PYTHON` or `python3`. While `PYTHON` names a working interpreter, `doctor`
+reports the broken saved path as a note only: your shell is not affected, but
+clients without `PYTHON` are still refused.
+
+A repair changes the config bytes, and an unfinished reviewed batch is bound to
+them, so recover it first. `doctor` run without `PYTHON` lists the command
+(`PYTHON=<good> ... batch-recover`) before the repair, and the setup preview
+warns about it. After the change, that batch no longer recovers until the old
+config bytes are restored.
+
+Then preview the repair:
 
 ```sh
 obsidian-second-brain setup --vault "$VAULT" --configure --python "$(command -v python3)"
@@ -390,9 +405,10 @@ change. Setup does not implicitly pause/reload the app or run commit/pull/push.
 A repeated completed configuration preview should propose no changes.
 
 The preview also shows the interpreter it saves as `python`
-([which Python runs](#which-python-runs)); the plan hash covers it. Adding or
-changing it changes the config bytes, so finish or recover any unfinished
-reviewed batch first.
+([which Python runs](#which-python-runs)); the plan hash covers it, and the
+printed apply command names it with `--python`. Adding or changing it changes the
+config bytes, so finish or recover any unfinished reviewed batch first; the
+preview warns when one is unfinished.
 
 ### Selected config and repair
 

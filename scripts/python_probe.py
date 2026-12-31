@@ -24,6 +24,12 @@ class Refusal(Exception):
         self.agent: str | None = None
 
 
+def explicit_python() -> str:
+    """The PYTHON the user set, else "": a launcher or the hook passes its own choice on and names it in OSB_CHOSEN_PYTHON."""
+    value = os.environ.get("PYTHON", "")
+    return value if value.strip() and value != os.environ.get("OSB_CHOSEN_PYTHON") else ""
+
+
 def gap() -> str:
     """Why the running interpreter cannot validate pages, else ""."""
     if sys.version_info < MIN_PYTHON:

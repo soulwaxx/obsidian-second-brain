@@ -23,7 +23,7 @@ from config_contract import (EXTERNAL_SYNC_OWNERS, SEMANTIC_DEFAULTS, SYNC_OWNER
                              obsidian_git_diagnostics, pi_tool_settings, saved_python, semantic_settings, state_agreement, sync_settings,
                              symlinked_config_component)
 from module_loading import load_source
-from python_probe import gap, saved_problem
+from python_probe import explicit_python, gap, saved_problem
 import drive_hygiene
 import semantic_profiles
 import search_lifecycle
@@ -135,7 +135,11 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
         "retrievalPolicy": retrieval_policy_report(None),
     }
     if (saved := saved_python(config)):
-        checks["dependencies"]["savedPython"] = {"path": saved, "problem": saved_problem(saved) or None}
+        checks["dependencies"]["savedPython"] = {"path": saved, "problem": (problem := saved_problem(saved) or None)}
+        if problem and explicit_python() and not gap():
+            checks["dependencies"]["savedPython"].update({"overridden": True, "note": (
+                f"saved Python {saved} {problem}. PYTHON overrides it here, so this run is not affected; "
+                "clients without PYTHON are refused wiki writes. Run `doctor` without PYTHON for the repair")})
     if vault is None:
         checks.update({"cacheExclusions": {"applicable": False, "effective": None, "detail": "no vault selected"},
                        "lifecycle": {"pending": False, "count": 0, "state": "unavailable: no vault selected"},
@@ -498,6 +502,18 @@ STATE_LAYOUT_CODES = ("state-layout-missing", "state-layout-unexpected", "state-
                       "state-layout-invalid", "state-layout-unavailable")
 
 
+def _recover_batch_action(vault: Path, config_file: Path, batch_id: str) -> dict[str, Any]:
+    """The recovery to run before any change to the config: a batch journal is bound to the config bytes."""
+    placeholder = bool(gap())
+    python = "<python-with-PyYAML>" if placeholder else sys.executable
+    return _action(
+        "recover-batch", "Recover the unfinished reviewed batch before changing the config, which it is bound to"
+        + ("; replace the placeholder with a Python 3.14+ that has PyYAML" if placeholder else "") + ".",
+        "which-python-runs", [python, str(PACKAGE_ROOT / "scripts/obsidian-second-brain.py"), "batch-recover", "--vault", str(vault),
+                              "--batch-id", batch_id],
+        env={"PYTHON": python, "OBSIDIAN_AGENT_CONFIG": str(config_file)}, mutates=True, review=True, manual=placeholder)
+
+
 def _next_actions(reason: str, vault: Path | None, config_file: Path, sync_owner: str = SYNC_OWNER_DEFAULT) -> list[dict[str, Any]]:
     python = sys.executable
     cli = str(PACKAGE_ROOT / "scripts/obsidian-second-brain.py")
@@ -606,6 +622,8 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
     wiki_ok = vault_ok and bool(checks.get("wikiExists"))
 
     saved = deps.get("savedPython") or {}
+    if saved.get("overridden"):
+        saved = {}
     package_problems = [code for code, failed in (("saved-python-unusable", saved.get("problem")),
                                                   ("python-unsupported", not deps["pythonSupported"]),
                                                   ("pyyaml-missing", not deps["pyyaml"])) if failed]
@@ -737,6 +755,10 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
         for action in suggested:
             if all(action["code"] != existing["code"] for existing in actions):
                 actions.append(action)
+    unfinished = checks.get("batches", {}).get("unfinished")
+    if saved.get("problem") and unfinished:
+        # The repair changes the config bytes, so recovery comes first; doctor names the next batch afterwards.
+        actions.insert(0, _recover_batch_action(vault, config_file, unfinished[0]["batchId"]))
     actions = actions[:3]
 
     # Capabilities describe local availability only; optional gaps never mark
@@ -945,6 +967,23 @@ class SetupError(Exception):
         self.code = code
 
 
+def _unfinished_batch_warnings(config_file: Path, vault: Path) -> list[str]:
+    """One warning per vault (the one set up, and the one the config selects now) that has a batch to recover first."""
+    previous, error = load_config(config_file)
+    configured = None if error else _configured_vault(previous)
+    warnings = []
+    for root in dict.fromkeys(item for item in (vault, configured) if item):
+        try:
+            unfinished = load_source("wiki_cli_batch", str(Path(__file__).with_name("wiki_batch.py"))).batch_status(root)["unfinished"]
+        except (ImportError, OSError, ValueError, TypeError, RuntimeError):
+            continue  # doctor reports an unreadable journal directory
+        if unfinished:
+            command = format_action(_recover_batch_action(root, config_file, unfinished[0]["batchId"]))
+            warnings.append(f"a reviewed batch is unfinished in {root} and no longer recovers once this plan changes the config; "
+                            f"first run: {command}")
+    return warnings
+
+
 def setup(vault_arg: str, configure: bool, apply: bool, confirm: str | None, sync_owner: str | None = None,
           python: str | None = None) -> dict[str, Any]:
     """Preview or apply one reviewed bootstrap phase, then report doctor readiness.
@@ -962,6 +1001,9 @@ def setup(vault_arg: str, configure: bool, apply: bool, confirm: str | None, syn
     except (OSError, ValueError) as exc:
         raise SetupError(getattr(exc, "code", "setup-refused"), str(exc)) from exc
     plan_hash = bootstrap.digest(plan)
+    warnings = []
+    if configure and not apply and any(Path(write["path"]) == config_file for write in plan["writes"]):
+        warnings = _unfinished_batch_warnings(config_file, Path(plan["vault"]))
     applied_extra: dict[str, Any] = {}
     if apply:
         if confirm != plan_hash:
@@ -980,7 +1022,7 @@ def setup(vault_arg: str, configure: bool, apply: bool, confirm: str | None, syn
             "mode": "apply" if apply else "preview", "planHash": plan_hash,
             "plan": bootstrap.public_preview(plan, config_file), "applied": apply,
             **applied_extra, **({"requestedSyncOwner": sync_owner} if sync_owner else {}),
-            **({"requestedPython": python} if python else {}),
+            **({"warnings": warnings} if warnings else {}),
             "readiness": readiness, "nextActions": next_actions}
 
 
@@ -994,6 +1036,8 @@ def print_setup(output: dict[str, Any]) -> None:
         print(f"Write: {write['path']}" + (" (private content bound to the plan hash)" if write.get("privateContentBoundToPlanHash") else ""))
     if plan.get("python"):
         print(f"Python interpreter: {plan['python']}")
+    for warning in output.get("warnings", []):
+        print(f"Warning: {warning}")
     for label, differences in (("Config", plan["configDifferences"]), ("Obsidian Git setting", plan["profileDiffs"])):
         for key, change in differences.items():
             print(f"{label} {key}: {json.dumps(change['from'], ensure_ascii=False)} -> {json.dumps(change['to'], ensure_ascii=False)}")
@@ -1021,11 +1065,11 @@ def print_setup(output: dict[str, Any]) -> None:
     elif output["phase"] == "configure" and plan["pluginReady"] is False:
         print("Configuration apply requires Obsidian Git installed and enabled; install/enable it, then preview again.")
     elif plan["directories"] or plan["writes"]:
-        argv = ["obsidian-second-brain", "setup", "--vault", plan["vault"]] + (["--configure"] if output["phase"] == "configure" else [])
+        # Name the planned interpreter: applying without this run's PYTHON must reach the same plan.
+        argv = ["obsidian-second-brain", "setup", "--vault", plan["vault"]] + (
+            ["--python", plan["python"], "--configure"] if output["phase"] == "configure" else [])
         if output.get("requestedSyncOwner"):
             argv += ["--sync-owner", output["requestedSyncOwner"]]
-        if output.get("requestedPython"):
-            argv += ["--python", plan["python"]]
         # The hash binds the selected config, so keep the same selection when applying.
         # Print it absolute (as bootstrap resolves it) so the hint works from any cwd.
         selected = os.environ.get("OBSIDIAN_AGENT_CONFIG")
@@ -2014,6 +2058,8 @@ def main() -> int:
                     print("  " + (f"{entry['id']}\t{entry['vault']}" if isinstance(entry, dict) else entry))
             readiness = output["readiness"]
             print(f"Stage: {readiness['stage']}" + (f" ({readiness['reason']})" if readiness["reason"] else ""))
+            if note := (output["dependencies"].get("savedPython") or {}).get("note"):
+                print(f"Note: {note}")
             for name, capability in output["capabilities"].items():
                 print(f"Capability {name}: {capability['state']}" + (f" ({capability['reason']})" if capability["reason"] else ""))
                 if capability.get("coverage"):

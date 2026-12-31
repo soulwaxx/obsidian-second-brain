@@ -58,11 +58,11 @@ beforeEach(() => {
 });
 after(() => fs.rmSync(work, { recursive: true, force: true }));
 
-const hook = (args, event, env = {}) => spawnSync("bash", [path.join(root, "hooks/wiki-session.sh"), ...args], {
-  input: event ? JSON.stringify(event) : "", encoding: "utf8", cwd: work, env: { ...process.env, ...env },
+const hook = (args, event, env = {}, { shell = "bash", ...options } = {}) => spawnSync(shell, [path.join(root, "hooks/wiki-session.sh"), ...args], {
+  input: event ? JSON.stringify(event) : "", encoding: "utf8", cwd: work, env: { ...process.env, ...env }, ...options,
 });
 const answer = (result) => { try { return JSON.parse(result.stdout).hookSpecificOutput ?? {}; } catch { return {}; } };
-const run = (args, env = {}) => spawnSync(process.execPath, [launcher, ...args], { encoding: "utf8", cwd: work, env: { ...process.env, ...env } });
+const run = (args, env = {}, options = {}) => spawnSync(process.execPath, [launcher, ...args], { encoding: "utf8", cwd: work, env: { ...process.env, ...env }, ...options });
 const writeEvent = (file, content, id = "call") => ({ session_id: "s", tool_use_id: id, tool_name: "Write", tool_input: { file_path: file, content } });
 
 let loads = 0;
@@ -229,9 +229,15 @@ for (const [label, python, problem] of broken) {
       const report = JSON.parse(doctor.stdout);
       assert.equal(report.dependencies.savedPython.path, python);
       assert.match(report.dependencies.savedPython.problem, problem);
-      assert.equal(report.readiness.stage, "package");
-      assert.equal(report.readiness.reason, "saved-python-unusable");
-      assert.equal(report.readiness.nextActions[0].code, "repair-saved-python");
+      // The explicit PYTHON overrides the saved path for this run, so it is not blocked here.
+      if (env.PYTHON) {
+        assert.equal(report.dependencies.savedPython.overridden, true);
+        assert.notEqual(report.readiness.stage, "package", report.readiness.reason);
+      } else {
+        assert.equal(report.readiness.stage, "package");
+        assert.equal(report.readiness.reason, "saved-python-unusable");
+        assert.equal(report.readiness.nextActions[0].code, "repair-saved-python");
+      }
     }
     const tool = JSON.parse(run(["--pi-tool", "doctor", "{}"]).stdout);
     assert.equal(tool.ok, true, JSON.stringify(tool));
@@ -277,7 +283,7 @@ test("setup previews, saves and keeps the interpreter as given", () => {
   assert.deepEqual(chosen.configDifferences.python, { from: "<missing>", to: link });
   const text = run(["setup", "--vault", vault, "--configure", "--python", link]).stdout;
   assert.ok(text.includes(`Python interpreter: ${link}`), text);
-  assert.ok(text.includes(`--python ${link} --apply --confirm`) || text.includes(`--python '${link}' --apply --confirm`), text);
+  assert.ok(text.includes(`--python ${link} --configure`) || text.includes(`--python '${link}' --configure`), text);
   assert.notEqual(preview(["--configure"], { PYTHON: real }).planHash, chosen.planHash, "the path is part of the plan");
   const stale = run(["setup", "--vault", vault, "--configure", "--apply", "--confirm", chosen.planHash], { PYTHON: real });
   assert.notEqual(stale.status, 0, "another interpreter needs its own preview");
@@ -325,4 +331,193 @@ test("without a saved path a missing PyYAML is a Python environment problem, not
   assert.equal(batch.ok, false);
   assert.match(JSON.stringify(batch), /Python environment problem/);
   assert.ok(ran().every((tag) => tag === "path"), ran().join(" "));
+});
+
+// A saved interpreter that never exits. `sleep` gets an odd duration so that a process left behind is recognizable.
+const NAP = "61.37";
+const hangs = [["a wrapper around a hanging program", `sleep ${NAP}`], ["a hanging program", `exec sleep ${NAP}`],
+  ["one that ignores SIGTERM", `trap '' TERM\nsleep ${NAP}`]].map(([label, body], index) => {
+  const file = path.join(work, `hang${index}`, "python3");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  return [label, file];
+});
+const napping = () => execFileSync("ps", ["-axo", "command="], { encoding: "utf8" }).split("\n").filter((line) => line.trim() === `sleep ${NAP}`);
+after(() => spawnSync("pkill", ["-9", "-f", `^sleep ${NAP}$`]));
+const smallestTimeout = 5000; // hooks.json: recall
+
+/** Runs a hook as Claude does, and fails when it takes as long as the smallest timeout in hooks.json. */
+function timed(args, event, shell) {
+  const started = Date.now();
+  const result = hook(args, event, {}, { shell, timeout: smallestTimeout, killSignal: "SIGKILL" });
+  assert.equal(result.signal, null, `${args[0]} was still running after ${Date.now() - started} ms`);
+  return result;
+}
+
+for (const [index, [label, python]] of hangs.entries()) {
+  // /bin/bash is the stock 3.2 on macOS.
+  const shell = index === 1 ? "bash" : "/bin/bash";
+  test(`${label}: the Claude hook gives up in time`, () => {
+    writeConfig(python);
+    const file = page("topic/hung.md");
+    const refused = answer(timed(["prewrite"], writeEvent(file, note("Hung")), shell));
+    assert.equal(refused.permissionDecision, "deny");
+    assert.ok(refused.permissionDecisionReason.includes(python), refused.permissionDecisionReason);
+    const code = timed(["prewrite"], writeEvent(path.join(work, "code.py"), "x = 1\n"), shell);
+    assert.deepEqual([code.status, code.stdout], [0, ""], code.stderr);
+    assert.equal(timed(["recall"], { session_id: "s", prompt: "quokka" }, shell).status, 0);
+    const warned = answer(timed(["bash-pre"], { session_id: "s", tool_name: "Bash", tool_input: { command: "ls wiki" }, cwd: vault }, shell));
+    assert.ok(String(warned.additionalContext).includes(python), JSON.stringify(warned));
+    assert.deepEqual(napping(), [], "no process is left behind");
+  });
+}
+
+test("Pi still loads and refuses page writes when the saved Python never exits", { timeout: 40_000 }, async () => {
+  writeConfig(hangs[2][1]);
+  const started = Date.now();
+  const refused = await piWrite(page("topic/pi.md"), note("Pi"));
+  assert.ok(String(refused).includes(hangs[2][1]), String(refused));
+  assert.ok(Date.now() - started < 30_000, `${Date.now() - started} ms`);
+});
+
+test("the launcher gives up on a saved Python that ignores SIGTERM", () => {
+  writeConfig(hangs[2][1]);
+  const result = run(["build", vault], {}, { timeout: 25_000, killSignal: "SIGKILL" });
+  assert.equal(result.signal, null, "the launcher was still probing");
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes(hangs[2][1]), result.stderr);
+});
+
+/** A reviewed batch approved against the config as it is now, left unfinished. */
+function unfinishedBatch() {
+  execFileSync(real, ["-c", `
+import sys
+from unittest import mock
+sys.path.insert(0, sys.argv[1])
+import wiki_batch as batch
+bundle = {"version": 1, "operations": [{"path": "wiki/topic/batch.md", "expectedHash": None, "content": sys.argv[4]}]}
+plan = batch.inspect(sys.argv[2], bundle, batch.Path(sys.argv[3]))["planHash"]
+with mock.patch.object(batch, "_publish", side_effect=OSError("interrupted")):
+    try:
+        batch.apply(sys.argv[2], bundle, batch.Path(sys.argv[3]), plan)
+    except OSError:
+        pass
+`, path.join(root, "scripts"), vault, config, note("Batch")]);
+}
+const obsidianGit = () => {
+  fs.mkdirSync(path.join(vault, ".obsidian/plugins/obsidian-git"), { recursive: true });
+  fs.writeFileSync(path.join(vault, ".obsidian/plugins/obsidian-git/manifest.json"), JSON.stringify({ id: "obsidian-git", version: "2.39.0" }));
+  fs.writeFileSync(path.join(vault, ".obsidian/community-plugins.json"), '["obsidian-git"]');
+};
+const doctorReport = (env = {}) => {
+  const result = run(["doctor", "--quick", "--json"], env);
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+};
+
+test("an unfinished batch is recovered before the repair changes the config", () => {
+  obsidianGit();
+  writeConfig(missing);
+  unfinishedBatch();
+  const reason = answer(hook(["prewrite"], writeEvent(page("topic/refused.md"), note("Refused")))).permissionDecisionReason;
+  assert.match(reason, /unfinished.*doctor/);
+
+  const setup = ["setup", "--vault", vault, "--configure", "--python", saved];
+  const preview = run([...setup, "--json"]);
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.match((JSON.parse(preview.stdout).warnings ?? []).join("\n"), /unfinished.*batch-recover/s);
+  assert.match(run(setup).stdout, /^Warning: .*unfinished/m);
+
+  const unable = doctorReport().readiness.nextActions[0];
+  assert.equal(unable.code, "recover-batch");
+  assert.equal(unable.manual, true, "python3 from PATH cannot recover, so the interpreter is left to choose");
+
+  const usable = { PATH: `${path.dirname(interpreter("usable"))}${path.delimiter}${process.env.PATH}` };
+  const [recovery, repair] = doctorReport(usable).readiness.nextActions;
+  assert.equal(recovery.code, "recover-batch");
+  assert.equal(repair.code, "repair-saved-python");
+  assert.ok(recovery.argv.includes("batch-recover") && recovery.env.PYTHON, JSON.stringify(recovery));
+  const text = run(["doctor", "--quick"], usable);
+  const command = text.stdout.split("\n").find((line) => line.includes(" batch-recover ")).trim();
+  const recovered = spawnSync("sh", ["-c", command], { encoding: "utf8", cwd: work });
+  assert.equal(recovered.status, 0, recovered.stderr + recovered.stdout);
+  assert.ok(fs.existsSync(page("topic/batch.md")));
+
+  const clean = run([...setup, "--json"]);
+  assert.equal("warnings" in JSON.parse(clean.stdout), false, "nothing is unfinished");
+});
+
+test("the printed apply command works without the PYTHON the preview ran under", () => {
+  obsidianGit();
+  writeConfig(undefined);
+  const env = { PYTHON: explicit };
+  const json = (args, extra) => JSON.parse(run(["setup", "--vault", vault, "--configure", ...args, "--json"], extra).stdout);
+  assert.equal(json([], env).planHash, json(["--python", real]).planHash, "the flag does not change the plan");
+  const printed = run(["setup", "--vault", vault, "--configure"], env).stdout.match(/apply exactly this plan: (.*)/)[1];
+  assert.match(printed, /--python /);
+  const bin = path.join(work, "cli");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, "obsidian-second-brain"), `#!/bin/sh\nexec '${process.execPath}' '${launcher}' "$@"\n`, { mode: 0o755 });
+  const applied = spawnSync("sh", ["-c", printed], { encoding: "utf8", cwd: work, env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
+  assert.equal(applied.status, 0, applied.stderr + applied.stdout);
+  assert.equal(JSON.parse(fs.readFileSync(config, "utf8")).python, real);
+});
+
+test("an explicit PYTHON wins over the saved path in doctor and connect", () => {
+  writeConfig(missing);
+  const report = doctorReport({ PYTHON: real });
+  assert.notEqual(report.readiness.stage, "package", report.readiness.reason);
+  assert.equal(report.dependencies.savedPython.overridden, true);
+  assert.match(report.dependencies.savedPython.note, /without PYTHON are refused/);
+  assert.match(run(["doctor", "--quick"], { PYTHON: real }).stdout, /^Note: saved Python .*without PYTHON are refused/m);
+  assert.equal(doctorReport().readiness.reason, "saved-python-unusable");
+
+  writeConfig(saved);
+  const pinned = (env) => {
+    const result = run(["connect", "cursor", "--json"], env);
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    return JSON.parse(result.stdout).plan.interpreter;
+  };
+  assert.equal(pinned({ PYTHON: explicit }), explicit);
+  assert.equal(pinned({}), saved);
+  const hint = run(["connect", "cursor"], { PYTHON: explicit }).stdout;
+  assert.match(hint, /apply exactly this plan: .* --python /, "applying without PYTHON keeps the pinned interpreter");
+
+  writeConfig(missing);
+  const refused = spawnSync(real, [path.join(root, "scripts/obsidian-second-brain.py"), "connect", "cursor"], { encoding: "utf8", cwd: work, env: process.env });
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stdout + refused.stderr, /setup --vault .*--configure --python/);
+});
+
+test("the PYTHON a launcher or hook chose is not an explicit one", () => {
+  const spy = path.join(work, "spy/python3");
+  const seen = path.join(work, "spy.log");
+  fs.mkdirSync(path.dirname(spy), { recursive: true });
+  fs.writeFileSync(spy, `#!/bin/sh\nprintf '%s|%s\\n' "$PYTHON" "\${OSB_CHOSEN_PYTHON-}" >> '${seen}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  writeConfig(spy);
+  hook(["guard", page("topic/new.md")]);
+  assert.equal(fs.readFileSync(seen, "utf8").trim().split("\n").at(-1), `${spy}|${spy}`);
+  fs.rmSync(seen);
+  hook(["guard", page("topic/new.md")], undefined, { PYTHON: spy, OSB_CHOSEN_PYTHON: other });
+  assert.equal(fs.readFileSync(seen, "utf8").trim().split("\n").at(-1), `${spy}|`);
+
+  writeConfig(saved);
+  const inherited = { PYTHON: other, OSB_CHOSEN_PYTHON: other };
+  for (const [label, call] of [["Node", () => run(["--help"], inherited)], ["bash", () => hook(["guard", page("topic/new.md")], undefined, inherited)]]) {
+    forget();
+    call();
+    assert.equal(ran().at(-1), "saved", label);
+  }
+});
+
+test("help works with a broken saved Python, and nothing else does", () => {
+  writeConfig(missing);
+  for (const args of [["--help"], ["-h"], ["build", "--help"]]) {
+    const result = run(args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /usage:/i);
+  }
+  const query = run(["search", "--", "--help"]);
+  assert.equal(query.status, 1, query.stdout);
+  assert.ok(query.stderr.includes(missing), query.stderr);
 });

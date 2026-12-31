@@ -39,7 +39,7 @@ if str(SCRIPTS) not in sys.path:
 
 from config_contract import load_config, saved_python  # noqa: E402
 from module_loading import load_source  # noqa: E402
-from python_probe import MIN_PYTHON, Refusal, probe_flags, probe_interpreter  # noqa: E402
+from python_probe import MIN_PYTHON, Refusal, explicit_python, probe_flags, probe_interpreter  # noqa: E402
 import connect_adapters  # noqa: E402
 from connect_adapters.spec import Adapter, ExtraEntry, Location  # noqa: E402
 
@@ -1329,7 +1329,17 @@ def build_plan(names: list[str], *, remove: bool, force: bool, python: str | Non
     interpreter = node_path = None
     try:
         if not remove:
-            interpreter, interpreter_notes = probe_interpreter(python or saved_python(config))
+            # --python, then the user's PYTHON (a bare name is looked up as a launcher would), then the saved path.
+            given, saved = explicit_python(), saved_python(config)
+            try:
+                interpreter, interpreter_notes = probe_interpreter(python or (shutil.which(given) or given) or saved)
+            except Refusal as refusal:
+                if python or given or not saved:
+                    raise
+                repair = shlex.join([sys.executable, str(PACKAGE_ROOT / "scripts/obsidian-second-brain.py"), "setup",
+                                     "--vault", str(vault or "<vault>"), "--configure", "--python"])
+                raise Refusal(refusal.code, f"{refusal} (the saved Python); repair it with: "
+                              f"OBSIDIAN_AGENT_CONFIG={shlex.quote(str(config_file))} {repair} \"$(command -v python3)\"") from refusal
             node_path = resolve_node(node)
             notes.extend(interpreter_notes)
             if not (PACKAGE_ROOT / LAUNCHER).is_file():
@@ -1884,7 +1894,7 @@ def _print_plan(output: dict[str, Any], names: list[str], args: argparse.Namespa
         selected = os.environ.get("OBSIDIAN_AGENT_CONFIG")
         prefix = f"OBSIDIAN_AGENT_CONFIG={shlex.quote(str(Path(selected).expanduser().absolute()))} " if selected else ""
         argv = ["obsidian-second-brain", "connect", *names] + (["--remove"] if args.remove else []) + (["--force"] if args.force else []) \
-            + (["--python", plan["interpreter"]] if args.python else []) + (["--node", plan["node"]] if args.node else []) + ["--apply", "--confirm", output["planHash"]]
+            + (["--python", plan["interpreter"]] if args.python or (explicit_python() and not args.remove) else []) + (["--node", plan["node"]] if args.node else []) + ["--apply", "--confirm", output["planHash"]]
         print(f"Review, then apply exactly this plan: {prefix}{shlex.join(argv)}")
 
 
