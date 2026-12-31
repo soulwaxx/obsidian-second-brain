@@ -533,8 +533,10 @@ class SyncOwnerSetupTests(unittest.TestCase):
             self.assertEqual(process.stdout.readline(), "held\n")
 
         def replace(vault):
-            lock.unlink()
-            lock.write_bytes(b"")
+            # Made while the old lock exists: Linux may give a file created after its removal the same inode.
+            replacement = lock.with_name("replacement")
+            replacement.write_bytes(b"")
+            replacement.replace(lock)
 
         real_record = self.bootstrap.record_created
         for interfere in (hold, replace):
