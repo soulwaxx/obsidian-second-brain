@@ -942,6 +942,11 @@ obsidian-second-brain okf-upgrade --vault "$V" --to 0.3 --recover --confirm <pla
 - **Recover** resumes an interrupted apply by the same `planHash` (the engine
   recovers by batch ID; the journal maps the hash to it). Doctor lists an
   unfinished batch as `cliOnly`.
+- **Printed commands**: the `Apply:` line of a plan and the `recover with:` hint
+  of an interrupted or unfinished apply are shell-quoted for a POSIX shell and
+  name the absolute `--vault` and `--config`, so another directory or
+  `OBSIDIAN_AGENT_CONFIG` selects the same files. A recover hint names the
+  config the batch was approved with.
 - **Re-plan** after a successful apply is empty: every step is idempotent.
 
 Steps (`--steps`, default `status,sources,timestamps`; `x-keys`, `legacy-updated` and `version` are

@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import shlex
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -367,7 +368,7 @@ def print_plan(output: dict[str, Any], argv: list[str]) -> None:
         print(f"STOPPED: {stop['message']}", file=sys.stderr)
     if output["planHash"]:
         print(f"\nPlan hash: {output['planHash']}")
-        print("Apply: " + " ".join(argv) + f" --apply --confirm {output['planHash']}")
+        print("Apply: " + shlex.join([*argv, "--apply", "--confirm", output["planHash"]]))
     elif not output["stopped"]:
         print("\nNothing to upgrade with these steps.")
 
@@ -382,8 +383,14 @@ def journal_for(vault: Path, plan_hash: str) -> dict[str, Any] | None:
         return None
 
 
-def recover_hint(plan: Plan, plan_hash: str) -> str:
-    return f"recover with: obsidian-second-brain okf-upgrade --vault {plan.vault} --to {plan.target} --recover --confirm {plan_hash}"
+def command_for(vault: Path, config: Path | str, target: str) -> list[str]:
+    """The start of every printed command. Approval binds the config's absolute path, so it is always named:
+    another shell's OBSIDIAN_AGENT_CONFIG, default config or working directory must not change the selection."""
+    return ["obsidian-second-brain", "okf-upgrade", "--vault", str(vault), "--config", str(config), "--to", target]
+
+
+def recover_hint(plan: Plan, config: Path | str, plan_hash: str) -> str:
+    return "recover with: " + shlex.join([*command_for(plan.vault, config, plan.target), "--recover", "--confirm", plan_hash])
 
 
 def result_of(mode: str, plan_hash: str, batch: dict[str, Any], pages: int | None = None) -> dict[str, Any]:
@@ -397,11 +404,13 @@ def apply_plan(plan: Plan, config: Path, confirm: str) -> dict[str, Any]:
         if existing["phase"] == "complete":
             return result_of("apply", confirm, {**existing, "noop": True})
         raise UpgradeError("batch-unfinished", f"this plan's batch {existing['batchId']} was interrupted ({existing['phase']}); "
-                           + recover_hint(plan, confirm))
+                           + recover_hint(plan, existing["config"]["path"], confirm))
     pending = [item for item in BATCH.batch_status(plan.vault)["unfinished"] if item["authority"] == "okf-upgrade"]
     if pending:
-        earlier = BATCH._load_journal(plan.vault, pending[0]["batchId"]).get("cliPlanHash")
-        raise UpgradeError("batch-unfinished", "an earlier okf-upgrade batch is unfinished; " + recover_hint(plan, earlier))
+        earlier = BATCH._load_journal(plan.vault, pending[0]["batchId"])
+        # Recovery accepts only the config its batch was approved with, which may not be this run's.
+        raise UpgradeError("batch-unfinished", "an earlier okf-upgrade batch is unfinished; "
+                           + recover_hint(plan, earlier["config"]["path"], earlier.get("cliPlanHash")))
     seal(plan, config)
     if plan.plan_hash != confirm:
         raise UpgradeError("stale-plan", "stale or unconfirmed plan: the vault, mapping or options changed since --plan; "
@@ -412,7 +421,7 @@ def apply_plan(plan: Plan, config: Path, confirm: str) -> dict[str, Any]:
                             cli_binding=plan.binding, cli_plan_hash=plan.plan_hash, on_persisted=lambda: persisted.append(True))
     except (BATCH.BatchError, OSError) as exc:
         if persisted:
-            raise UpgradeError("batch-interrupted", f"apply stopped after its journal was saved ({exc}); " + recover_hint(plan, confirm)) from exc
+            raise UpgradeError("batch-interrupted", f"apply stopped after its journal was saved ({exc}); " + recover_hint(plan, config, confirm)) from exc
         raise
     return result_of("apply", confirm, batch, len(plan.operations))
 
@@ -488,7 +497,7 @@ def main(argv: list[str], *, config_path: Callable[[str | None], Path], resolve_
             output = recover(vault, config_file, args.confirm)
         else:
             plan = build_plan(vault, args.to, parse_steps(args.to, args.steps), load_mapping(args.mapping), args.assume_offset)
-            command = ["obsidian-second-brain", "okf-upgrade", "--vault", str(vault), "--to", args.to]
+            command = command_for(vault, config_file, args.to)
             command += ["--steps", ",".join(plan.steps)] + (["--mapping", str(Path(args.mapping).resolve())] if args.mapping else []) + (
                 ["--assume-offset", args.assume_offset] if args.assume_offset else [])
             if args.apply:
