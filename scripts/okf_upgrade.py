@@ -419,7 +419,7 @@ def apply_plan(plan: Plan, config: Path, confirm: str) -> dict[str, Any]:
     try:
         batch = BATCH.apply(plan.vault, plan.bundle, config, plan.binding["ledgerPlanHash"], "okf-upgrade",
                             cli_binding=plan.binding, cli_plan_hash=plan.plan_hash, on_persisted=lambda: persisted.append(True))
-    except (BATCH.BatchError, OSError) as exc:
+    except (BATCH.BatchError, BATCH.LIFECYCLE.LifecycleError, OSError, ValueError, subprocess.SubprocessError) as exc:
         if persisted:
             raise UpgradeError("batch-interrupted", f"apply stopped after its journal was saved ({exc}); " + recover_hint(plan, config, confirm)) from exc
         raise

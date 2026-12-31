@@ -487,6 +487,23 @@ class PrintedCommands(Fixture):
         self.assertEqual(BATCH.batch_status(vault)["unfinishedCount"], 0)
         self.assertTrue((vault / "wiki/log.md").is_file())
 
+    def test_every_handled_failure_after_the_journal_was_saved_names_the_recover_command(self):
+        vault = self.make_vault()
+        argv = self.preview(vault)
+        for error in (BATCH.LIFECYCLE.LifecycleError("stopped"), ValueError("stopped"), OSError("stopped"),
+                      subprocess.TimeoutExpired("git", 5)):
+            def stop(*_args, on_persisted, **_more):
+                on_persisted()
+                raise error
+
+            errors = io.StringIO()
+            with self.subTest(error=type(error).__name__), mock.patch.object(BATCH, "apply", stop), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
+                code = MODULE.main(argv[2:], config_path=CLI_MODULE.config_path, resolve_vault=CLI_MODULE.resolve_vault,
+                                   load_config=CLI_MODULE.load_config)
+                self.assertEqual(code, 1)
+                self.assertEqual(self.hint(errors.getvalue())[-3:], ["--recover", "--confirm", argv[-1]])
+
 
 class ManualEdits(Fixture):
     def test_pages_that_cannot_be_edited_as_text_are_listed_and_left_unchanged(self):
