@@ -259,6 +259,165 @@ class SyncOwnerSetupTests(unittest.TestCase):
         self.assertFalse(self.state_dir().exists())
         self.assertFalse(self.config.exists())
 
+    # -- rollback leaves foreign state files alone (BUG-07) ------------------
+    def fail_apply(self, plan, substitute):
+        """Fail ``apply_plan`` right after the state layout exists, once ``substitute`` has changed it."""
+        def failing(*args):
+            substitute()
+            raise OSError("disk full")
+
+        with mock.patch.object(self.bootstrap, "_directory_fd", side_effect=failing):
+            with self.assertRaises((OSError, ValueError)) as caught:
+                self.bootstrap.apply_plan(plan)
+        self.assertIn("disk full", str(caught.exception))
+        return str(caught.exception)
+
+    def test_rollback_preserves_a_substituted_journal_copy_and_still_removes_the_marker(self):
+        def edited(path):
+            path.write_bytes(b"\xff foreign")
+
+        def directory(path):
+            path.unlink()
+            path.mkdir()
+
+        self.git_vault_with_journal()
+        journal = self.state_dir() / "okf-index-ownership.json"
+        for substitute in (edited, directory):
+            with self.subTest(substitute.__name__):
+                plan = self.bootstrap.plan_for(self.vault, self.config, configure=True, sync_owner="external")
+                message = self.fail_apply(plan, lambda: substitute(journal))
+                self.assertTrue(message.endswith(f": {journal}"), message)
+                self.assertFalse((self.state_dir() / "vault.json").exists())
+                if substitute is edited:
+                    self.assertEqual(journal.read_bytes(), b"\xff foreign")
+                    journal.unlink()
+                else:
+                    self.assertTrue(journal.is_dir())
+
+    def test_a_refusal_keeps_its_code_when_rollback_leaves_something(self):
+        self.git_vault_with_journal()
+        plan = self.bootstrap.plan_for(self.vault, self.config, configure=True, sync_owner="external")
+        real_create = self.layout.create_external
+
+        def create_beside_a_foreign_journal(*args):
+            layout = real_create(*args)
+            (layout.root / "okf-index-ownership.json").write_bytes(b"foreign")
+            return layout
+
+        with mock.patch.object(self.layout, "create_external", side_effect=create_beside_a_foreign_journal):
+            with self.assertRaises(ValueError) as caught:
+                self.bootstrap.apply_plan(plan)
+        self.assertEqual(caught.exception.code, "ownership-journal-conflict")
+        self.assertTrue(str(caught.exception).endswith(f": {self.state_dir()}"), caught.exception)
+        self.assertEqual((self.state_dir() / "okf-index-ownership.json").read_bytes(), b"foreign")
+        self.assertFalse((self.state_dir() / "vault.json").exists())
+
+    def test_rollback_preserves_a_replaced_marker(self):
+        self.vault.mkdir()
+        plan = self.bootstrap.plan_for(self.vault, self.config, configure=True, sync_owner="external")
+        marker = self.state_dir() / "vault.json"
+
+        def replace():
+            marker.unlink()
+            marker.write_bytes(b"foreign")
+
+        message = self.fail_apply(plan, replace)
+        self.assertEqual(marker.read_bytes(), b"foreign")
+        self.assertTrue(message.endswith(f": {marker}"), message)
+
+    def test_rollback_restores_the_previous_marker_only_over_its_own(self):
+        self.vault.mkdir()
+        self.apply("--configure", "--sync-owner", "external")
+        marker = self.state_dir() / "vault.json"
+        original = marker.read_bytes()
+        plan = self.bootstrap.plan_for(self.vault, self.config, configure=True, sync_owner="none")
+        self.assertNotIn(":", self.fail_apply(plan, lambda: None))
+        self.assertEqual(marker.read_bytes(), original)
+
+        foreign = []
+
+        def reformat():
+            foreign.append(json.dumps(json.loads(marker.read_text()), indent=2).encode())
+            marker.write_bytes(foreign[0])
+
+        message = self.fail_apply(plan, reformat)
+        self.assertEqual(marker.read_bytes(), foreign[0])
+        self.assertTrue(message.endswith(f": {marker}"), message)
+
+    def two_index_vault(self) -> Path:
+        page = self.vault / "wiki" / "topic" / "page.md"  # so that a scaffold creates two indexes
+        page.parent.mkdir(parents=True)
+        page.write_text("---\ntype: note\ntitle: Page\ndescription: A page.\n---\n# Page\n")
+        return page
+
+    def apply_failing_on_the_second_index(self, plan, before_failing=None):
+        real_record = self.bootstrap.record_created
+        recorded = []
+
+        def fail_on_the_second(*args):
+            if recorded:
+                if before_failing:
+                    before_failing(*args)  # then the real call refuses
+                    real_record(*args)
+                raise OSError("a later index changed")
+            recorded.append(args)
+            real_record(*args)
+
+        with mock.patch.object(self.bootstrap, "record_created", side_effect=fail_on_the_second):
+            with self.assertRaises((OSError, ValueError)) as caught:
+                self.bootstrap.apply_plan(plan)
+        return str(caught.exception)
+
+    def test_rollback_removes_a_journal_copy_that_this_run_also_extended(self):
+        self.git_vault_with_journal()
+        self.config.unlink()
+        # Unlike the opaque JOURNAL bytes, one the middleware can load and add its entries to.
+        (self.vault / ".git" / "okf-index-ownership.json").write_text('{"schema":1,"entries":{}}\n')
+        self.two_index_vault()
+        plan = self.bootstrap.plan_for(self.vault, self.config, sync_owner="external")
+        self.assertIn("ownershipJournalCopy", plan)
+        self.assertEqual(self.apply_failing_on_the_second_index(plan), "a later index changed")
+        self.assertFalse(self.state_dir().exists())
+        self.assertEqual([path.name for path in (self.vault / "wiki").rglob("*") if path.is_file()], ["page.md"])
+
+    def test_rollback_removes_the_journal_and_lock_that_this_run_created(self):
+        self.two_index_vault()
+        plan = self.bootstrap.plan_for(self.vault, self.config, sync_owner="external")
+        self.assertEqual(self.apply_failing_on_the_second_index(plan), "a later index changed")
+        self.assertFalse(self.state_dir().exists())
+
+    def test_rollback_names_only_the_index_that_changed_under_the_ownership_record(self):
+        self.two_index_vault()
+        plan = self.bootstrap.plan_for(self.vault, self.config, sync_owner="external")
+        edited = []
+
+        def edit(vault, rel, *_):
+            edited.append(Path(vault) / rel)
+            edited[0].write_bytes(b"foreign\n")
+
+        message = self.apply_failing_on_the_second_index(plan, before_failing=edit)
+        self.assertTrue(message.endswith(f"or could not be removed: {edited[0]}"), message)
+        self.assertEqual(edited[0].read_bytes(), b"foreign\n")
+        self.assertFalse(self.state_dir().exists())
+
+    def test_rollback_removes_the_state_folder_after_index_sync_refuses_a_concurrent_edit(self):
+        page = self.two_index_vault()
+        plan = self.bootstrap.plan_for(self.vault, self.config, sync_owner="external")
+        index = page.parent / "index.md"
+        real_run = subprocess.run
+
+        def edit_before_sync(args, **kwargs):
+            if str(args[1]).endswith("sync.py"):
+                index.write_bytes(b"<!-- Generated by OKF middleware; do not edit. -->\nforeign\n")
+            return real_run(args, **kwargs)
+
+        with mock.patch.object(self.bootstrap.subprocess, "run", side_effect=edit_before_sync):
+            with self.assertRaisesRegex(ValueError, "index synchronization failed") as caught:
+                self.bootstrap.apply_plan(plan)
+        self.assertTrue(str(caught.exception).endswith(f"or could not be removed: {index}"), caught.exception)
+        self.assertIn(b"foreign", index.read_bytes())
+        self.assertFalse(self.state_dir().exists())
+
     def test_external_scaffold_without_the_flag_keeps_todays_obsidian_directory(self):
         self.vault.mkdir()
         plan = self.bootstrap.plan_for(self.vault, self.config)

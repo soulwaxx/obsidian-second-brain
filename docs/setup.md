@@ -140,14 +140,14 @@ the same JSON. Default `doctor`, Pi `wiki_doctor` and the MCP tool never run it.
   `filesystem-probe-failed`, lists the checks and writes nothing. The result is
   part of the apply output (`filesystemProbe`). Then the marker is created, then the
   config and scaffold, so no `.vault-meta` is created in the vault. If a later write
-  fails, setup removes the journal copy and the marker that this run created (or puts
-  back the previous marker's owner), then the vault's state folder only if it is empty.
-  It does not remove the parent folders `obsidian-second-brain/vaults` it may have
-  created, and the removal is best effort.
-- When an apply fails, setup undoes what it wrote in the vault and the config. A
-  file that was changed or replaced meanwhile is left as it is, the rest is still
-  undone, and the error keeps the original reason and names the paths that were
-  left. The rollback is best effort.
+  fails, setup removes the journal (copied or new), its lock and the marker that this run created (or puts
+  back the previous marker), then the vault's state folder if this run created it and
+  it is empty. It does not remove the parent folders `obsidian-second-brain/vaults`
+  it may have created.
+- When an apply fails, setup undoes what it wrote (for every `sync.owner`). A file
+  that was changed or replaced meanwhile is left as it is, the rest is still undone,
+  and the error keeps the original reason and names the paths that were left. The
+  rollback is best effort.
 - A repeated run after apply previews no changes.
 
 ### Switching an existing vault

@@ -2,6 +2,7 @@
 """Safely scaffold the minimal OKF v0.3 structure in an Obsidian vault."""
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -24,7 +25,7 @@ import fs_probe
 ROOT = Path(__file__).resolve().parents[1]
 MIDDLEWARE = ROOT / "skills/wiki/scripts/okf_mw"
 sys.path.insert(0, str(MIDDLEWARE))
-from ownership import JOURNAL_NAME, journal_location, record_created
+from ownership import JOURNAL_NAME, LOCK_NAME, journal_location, record_created
 import state_layout
 from sync import root_frontmatter, seed_decision
 QUICKSTART = """---\ntype: note\ntitle: Quickstart\ndescription: Entry point and backlog for this vault.\n---\n# Quickstart\n\nThis wiki is the entry point for knowledge in this Obsidian vault. Add substantive pages as the vault grows; generated indexes provide navigation.\n\n## Backlog\n\n- Add topics and source references as needed.\n"""
@@ -592,8 +593,8 @@ def _failed_checks(result: dict) -> list[str]:
             if check.get("ok") is False]
 
 
-def _publish_journal(root_fd: int, data: bytes, destination: Path) -> bool:
-    """Publish ``data`` as the state journal without replacing anything. True when this call created it."""
+def _publish_journal(root_fd: int, data: bytes, destination: Path) -> tuple[int, int] | None:
+    """Publish ``data`` as the state journal without replacing anything. Its identity when this call created it."""
     temp = f".{JOURNAL_NAME}.{uuid.uuid4().hex}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(temp, flags, 0o600, dir_fd=root_fd)
@@ -603,6 +604,7 @@ def _publish_journal(root_fd: int, data: bytes, destination: Path) -> bool:
             while view:
                 view = view[os.write(fd, view):]
             os.fsync(fd)
+            info = os.fstat(fd)
         finally:
             os.close(fd)
         try:
@@ -611,9 +613,9 @@ def _publish_journal(root_fd: int, data: bytes, destination: Path) -> bool:
             if _read_regular(destination, "state journal") != data:
                 raise NamedError("ownership-journal-conflict",
                                  f"{destination} appeared with a different ownership journal; nothing was replaced") from None
-            return False
+            return None
         os.fsync(root_fd)
-        return True
+        return info.st_dev, info.st_ino
     finally:
         try:
             os.unlink(temp, dir_fd=root_fd)
@@ -621,11 +623,12 @@ def _publish_journal(root_fd: int, data: bytes, destination: Path) -> bool:
             pass
 
 
-def _external_prelude(plan: dict, undo: dict) -> dict:
+def _external_prelude(plan: dict, created_files: list, replaced_files: list, created_dirs: list) -> dict:
     """Probe, then create the external state layout (marker first), then copy the ownership journal.
 
     Runs before every other write of the apply, so no ``.vault-meta`` can ever be created in the vault.
-    ``undo`` records what this call created so a later failure can remove exactly that.
+    What this call changes goes into the apply's own rollback lists, so the state files get the same parent,
+    identity and byte checks as the vault's files.
     """
     vault = Path(plan["vault"])
     owner = plan["syncOwner"]["owner"]
@@ -650,31 +653,87 @@ def _external_prelude(plan: dict, undo: dict) -> dict:
                              f"{plan['filesystemProbe']['directory']} cannot host the package's safe write paths; "
                              "nothing was written. Failed checks: " + "; ".join(_failed_checks(result) or ["(none listed)"]))
     before = state_layout.resolve(vault)
-    undo["marker"] = before.sync_owner if before.external else None
-    layout = state_layout.create_external(vault, owner)
+    previous_owner = before.sync_owner if before.external else None
+    root = Path(state_layout.external_root(vault))
+    previous = _read_regular(root / state_layout.MARKER_NAME, "state marker")
+    root_existed = os.path.lexists(root)
+    try:
+        layout = state_layout.create_external(vault, owner)
+    finally:
+        # Also after a failure: create_external can raise after it made the folder or published the marker.
+        with contextlib.suppress(OSError, ValueError):
+            if not root_existed:
+                info = os.lstat(root)
+                parent_fd = os.open(root.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                created_dirs.append((parent_fd, root.name, (info.st_dev, info.st_ino), root))
+            if previous_owner != owner and state_layout.resolve(vault).sync_owner == owner:
+                root_fd = state_layout.open_root(state_layout.resolve(vault), create=False)
+                info = os.fstat(root_fd)
+                marker, identity, _ = _read_at(root_fd, state_layout.MARKER_NAME)
+                if previous is None:
+                    created_files.append((root_fd, state_layout.MARKER_NAME, identity, marker,
+                                          root, (info.st_dev, info.st_ino)))
+                else:
+                    replaced_files.append((root_fd, state_layout.MARKER_NAME, identity, previous.decode("utf-8"),
+                                           marker.decode("utf-8"), 0o600, root, (info.st_dev, info.st_ino)))
     if data is not None:
         root_fd = state_layout.open_root(layout, create=True)
         try:
-            undo["journal"] = _publish_journal(root_fd, data, Path(copy["destination"]))
+            identity = _publish_journal(root_fd, data, Path(copy["destination"]))
+            if identity:
+                info = os.fstat(root_fd)
+                created_files.append((os.dup(root_fd), JOURNAL_NAME, identity, data, root, (info.st_dev, info.st_ino)))
         finally:
             os.close(root_fd)
     return {"filesystemProbe": result} if result is not None else {}
 
 
-def _external_rollback(plan: dict, undo: dict) -> None:
-    """Best-effort removal of what ``_external_prelude`` created; never touches the vault or a journal source."""
-    root = Path(state_layout.external_root(plan["vault"]))
+def _state_file(root_fd: int, name: str):
+    """(bytes, identity) of a state file, None when there is none, False when it cannot be read."""
     try:
-        if undo.get("journal"):
-            (root / JOURNAL_NAME).unlink()
-        if "marker" in undo:
-            if undo["marker"] is None:
-                (root / state_layout.MARKER_NAME).unlink()
-                root.rmdir()
-            else:
-                state_layout.create_external(plan["vault"], undo["marker"])
+        return _read_at(root_fd, name)[:2]
+    except FileNotFoundError:
+        return None
     except (OSError, ValueError):
-        pass
+        return False
+
+
+@contextlib.contextmanager
+def _tracking_state_files(plan: dict, created_files: list, external: bool):
+    """Add what the enclosed step writes to the external ownership journal and lock to the apply's rollback.
+
+    Only a file that did not exist before the step, or was still exactly what this run had tracked, is taken,
+    so rollback never deletes an earlier or foreign journal. Vault-local and Git journals are not tracked.
+    """
+    if not external:
+        yield
+        return
+    root = Path(state_layout.external_root(plan["vault"]))
+    root_fd = state_layout.open_root(state_layout.resolve(Path(plan["vault"])), create=False)
+    try:
+        before = {name: _state_file(root_fd, name) for name in (JOURNAL_NAME, LOCK_NAME)}
+
+        def track(name):
+            current = _state_file(root_fd, name)
+            number = next((n for n, item in enumerate(created_files) if item[1] == name and item[4] == root), None)
+            expected = None if number is None else (created_files[number][3], created_files[number][2])
+            if not current or before[name] != expected or (name == LOCK_NAME and current[0]):
+                return
+            info = os.fstat(root_fd)
+            fd = os.dup(root_fd) if number is None else created_files[number][0]
+            item = (fd, name, current[1], current[0], root, (info.st_dev, info.st_ino))
+            if number is None:
+                created_files.append(item)
+            else:
+                created_files[number] = item
+
+        try:
+            yield
+            track(JOURNAL_NAME)  # only after a step that returned: a failed one published no journal
+        finally:
+            track(LOCK_NAME)  # the lock stays behind also when the step failed
+    finally:
+        os.close(root_fd)
 
 
 def apply_plan(plan: dict) -> dict:
@@ -703,13 +762,12 @@ def apply_plan(plan: dict) -> dict:
     created_indexes = []
     created_dirs = []
     external = plan.get("syncOwner", {}).get("owner") in EXTERNAL_OWNERS
-    undo = {}
     extra = {}
     try:
         if plan.get("configure") and not external and not plan.get("pluginReady"):
             raise ValueError("configuration/profile apply requires Obsidian Git installed and enabled: " + "; ".join(plan.get("pluginDiagnostics", [])))
         if external:
-            extra = _external_prelude(plan, undo)
+            extra = _external_prelude(plan, created_files, replaced_files, created_dirs)
         for directory in sorted(directories, key=lambda item: len(item.parts)):
             fd = _directory_fd(directory, created_dirs)
             os.close(fd)
@@ -803,17 +861,17 @@ def apply_plan(plan: dict) -> dict:
                     or not _public_parent_matches(target.parent, parent_identity)):
                 raise ValueError(f"destination changed during apply: {target}")
         if not plan.get("configure"):
-            result = subprocess.run([sys.executable, str(MIDDLEWARE / "sync.py"), plan["vault"], "--no-adopt"],
-                                    text=True, capture_output=True, check=False)
+            with _tracking_state_files(plan, created_files, external):
+                result = subprocess.run([sys.executable, str(MIDDLEWARE / "sync.py"), plan["vault"], "--no-adopt"],
+                                        text=True, capture_output=True, check=False)
             if result.returncode:
                 raise ValueError("index synchronization failed: " + _sync_reason(result))
             for rel, identity, content in created_indexes:
-                record_created(plan["vault"], rel, identity, content)
+                with _tracking_state_files(plan, created_files, external):
+                    record_created(plan["vault"], rel, identity, content)
     except (OSError, ValueError) as exc:
         # Undo only what is still exactly what this run wrote. An item that cannot be undone, for example because
         # someone changed or substituted it meanwhile, is left as it is and named; it never stops the others.
-        if external:
-            _external_rollback(plan, undo)
         left = []
         for parent_fd, name, identity, old_content, new_content, old_mode, parent_path, parent_identity in reversed(replaced_files):
             try:
