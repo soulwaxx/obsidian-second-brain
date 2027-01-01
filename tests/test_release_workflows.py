@@ -81,7 +81,7 @@ suite = test_files(*(f'test:{part}' for part in matrix['part']))
 assert len(suite) == len(set(suite)), 'A test runs twice'
 # Every file in tests/ is in one part, runs in another CI step, or is listed here as something else.
 helpers = {'connect_cli.py', 'connect_fixture_adapter.py', 'mcp-client.mjs', 'npm-pack.mjs', 'npm-plugin.mjs',
-           'pi-runtime-paths.mjs', 'real-vault-check.sh'}
+           'pi-runtime-paths.mjs', 'profile-adapters.mjs', 'real-vault-check.sh'}
 unlisted = {file.name for file in (root / 'tests').iterdir() if file.suffix in ('.py', '.mjs', '.sh')
             and not re.match(r'bench_|release.*\.test\.mjs$', file.name)}
 unlisted -= {*suite, *helpers, *test_files('test:release', 'test:package', 'test:experiments'), 'install-smoke.sh'}
