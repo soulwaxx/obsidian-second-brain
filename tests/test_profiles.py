@@ -344,6 +344,80 @@ class SetupConnectDoctorTest(ProfileTest):
         self.assertIn("preview its removal with:", error)
         self.assertIn(f"OBSIDIAN_AGENT_PROFILE=work OBSIDIAN_AGENT_CONFIG={self.work_file} ", error)
 
+    def apply(self, *args: object, env: dict[str, str] | None = None) -> None:
+        plan = self.preview("connect", *args, env=env)
+        done = self.cli("connect", *args, "--apply", "--confirm", plan["planHash"], env=env)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def run_action(self, action: dict) -> subprocess.CompletedProcess:
+        return self.run_command(action["argv"], action["env"])
+
+    def test_the_reconnect_offered_for_a_deleted_profile_works(self) -> None:
+        (self.home / ".codex").mkdir()
+        self.apply("codex", "--profile", "work")
+        self.work_file.unlink()
+        for env in ({}, {"OBSIDIAN_AGENT_PROFILE": "work"}):
+            with self.subTest(env):
+                report = self.cli_json("doctor", env=env)
+                action = next(item for item in report["connect"]["nextActions"] if item["code"] == "reconnect-agent")
+                preview = self.run_action(action)
+                self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+                self.assertIn("--remove", action["argv"])
+        plan = re.search(r"\b[0-9a-f]{64}\b", preview.stdout).group(0)
+        done = self.run_command([*action["argv"], "--apply", "--confirm", plan], action["env"])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("reconnect-agent", [item["code"] for item in self.cli_json("doctor")["connect"]["nextActions"]])
+
+    def test_a_manifest_left_in_profiles_before_profiles_keeps_working(self) -> None:
+        (self.home / ".codex").mkdir()
+        before = {"OBSIDIAN_AGENT_CONFIG": str(self.work_file)}
+        self.apply("codex", env=before)
+        legacy = self.profiles / "connect-manifest.json"
+        (self.config_dir / "connect-manifest.json").rename(legacy)  # where 0390b08 wrote it
+        self.assertEqual(self.cli_json("connect", env=before)["agents"][0]["state"], "connected")
+        report = self.cli_json("doctor", env=before)
+        self.assertEqual(report["connect"]["agents"]["codex"]["state"], "connected")
+        self.assertEqual([item["name"] for item in report["profiles"]["entries"]], ["default", "work"])
+        self.assertIn("profile-invalid", self.cli("--profile", "connect-manifest", "catalog", "--vault", self.b).stderr)
+        # With a profile selected, that connection is named with its removal instead of looking foreign.
+        for reasons in (self.cli_json("--profile", "work", "connect")["agents"][0]["reasons"],
+                        self.cli_json("--profile", "work", "doctor")["connect"]["agents"]["codex"]["reasons"]):
+            self.assertEqual([reason["code"] for reason in reasons], ["legacy-connection"])
+            self.assertIn("connect codex --remove", reasons[0]["detail"])
+        for force in ((), ("--force",)):
+            refused = self.cli_json("connect", "codex", "--profile", "work", *force)
+            self.assertEqual(refused["code"], "legacy-connection", refused)
+        command = refused["error"].rpartition(": ")[2].replace(" obsidian-second-brain connect", f" '{sys.executable}' '{CLI}' connect")
+        removal = self.run_command(["bash", "-c", command])
+        self.assertEqual(removal.returncode, 0, command + removal.stdout + removal.stderr)
+        plan = re.search(r"\b[0-9a-f]{64}\b", removal.stdout).group(0)
+        done = self.run_command(["bash", "-c", f"{command} --apply --confirm {plan}"])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.apply("codex", "--profile", "work")
+        self.assertEqual(self.cli_json("doctor")["connect"]["agents"]["codex"]["state"], "connected")
+
+    def test_a_manifest_beside_a_custom_config_is_not_taken_over_by_a_profile(self) -> None:
+        (self.home / ".codex").mkdir()
+        (self.root / "custom").mkdir()
+        custom = self.write_config(self.root / "custom/own.json", vaultPath=str(self.a))
+        before = {"OBSIDIAN_AGENT_CONFIG": str(custom)}
+        self.apply("codex", env=before)
+        toml = (self.home / ".codex/config.toml").read_text()
+        refused = self.cli_json("connect", "codex", "--profile", "work")
+        self.assertIn("error", refused)
+        self.assertEqual((self.home / ".codex/config.toml").read_text(), toml)
+        self.assertFalse((self.config_dir / "connect-manifest.json").exists())
+        self.assertIn("profile-conflict", self.cli("connect", "codex", "--profile", "work", env=before).stderr)
+        self.apply("codex", "--remove", env=before)
+        self.apply("codex", "--profile", "work")
+
+    def test_doctor_with_a_vault_keeps_the_profile_code(self) -> None:
+        report = self.cli_json("doctor", "--vault", self.b, env={"OBSIDIAN_AGENT_PROFILE": "gone"})
+        text = json.dumps(report["readiness"])
+        self.assertIn("profile-missing", text)
+        self.assertNotIn("config-invalid", text)
+        self.assertNotIn("repair-config", text)
+
     def test_connect_pins_a_profile_in_one_manifest_and_removes_it(self) -> None:
         (self.home / ".codex").mkdir()
         (self.home / ".config/opencode").mkdir()

@@ -49,6 +49,7 @@ PROFILE_ENV = "OBSIDIAN_AGENT_PROFILE"
 PROFILE_OPTION_ENV = "OSB_PROFILE_OPTION"  # the name a --profile option selected, so doctor can say why
 PROFILE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 DEFAULT_PROFILE = "default"
+RESERVED_PROFILE = "connect-manifest"  # connect's manifest can lie in profiles/ (connect.py manifest_dir)
 
 
 class ProfileError(Exception):
@@ -72,6 +73,8 @@ def user_config_dir() -> Path:
 def check_profile_name(name: str) -> str:
     if not PROFILE_NAME.fullmatch(name):
         raise ProfileError("profile-invalid", f"{name!r} is not a profile name; use {PROFILE_NAME.pattern}")
+    if name == RESERVED_PROFILE:
+        raise ProfileError("profile-invalid", f"{name!r} is reserved for connect's manifest; choose another profile name")
     return name
 
 
@@ -440,7 +443,7 @@ def profile_report(config_file: str | os.PathLike[str]) -> dict[str, Any] | None
         names = []
     except OSError as exc:
         names, error = [], f"cannot list {directory}: {exc}"
-    names = [name for name in names if PROFILE_NAME.fullmatch(name) and name != DEFAULT_PROFILE]
+    names = [name for name in names if PROFILE_NAME.fullmatch(name) and name not in (DEFAULT_PROFILE, RESERVED_PROFILE)]
     if not (selected or names or error):
         return None
     entries = [_profile_entry(name) for name in (DEFAULT_PROFILE, *names)]

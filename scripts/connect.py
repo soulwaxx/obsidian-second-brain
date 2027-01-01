@@ -799,12 +799,33 @@ def manifest_dir(config_file: Path) -> Path:
     """The directory, as configured, of the install manifest that goes with this config.
 
     The agents' files are shared by every profile, so all profiles use the manifest of the standard user config;
-    nothing is ever written into ``profiles/``, where it would be taken for a profile.
+    no new one is written into ``profiles/``. One that an ``OBSIDIAN_AGENT_CONFIG`` file there left before profiles
+    stays in use while no profile is selected (``connect-manifest`` is not a profile name).
     """
     parent = config_file.parent.absolute()
-    if os.environ.get(PROFILE_ENV, "").strip() or os.path.realpath(parent) == os.path.realpath(user_config_dir() / "profiles"):
+    if os.environ.get(PROFILE_ENV, "").strip():
+        return user_config_dir()
+    if os.path.realpath(parent) == os.path.realpath(user_config_dir() / "profiles") and not os.path.lexists(parent / MANIFEST_NAME):
         return user_config_dir()
     return parent
+
+
+def legacy_records(config_file: Path) -> dict[str, Any]:
+    """With a profile selected, the connections recorded in ``profiles/``: they are invisible and their entries look foreign."""
+    path = user_config_dir() / "profiles" / MANIFEST_NAME
+    if not os.environ.get(PROFILE_ENV, "").strip() or not os.path.lexists(path):
+        return {}
+    return load_manifest(Path(os.path.realpath(path.parent)) / MANIFEST_NAME)[0]["agents"]
+
+
+def legacy_detail(names: list[str], records: dict[str, Any], config_file: Path) -> str:
+    profiles = user_config_dir() / "profiles"
+    pinned = records[names[0]].get("pinnedConfig")
+    if not pinned or os.path.realpath(os.path.dirname(pinned)) != os.path.realpath(profiles):
+        pinned = str(profiles / config_file.name)
+    command = env_prefix({PROFILE_ENV: "", "OBSIDIAN_AGENT_CONFIG": pinned}) + shlex.join(["obsidian-second-brain", "connect", *names, "--remove"])
+    return (f"{', '.join(names)}: connected before profiles, recorded in {profiles / MANIFEST_NAME}; "
+            f"remove that connection first, then connect again: {command}")
 
 
 def manifest_path_for(config_file: Path) -> Path:
@@ -1331,6 +1352,9 @@ def build_plan(names: list[str], *, remove: bool, force: bool, python: str | Non
     unknown = [name for name in names if name not in by_name]
     if unknown:
         raise ConnectError("unknown-agent", f"unknown agent {', '.join(unknown)}; registered agents: {', '.join(by_name) or 'none'}. See docs/agents.md for generic MCP snippets.")
+    legacy = legacy_records(config_file)
+    if recorded := [name for name in names if name in legacy]:
+        raise ConnectError("legacy-connection", legacy_detail(recorded, legacy, config_file))
     manifest_path = manifest_path_for(config_file)
     manifest, manifest_error = load_manifest(manifest_path)
     if manifest_error:
@@ -1804,6 +1828,10 @@ def status(config_file: Path, home: Path | None = None) -> dict[str, Any]:
     for name, record in records.items():
         if name not in agents:
             agents[name] = _agent_status(None, record, home, probes)
+    legacy = legacy_records(config_file)
+    for name in agents.keys() & legacy.keys() - records.keys():
+        agents[name].update(state="manual-only",
+                            reasons=[{"code": "legacy-connection", "detail": legacy_detail([name], legacy, config_file)}])
     return {"manifest": {"path": str(manifest_path), "exists": os.path.isfile(manifest_path), "error": error,
                          "code": "manifest-invalid" if error else None},
             "agents": agents, "adapterErrors": adapter_errors, "skillsShadowed": skills_shadowed(home)}

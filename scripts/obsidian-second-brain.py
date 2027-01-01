@@ -648,9 +648,10 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
                      optional={"markdownItPy": markdown_it, "git": deps["git"]})]
 
     configured = _configured_vault(config) if config_error is None else None
+    # A refused profile keeps its own code wherever a broken config is reported.
+    invalid = None if config_error is None else config_error.partition(":")[0] if config_error.startswith("profile-") else "config-invalid"
     if vault is None:
-        profile_code = config_error.partition(":")[0] if config_error and config_error.startswith("profile-") else None
-        reason = profile_code or ("config-invalid" if config_error else "config-missing-no-vault" if not config_exists else "vault-null")
+        reason = invalid or ("config-missing-no-vault" if not config_exists else "vault-null")
         stages.append(_stage("vaultSelected", "blocked", reason, "no vault is selected", source=None))
     else:
         # Attribution only: an otherwise-invalid config can still select its vaultPath.
@@ -691,7 +692,7 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
         status, reason, detail = "ok", None, ("configured; the vault is synced outside the package and its state lives outside the vault"
                                               if sync_owner == "external" else "configured; the vault is local-only and its state lives outside the vault")
         if config_error:
-            status, reason, detail = "blocked", "config-invalid", "the selected config is invalid"
+            status, reason, detail = "blocked", invalid, "the selected config is invalid"
         elif configured is not None and configured != vault:
             status, reason, detail = "blocked", "config-selects-other-vault", "the config selects a different vault"
         elif not config_exists:
@@ -711,7 +712,7 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
         if obsidian_unsafe or _symlinked(obsidian / "plugins", plugin, plugin / "manifest.json", obsidian / "community-plugins.json"):
             status, reason, detail = "unknown", "obsidian-settings-unsafe", "Obsidian settings are symlinked or not a directory; setup refuses them"
         elif config_error:
-            status, reason, detail = "blocked", "config-invalid", "the selected config is invalid"
+            status, reason, detail = "blocked", invalid, "the selected config is invalid"
         elif configured is not None and configured != vault:
             status, reason, detail = "blocked", "config-selects-other-vault", "the config selects a different vault"
         elif problems := obsidian_git_diagnostics(vault):
@@ -760,7 +761,7 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
                        "obsidian-settings-unsafe" if obsidian_unsafe else
                        "wiki-not-directory" if vault is not None and os.path.exists(vault / "wiki") and not os.path.isdir(vault / "wiki") else
                        "git-missing" if not deps["git"] and not external_owner else
-                       "config-invalid" if config_error else
+                       invalid if config_error else
                        "config-selects-other-vault" if configured is not None and configured != vault else None)
     actions: list[dict[str, Any]] = []
     for code in ([first["reason"]] if first else []) + package_problems:
@@ -835,8 +836,8 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
         "spanReads": gated("spanReads"),
         "sectionReads": gated("sectionReads", (markdown_it, "markdown-it-missing")),
         "evidenceReport": gated("evidenceReport", (deps["pyyaml"], "pyyaml-missing"), (markdown_it, "markdown-it-missing")),
-        "reviewedWrites": gated("reviewedWrites", (config_error is None, "config-invalid"), (deps["pyyaml"], "pyyaml-missing")),
-        "sourceChecks": gated("sourceChecks", (config_error is None, "config-invalid"), (deps["pyyaml"], "pyyaml-missing"),
+        "reviewedWrites": gated("reviewedWrites", (config_error is None, invalid), (deps["pyyaml"], "pyyaml-missing")),
+        "sourceChecks": gated("sourceChecks", (config_error is None, invalid), (deps["pyyaml"], "pyyaml-missing"),
                               detail=None if deps["git"] else "source-history needs git; source-check does not",
                               limitations=[] if deps["git"] else ["git-missing"]),
         "semanticRerank": semantic,
@@ -957,10 +958,20 @@ def connect_state(config_file: Path) -> dict[str, Any]:
         # A blank profile counts as unset, so the reconnect does not pin the profile this run happens to use.
         return {PROFILE_ENV: "", "OBSIDIAN_AGENT_CONFIG": agent.get("pinnedConfig") or str(profile_config_path(DEFAULT_PROFILE))}
 
+    def repair(name: str, agent: dict[str, Any]) -> dict[str, Any]:
+        profile = agent.get("pinnedProfile")
+        if profile is not None and not os.path.isfile(agent["pinnedConfig"]):
+            # Reconnecting to the deleted profile is refused: offer the removal, which selects no profile.
+            return _action("reconnect-agent", f"Profile {profile}, which {name} is pinned to, does not exist: create it again with "
+                           f"`setup --profile {profile} --vault <vault> --configure --sync-owner <owner>` and reconnect, or preview "
+                           "removing the connection and apply its plan hash.", "doctor-and-stale-connections",
+                           [sys.executable, cli, "connect", name, "--remove"], doc=AGENTS_DOC, review=True,
+                           env={PROFILE_ENV: "", "OBSIDIAN_AGENT_CONFIG": str(profile_config_path(DEFAULT_PROFILE))})
+        return _action("reconnect-agent", f"Preview the reviewed reconnect for {name}; it repairs the stale wiring only after you apply its plan hash.",
+                       "doctor-and-stale-connections", reconnect(name, agent), doc=AGENTS_DOC, env=selection(agent), review=True)
+
     state["nextActions"] = [
-        _action("reconnect-agent", f"Preview the reviewed reconnect for {name}; it repairs the stale wiring only after you apply its plan hash.",
-                "doctor-and-stale-connections", reconnect(name, agent), doc=AGENTS_DOC, env=selection(agent), review=True)
-        for name, agent in state["agents"].items() if agent["state"] == "stale"
+        repair(name, agent) for name, agent in state["agents"].items() if agent["state"] == "stale"
     ] + [
         _action("reconnect-newer-package", f"A newer package than the one {name} runs is installed here; preview a reconnect with this install (advisory, nothing is broken).",
                 "doctor-and-stale-connections", reconnect(name, agent), doc=AGENTS_DOC, env=selection(agent), review=True)
