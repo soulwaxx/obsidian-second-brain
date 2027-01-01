@@ -1,11 +1,13 @@
 """Every reader and writer of ledger records refuses an ambiguous one (duplicate JSON keys)."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -136,7 +138,14 @@ class LedgerDecodingTests(unittest.TestCase):
     def test_readers_refuse_an_extremely_nested_record_and_keep_valid_peers(self):
         text = '{"x": ' + "[" * 120_000 + "]" * 120_000 + "}"
         self.write("claim-one", text)
-        self.assert_refused_everywhere(text.encode(), "nested too deeply")
+        # Python 3.14+ stops at the end of the thread's stack, whose size differs between builds on the
+        # main thread, and 3.12 stops at a fixed depth, which overruns a stack of 1 MiB. 8 MiB suits both.
+        previous = threading.stack_size(8 * 1024 * 1024)
+        try:
+            with ThreadPoolExecutor(1) as pool:
+                pool.submit(self.assert_refused_everywhere, text.encode(), "nested too deeply").result()
+        finally:
+            threading.stack_size(previous)
 
     def test_writers_refuse_an_ambiguous_draft(self):
         for variant, text in AMBIGUOUS.items():
