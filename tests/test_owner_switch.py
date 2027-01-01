@@ -695,6 +695,38 @@ class MovedVaultTests(Base):
         old_marker.write_text(old_marker.read_text().replace(str(self.old), str(self.root / "third")))
         self.refused("state-layout-mismatch")
 
+    def assert_moved(self, *args):
+        self.apply(*SWITCH, *args)
+        self.assertEqual((self.vault / ".git" / JOURNAL).read_bytes(), self.record)
+        self.assert_switched("first")
+
+    def test_moved_from_may_be_a_symlink_to_the_new_place(self):
+        self.move()
+        self.old.symlink_to(self.vault)
+        old_state = self.layout._root_for(str(self.old))
+        warnings = self.preview(*SWITCH)["plan"]["switch"]["warnings"]
+        self.assertTrue(any("no ownership record" in line and "--moved-from" in line for line in warnings), warnings)
+        self.assert_moved("--moved-from", str(self.old))
+        self.assertEqual([name for name in (JOURNAL, "vault.json") if (old_state / name).exists()], [])
+
+    def test_moved_from_may_differ_from_the_new_path_in_case_only(self):
+        self.vault = self.root / "VAULT"
+        self.old.rename(self.vault)
+        if not (self.root / "vault").exists():
+            self.skipTest("the file system is case-sensitive, so the old path is simply gone")
+        self.assert_moved("--moved-from", str(self.old))
+
+    def test_a_missing_configured_path_without_a_recorded_index_may_only_be_unmounted(self):
+        self.old.rename(self.root / "unmounted")
+        self.vault = self.root / "another"
+        subprocess.run(["git", "init", "-q", str(self.vault)], env=self.env, check=True)
+        (self.vault / "wiki").mkdir()
+        (self.vault / "wiki/index.md").write_text("# Another vault\n")
+        self.refused("moved-from-unproven", *SWITCH)
+        self.assertTrue((self.state(self.old) / "vault.json").is_file())
+        warnings = self.preview(*SWITCH, "--moved-from", str(self.old))["plan"]["switch"]["warnings"]
+        self.assertTrue(any("unchanged" in line and str(self.old) in line for line in warnings), warnings)
+
     def test_doctor_points_an_orphaned_state_at_the_flag(self):
         self.move()
         self.config.write_text(json.dumps({**self.config_value(), "vaultPath": str(self.vault)}))

@@ -69,20 +69,52 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _marker(vault: Path | str) -> tuple[str, bytes] | None:
+def _old_root(old: str) -> Path:
+    """The state directory of the path text the vault had; that path may lead elsewhere by now."""
+    return state_layout._root_for(old)
+
+
+def _marker(vault: Path | str, old: bool = False) -> tuple[str, bytes] | None:
     """``(owner, bytes)`` of the validated marker of ``vault``'s path, None without one."""
-    root = state_layout.external_root(vault)
-    value = state_layout._read_marker(root, state_layout.vault_realpath(vault))
+    real = str(vault) if old else state_layout.vault_realpath(vault)
+    root = _old_root(real)
+    value = state_layout._read_marker(root, real)
     if value is None:
         return None
     return value["syncOwner"], _read_regular(root / state_layout.MARKER_NAME, "state marker")
+
+
+def _recorded_here(vault: Path, root: Path) -> bool:
+    """Whether an index that ``root`` records is in this vault unchanged: the evidence that the vault was moved.
+
+    The record a switch renamed aside counts too, so an interrupted switch can be resumed.
+    """
+    try:
+        names = os.listdir(root)
+    except FileNotFoundError:
+        return False
+    for name in names:
+        if name != JOURNAL_NAME and not (name.startswith("okf-index-ownership.retired-") and name.endswith(".json")):
+            continue
+        try:
+            for relative, entry in json.loads(_read_regular(root / name, "state journal"))["entries"].items():
+                if not relative.startswith("wiki/") or ".." in relative.split("/"):
+                    continue
+                data = _read_regular(vault / relative, "index")
+                if data is not None and _sha(data) == entry["after"]:
+                    return True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return False
 
 
 def moved_source(vault: Path, configured: str | None, moved_from: str | None) -> str | None:
     """The path this vault had before it was moved, or None.
 
     It comes from ``--moved-from``, else from a config ``vaultPath`` that no longer exists; never from the other
-    state directories. Without ``--moved-from`` a path with no state is not treated as a move.
+    state directories. Without ``--moved-from`` a path with no state is not treated as a move, and state is taken
+    over only if an index it records is here: a missing path may just be unmounted. ``--moved-from`` may name a
+    path that now leads to this vault (a symlink, or a change of case) when its own state folder has a marker.
     """
     if moved_from is None:
         if not isinstance(configured, str) or not configured.strip():
@@ -92,16 +124,20 @@ def moved_source(vault: Path, configured: str | None, moved_from: str | None) ->
             return None
         except FileNotFoundError:
             pass
-    old = os.path.abspath(os.path.expanduser(moved_from if moved_from is not None else configured))
-    old = os.path.join(os.path.realpath(os.path.dirname(old)), os.path.basename(old))
+    raw = os.path.abspath(os.path.expanduser(moved_from if moved_from is not None else configured))
+    old = os.path.join(os.path.realpath(os.path.dirname(raw)), os.path.basename(raw))
+    # The marker is keyed by the path's text at the time, which a parent that became a symlink no longer shows.
+    old = next((path for path in (old, raw) if path != str(vault) and _marker(path, old=True)), old)
     try:
         same = old == str(vault) or os.path.samefile(old, vault)
     except (FileNotFoundError, NotADirectoryError):
         same = False
     if same:
-        if moved_from is not None:
+        if moved_from is None:
+            return None
+        if old == str(vault) or not _marker(old, old=True):
             raise NamedError("moved-from-invalid", f"--moved-from {old} is this vault; omit it")
-        return None
+        return old
     for name in ("wiki", ".obsidian"):
         try:
             os.lstat(os.path.join(old, name))
@@ -109,11 +145,17 @@ def moved_source(vault: Path, configured: str | None, moved_from: str | None) ->
             continue
         raise NamedError("moved-from-still-exists", f"{old} still holds a vault ({name} exists), so {vault} is a copy, "
                          "not a moved vault; nothing was changed")
-    if _marker(old) is None and _marker(vault) is None:
+    root = _old_root(old)
+    if _marker(old, old=True) is None and _marker(vault) is None:
         if moved_from is None:
             return None
         raise NamedError("moved-from-no-state", f"neither {old} nor {vault} has an owner marker "
-                         f"({state_layout.external_root(old) / state_layout.MARKER_NAME} does not exist); nothing was changed")
+                         f"({root / state_layout.MARKER_NAME} does not exist); nothing was changed")
+    if (moved_from is None and (_marker(old, old=True) or os.path.lexists(root / JOURNAL_NAME))
+            and not _recorded_here(vault, root)):
+        raise NamedError("moved-from-unproven", f"the configured vault path {old} does not exist and no index recorded "
+                         f"for it is unchanged in {vault}, so it may only be unmounted, not moved; nothing was changed. "
+                         f"Mount it, or if the vault really was moved here, preview again with --moved-from {old}")
     return old
 
 
@@ -186,7 +228,7 @@ def _holds_state(path: Path) -> bool:
 
 def lifecycle_directories(vault: Path, old: str | None) -> list[Path]:
     """Every place that can hold unfinished work: both state directories (old and new path) and ``.vault-meta``."""
-    roots = [state_layout.external_root(vault)] + ([state_layout.external_root(old)] if old else [])
+    roots = [state_layout.external_root(vault)] + ([_old_root(old)] if old else [])
     return [root / "lifecycle" for root in roots] + [vault / ".vault-meta" / "lifecycle"]
 
 
@@ -259,8 +301,8 @@ def writer_locks(vault: Path, old: str | None):
                 held.enter_context(locked(life / "batches/writer.lock"))
             if os.path.isdir(life):
                 held.enter_context(locked(life / "finalize.lock"))
-        for path in [vault] + ([old] if old else []):
-            root = state_layout.external_root(path)
+        for life in lifecycle[:-1]:
+            root = life.parent
             if os.path.isdir(root):
                 fd = os.open(root / LOCK_NAME, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
                 held.callback(os.close, fd)
@@ -319,11 +361,11 @@ def switch_plan(vault: Path, config: Path, *, stored: str | None, old: str | Non
     check_unfinished(vault, old)
     root = state_layout.external_root(vault)
     new_marker = _marker(vault)
-    old_root = state_layout.external_root(old) if old else None
-    old_marker = _marker(old) if old else None
+    old_root = _old_root(old) if old else None
+    old_marker = _marker(old, old=True) if old else None
 
     source_path, source = root / JOURNAL_NAME, _read_regular(root / JOURNAL_NAME, "state journal")
-    relocate = None
+    relocate, old_journal = None, None
     if old:
         old_journal = _read_regular(old_root / JOURNAL_NAME, "state journal")
         if new_marker and old_marker and new_marker[0] != old_marker[0]:
@@ -414,4 +456,11 @@ def switch_plan(vault: Path, config: Path, *, stored: str | None, old: str | Non
                      "Desktop & Documents, or a Drive or Dropbox mirror folder).",
                      *_other_configs(vault, config, old)],
     }
+    if source is None and existing is None and any((vault / "wiki").rglob("index.md")):
+        switch["warnings"].append(
+            "no ownership record was found, although the wiki has index pages: the package will not treat them as its "
+            "own (see index-adopt). If this vault was moved, preview again with --moved-from <previous path>")
+    if old and (old_marker or old_journal is not None) and not _recorded_here(vault, old_root):
+        switch["warnings"].append(f"no index recorded for {old} was found unchanged in {vault}; check that this really "
+                                  "is that vault, moved")
     return {"switch": switch, "writes": writes, "directories": directories}
