@@ -911,6 +911,17 @@ def _relocate(relocate: dict, vault: Path, created_files: list, created_dirs: li
             _retire(old_root / name, sha, retired)
 
 
+def _fsync_published(paths: list, new_directories: list[Path]) -> None:
+    """fsync these files, their directories and the parents of the new directories."""
+    files = [Path(path) for path in dict.fromkeys(paths) if path and os.path.lexists(path)]
+    for path in [*files, *dict.fromkeys(item.parent for item in [*files, *new_directories])]:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
 def _retire(path: Path, sha256: str, retired: list) -> None:
     """Rename a reviewed state file aside; nothing reads it under its new name, and rollback renames it back."""
     parent_fd = state_layout._open_chain(path.parent, False)
@@ -1087,6 +1098,10 @@ def _apply_plan(plan: dict) -> dict:
         if switch:
             owner_switch.verify_exclusions(Path(plan["vault"]))
             # The owner marker goes last: until then config and marker disagree and every writer refuses.
+            # Before it does, what replaces the state is made durable, so a power loss cannot lose both.
+            records = switch["ownershipRecord"]
+            _fsync_published([switch["config"], records["destination"]["path"], records.get("backup"),
+                              *(item["path"] for item in plan["writes"])], [item[3] for item in created_dirs])
             root = Path(switch["stateDirectory"])
             record = switch["ownershipRecord"]["source"]
             relocated = switch["relocate"] or {}

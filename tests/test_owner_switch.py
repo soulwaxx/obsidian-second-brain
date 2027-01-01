@@ -492,6 +492,29 @@ class RecordTests(Base):
         command = re.search(r"`(mv [^`]+)`", error).group(1)
         subprocess.run(shlex.split(command), check=True)
 
+    def test_what_replaces_the_state_is_synced_to_disk_before_it_is_retired(self):
+        self.destination.write_bytes(OTHER_RECORD)
+        plan = self.bootstrap.plan_for(self.vault, self.config, configure=True, sync_owner="obsidian-git",
+                                       replace_record=True)
+        synced, at_retirement = set(), []
+        real_fsync, real_retire = os.fsync, self.bootstrap._retire
+
+        def fsync(fd):
+            synced.add(os.fstat(fd).st_ino)
+            real_fsync(fd)
+
+        def retire(*args):
+            at_retirement.append(set(synced))
+            real_retire(*args)
+
+        with mock.patch.object(os, "fsync", fsync), mock.patch.object(self.bootstrap, "_retire", retire):
+            self.bootstrap.apply_plan(plan)
+        backup = next(self.state().glob("okf-index-ownership.replaced-*.json"))
+        published = [self.config, self.destination, backup]
+        missing = [str(path) for path in [*published, *(path.parent for path in published)]
+                   if path.stat().st_ino not in at_retirement[0]]
+        self.assertEqual(missing, [])
+
     def test_a_half_saved_record_is_not_taken_for_no_record(self):
         saved = f".{JOURNAL}.0123.old"
         (self.state() / JOURNAL).rename(self.state() / saved)
