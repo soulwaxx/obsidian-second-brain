@@ -166,10 +166,10 @@ version-control owner.
 The default config is `~/.config/obsidian-second-brain/properties.json`.
 `OBSIDIAN_AGENT_CONFIG` selects another file; `OBSIDIAN_VAULT_PATH` selects a
 vault for other invocations. Setup always uses its explicit `--vault`, selects
-the config only through `OBSIDIAN_AGENT_CONFIG`, and never silently retargets a
-config pointing to a different vault. Re-preview when inspected files change.
-Add `--json` for machine-readable plans; each result also reports the
-readiness stage and next safe step without running it.
+the config only through `OBSIDIAN_AGENT_CONFIG` or a profile (below), and never
+silently retargets a config pointing to a different vault. Re-preview when
+inspected files change. Add `--json` for machine-readable plans; each result
+also reports the readiness stage and next safe step without running it.
 
 For more than one vault, name each config as a profile: `profiles/<name>.json`
 beside the default, created with `setup --profile <name> ... --configure` and

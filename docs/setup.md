@@ -499,11 +499,12 @@ actions after the step (never executed). Failures report `stale-plan` or
 `OBSIDIAN_VAULT_PATH` selection. The lower-level
 `python3 "$PLUGIN_DIR/scripts/bootstrap-vault.py"` remains supported: with the
 same `--vault`, `--configure`, and `--apply --confirm` arguments (it has no
-`--json`) and the same `OBSIDIAN_AGENT_CONFIG`, it produces identical plans and
-hashes.
+`--json` or `--profile`) and the same `OBSIDIAN_AGENT_CONFIG` or
+`OBSIDIAN_AGENT_PROFILE`, it produces identical plans and hashes.
 
-Keep the variables in the same shell. Set `OBSIDIAN_AGENT_CONFIG` before preview
-if selecting a non-default integration config. Do not guess or retarget a
+Keep the variables in the same shell. To select a non-default integration config,
+set `OBSIDIAN_AGENT_CONFIG` before preview or use a
+[profile](#named-vault-profiles). Do not guess or retarget a
 config that points to a different vault.
 
 ## 2. Scaffold a new wiki
@@ -1653,8 +1654,9 @@ The plugin also starts the read-only MCP server from its own install root
 so Claude lists `wiki_search`, `wiki_catalog`, `wiki_outline`, `wiki_read`, and `wiki_doctor`
 (as `mcp__plugin_obsidian-second-brain_obsidian-wiki__*`) without configuration,
 and the wiki skills and `wiki-vault` agent prefer them. It reads the same
-`OBSIDIAN_AGENT_CONFIG`/`OBSIDIAN_VAULT_PATH` selection and `PYTHON` (default
-`python3`) as the rest of the package, so no extra setting is needed. Toggle the
+config and vault [selection](#selected-config-and-repair) and
+[Python choice](#which-python-runs) as the rest of the package, so no extra
+setting is needed. Toggle the
 server off in `/mcp` if you do not want it; the skills then use the CLI procedure
 above. It adds no write tools: page changes still use Claude's file tools with
 the lifecycle hooks.
@@ -1689,7 +1691,8 @@ passes the resolved vault/config to the specialist, and explicitly requests
 the entry point then waits for its completion notification, and a write's
 finalization completes at the parent session's Stop.
 The specialist verifies the selection before reading or writing; config discovery
-must honor `OBSIDIAN_AGENT_CONFIG` rather than opening the default path by hand.
+must honor a selected profile or `OBSIDIAN_AGENT_CONFIG` rather than opening the
+default path by hand.
 Pending work still defers while background tasks or session crons run; the hooks
 do not infer abandonment or recover another writer. With no content or retrieval
 obligation, that background-task check is read-only and does not block Stop.
