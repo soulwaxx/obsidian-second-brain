@@ -17,7 +17,7 @@ import subprocess
 import sys
 
 from module_loading import load_source
-from wiki_lifecycle import (GIT_SCOPES, _git_ignore_record, git_worktree, locked, visible_outputs)
+from wiki_lifecycle import (GIT_SCOPES, _git_ignore_record, git_worktree, locked, secure_dir, visible_outputs)
 from config_contract import (DEFAULT_PROFILE, EXTERNAL_SYNC_OWNERS as EXTERNAL_OWNERS, PROFILE_NAME, env_prefix,
                              load_config, profile_config_path, selection_env, sync_settings, user_config_dir,
                              with_expanded_vault)
@@ -177,6 +177,13 @@ def verify_exclusions(vault: Path) -> None:
                          f"{', '.join(visible[:5])}; fix the ignore rules and preview again")
 
 
+def _holds_state(path: Path) -> bool:
+    """False for lock files, temporary files and folders holding only those: writer_locks creates some itself."""
+    if path.is_dir() and not path.is_symlink():
+        return any(_holds_state(child) for child in path.iterdir())
+    return not path.name.endswith((".lock", ".tmp"))
+
+
 def lifecycle_directories(vault: Path, old: str | None) -> list[Path]:
     """Every place that can hold unfinished work: both state directories (old and new path) and ``.vault-meta``."""
     roots = [state_layout.external_root(vault)] + ([state_layout.external_root(old)] if old else [])
@@ -237,9 +244,17 @@ def check_unfinished(vault: Path, old: str | None) -> None:
 
 @contextlib.contextmanager
 def writer_locks(vault: Path, old: str | None):
-    """Hold batch apply's and the lifecycle's locks wherever they exist, then the state journal locks."""
+    """Hold batch apply's and the lifecycle's locks, then the state journal locks.
+
+    The state directories' lock folders are made first: a writer could otherwise create one and take a lock nobody
+    holds. Nothing is made in the vault, so a lock under ``.vault-meta`` is held only where its folder exists (no
+    writer uses it before the marker is retired).
+    """
     with contextlib.ExitStack() as held:
-        for life in lifecycle_directories(vault, old):
+        lifecycle = lifecycle_directories(vault, old)
+        for life in lifecycle[:-1]:  # the last one is in the vault
+            os.close(secure_dir(life / "batches", create=True))
+        for life in lifecycle:
             if os.path.isdir(life / "batches"):
                 held.enter_context(locked(life / "batches/writer.lock"))
             if os.path.isdir(life):
@@ -372,7 +387,7 @@ def switch_plan(vault: Path, config: Path, *, stored: str | None, old: str | Non
         retire.append(str(root / state_layout.MARKER_NAME))
     try:
         kept = sorted(name for name in os.listdir(root)
-                      if name not in {JOURNAL_NAME, state_layout.MARKER_NAME} and not name.endswith((".lock", ".tmp")))
+                      if name not in {JOURNAL_NAME, state_layout.MARKER_NAME} and _holds_state(root / name))
     except FileNotFoundError:
         kept = []
     build = [interpreter, str(Path(__file__).resolve().with_name("obsidian-second-brain.py")), "build",

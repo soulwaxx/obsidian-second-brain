@@ -4,14 +4,20 @@
 Everything runs under a temporary HOME, XDG_STATE_HOME and OBSIDIAN_AGENT_CONFIG. The tests create repositories
 and commit; the product must only query Git.
 """
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -44,6 +50,34 @@ sys.argv = sys.argv[1:]
 sys.path.insert(0, os.path.dirname(script))
 runpy.run_path(script, run_name="__main__")
 """
+# Runs bootstrap-vault.py and stops it before it publishes the config, holding its locks, until $HELD is removed.
+PAUSE_DRIVER = """
+import os, runpy, sys, time
+held, replace = os.environ["HELD"], os.replace
+def paused(source, target, **kwargs):
+    if target == "properties.json":
+        open(held + ".reached", "w").close()
+        while os.path.exists(held):
+            time.sleep(0.05)
+    return replace(source, target, **kwargs)
+os.replace = paused
+script = sys.argv[1]
+sys.argv = sys.argv[1:]
+sys.path.insert(0, os.path.dirname(script))
+runpy.run_path(script, run_name="__main__")
+"""
+# A sitecustomize that records each process about to wait for a lock.
+LOCK_PROBE = """
+import fcntl, os
+_flock, waiting = fcntl.flock, os.environ.get("WAITING")
+def flock(fd, operation):
+    if waiting and operation == fcntl.LOCK_EX:
+        open(os.path.join(waiting, str(os.getpid())), "w").close()
+    return _flock(fd, operation)
+fcntl.flock = flock
+"""
+MIDDLEWARE = ROOT / "skills/wiki/scripts/okf_mw"
+LIFECYCLE = SCRIPTS / "wiki_lifecycle.py"
 READ_ONLY_GIT = {"rev-parse", "ls-files", "check-ignore", "status", "version", "--version", "diff", "show", "cat-file",
                  "ls-tree", "log"}
 
@@ -335,6 +369,114 @@ class SwitchTests(Base):
             commands.append(words[0])
         self.assertTrue(commands)
         self.assertEqual(set(commands) - READ_ONLY_GIT, set(), log.read_text())
+
+
+class ConcurrentWriteTests(Base):
+    """Writers that chose their state folder before the switch and got its lock only after it."""
+
+    def during_a_switch(self, waiters):
+        """Start ``{name: (argv, stdin)}`` while a switch holds its locks; return their results once it is done."""
+        held, waiting, probe = self.root / "held", self.root / "waiting", self.root / "probe"
+        for folder in (waiting, probe):
+            folder.mkdir()
+        (probe / "sitecustomize.py").write_text(LOCK_PROBE)
+        (self.root / "pause.py").write_text(PAUSE_DRIVER)
+        held.write_text("")
+        plan_hash = self.preview(*SWITCH)["planHash"]
+        switch = subprocess.Popen(
+            [sys.executable, str(self.root / "pause.py"), str(BOOTSTRAP), "--vault", str(self.vault), *SWITCH,
+             "--apply", "--confirm", plan_hash], env={**self.env, "HELD": str(held)}, cwd=self.root,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        started = {}
+        try:
+            self.wait_for(lambda: Path(f"{held}.reached").exists() or switch.poll() is not None)
+            self.assertIsNone(switch.poll(), "the switch ended before it could be paused")
+            environment = {**self.env, "PYTHONPATH": str(probe), "WAITING": str(waiting)}
+            for name, (argv, text) in waiters.items():
+                process = subprocess.Popen([str(item) for item in argv], env=environment, cwd=self.root, text=True,
+                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                process.stdin.write(text or "")
+                process.stdin.close()
+                process.stdin = None
+                started[name] = process
+            self.wait_for(lambda: len(list(waiting.iterdir())) >= len(waiters))
+            time.sleep(0.5)
+        finally:
+            held.unlink()
+        output = switch.communicate(timeout=60)
+        self.assertEqual(switch.returncode, 0, output)
+        results = {}
+        for name, process in started.items():
+            stdout, stderr = process.communicate(timeout=60)
+            results[name] = (process.returncode, stdout, stderr)
+        return results
+
+    def wait_for(self, condition):
+        deadline = time.monotonic() + 45
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, "nothing reached the lock")
+            time.sleep(0.05)
+
+    def lifecycle_files(self):
+        life = self.state() / "lifecycle"
+        return {path.name: path.read_bytes() for path in life.rglob("*")
+                if path.is_file() and not path.name.endswith(".lock")}
+
+    def prewrite(self):
+        return ([shutil.which("bash"), HOOK, "prewrite"],
+                json.dumps(self.write_event(self.vault / "wiki/late.md")[1]))
+
+    def assert_denied(self, result):
+        code, stdout, stderr = result
+        self.assertEqual(code, 0, stderr)
+        self.assertTrue(stdout.strip(), "the write was allowed, into the retired state folder")
+        reason = json.loads(stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("changed while this command waited", reason)
+
+    def test_writes_waiting_during_the_switch_are_refused(self):
+        self.start_external()
+        page = self.vault / "wiki/first.md"
+        before = self.lifecycle_files()
+        base = [sys.executable, LIFECYCLE]
+        batch = load_source("osb_owner_switch_batch", str(SCRIPTS / "wiki_batch.py"))
+        bundle = {"version": 1, "operations": [{"path": "wiki/batched.md", "expectedHash": None,
+                                                "content": "---\ntype: note\n---\n\n# Batched\n"}]}
+        plan_hash = batch.inspect(self.vault, bundle, self.config)["planHash"]
+        apply_batch = ("import json, pathlib, sys; sys.path.insert(0, sys.argv[1]); import wiki_batch\n"
+                       "wiki_batch.apply(pathlib.Path(sys.argv[2]), json.loads(sys.argv[3]), "
+                       "pathlib.Path(sys.argv[4]), sys.argv[5])")
+        results = self.during_a_switch({
+            "prewrite": self.prewrite(),
+            "record": ([*base, "record", "--vault", self.vault, "--cwd", self.vault, "--path", page,
+                        "--validator", MIDDLEWARE / "validate.py"], None),
+            "snapshot": ([*base, "snapshot", "--vault", self.vault, "--owner", "claude:late"], None),
+            "stop": ([shutil.which("bash"), HOOK, "stop"], json.dumps({"session_id": "first"})),
+            "sync": ([sys.executable, MIDDLEWARE / "sync.py", self.vault], None),
+            "batch": ([sys.executable, "-c", apply_batch, SCRIPTS, self.vault, json.dumps(bundle), self.config,
+                       plan_hash], None),
+        })
+        self.assert_denied(results["prewrite"])
+        for name in ("record", "snapshot"):
+            code, _, stderr = results[name]
+            self.assertEqual(code, 1, name)
+            self.assertIn("changed while this command waited", stderr, name)
+        self.assertIn("changed while this command waited", results["stop"][1], results["stop"])
+        self.assertNotEqual(results["sync"][0], 0, results["sync"])
+        self.assertIn("changed while this command waited", results["sync"][1] + results["sync"][2])
+        self.assertNotEqual(results["batch"][0], 0, results["batch"])
+        self.assertIn("changed while this command waited", results["batch"][2])
+        self.assertFalse((self.vault / "wiki/batched.md").exists())
+        self.assertEqual(self.lifecycle_files(), before, "nothing was written to the retired folder")
+        self.assert_switched("first")
+        self.hook_write("after")
+
+    def test_a_write_is_refused_when_no_lifecycle_folder_existed_yet(self):
+        self.start_external(write=False)
+        self.assertFalse((self.state() / "lifecycle").exists())
+        results = self.during_a_switch({"prewrite": self.prewrite()})
+        self.assert_denied(results["prewrite"])
+        self.assertEqual(self.lifecycle_files(), {})
+        self.assertFalse((self.vault / ".vault-meta/lifecycle").exists())
 
 
 class RecordTests(Base):

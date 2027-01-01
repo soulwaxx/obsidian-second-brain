@@ -552,11 +552,14 @@ def _locked(vault: Path):
         def __enter__(self):
             if LIFECYCLE.scope_not_ignored(vault, "lifecycle"):
                 raise BatchError("batch journal state is not safely Git-excluded; check doctor diagnostics")
-            parent = LIFECYCLE.secure_dir(_journal_dir(vault, True))
+            directory = _journal_dir(vault, True)
+            parent = LIFECYCLE.secure_dir(directory)
             try:
                 self.fd = os.open("writer.lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=parent)
                 try:
                     fcntl.flock(self.fd, fcntl.LOCK_EX)
+                    if _batches_path(vault) != directory:  # a sync.owner switch moved the state while this waited
+                        raise BatchError(LIFECYCLE.SWITCHED)
                     # Only the lock holder calls atomic_json here. A hard exit
                     # before rename leaves an unpublished temp, never a journal.
                     for name in os.listdir(parent):

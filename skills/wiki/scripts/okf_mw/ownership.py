@@ -173,6 +173,7 @@ def ensure_git_metadata_safe(root):
 @contextlib.contextmanager
 def locked(root):
     """Serialize journal operations using a no-follow lock in Git metadata."""
+    external = _external(root)
     context = _git_context(root)
     if context is None:
         yield None
@@ -194,6 +195,10 @@ def locked(root):
             if not stat.S_ISREG(opened_lock.st_mode):
                 raise OSError('ownership lock is not a regular file')
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            # A sync.owner switch holds this lock while it moves the journal out of the state directory.
+            if _external(root) != external or external and state_layout_refusal(root):
+                raise OSError("the vault's state layout or sync.owner changed while this command waited for its "
+                              "lock; nothing was written, run it again")
             public_lock = os.stat(LOCK_NAME, dir_fd=dir_fd, follow_symlinks=False)
             if (public_lock.st_dev, public_lock.st_ino) != (opened_lock.st_dev, opened_lock.st_ino):
                 raise OSError('ownership lock path changed while being acquired')
