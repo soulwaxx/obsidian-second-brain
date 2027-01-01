@@ -191,6 +191,16 @@ sync_owner=${fields[10]}
 # The --sync-owner of the reviewed setup that clears a state-layout-missing/-unexpected disagreement (else empty).
 state_fix_owner=${fields[11]}
 [ -z "$config_error" ] || echo "wiki lifecycle: $config_error; retaining explicit vault boundary" >&2
+# Removed 3.x keys are deleted only by the reviewed setup the error names, which first checks for unfinished work;
+# every other invalid config is repaired by an approved edit of the selected file.
+config_remedy='only the selected config file may be repaired before wiki writes'
+removed_key_hint=
+case "$config_error" in
+*'preview its removal with:'*)
+  removed_key_hint="Do not edit $properties by hand. Run the preview command in the error, show the user its changes, and apply it with \`--apply --confirm <planHash>\` only after they approve."
+  config_remedy=$removed_key_hint
+  ;;
+esac
 
 feature_enabled() {
   [ -z "$config_error" ] || return 1
@@ -210,7 +220,7 @@ if [ "$cmd" = prewrite ] && [ -n "$config_error" ] && [ "${config_error#state-la
   case ${fields[0]} in Edit | MultiEdit | NotebookEdit | Write) ;; '') exit 2 ;; *) exit 0 ;; esac
   [ -n "${fields[1]}" ] || exit 2
   hook_json unknown-vault-write "$properties" "${fields[1]}" "$(pwd -P)" \
-    || hook_json deny "Obsidian configuration is invalid ($config_error); only the selected config file may be repaired before wiki writes"
+    || hook_json deny "Obsidian configuration is invalid ($config_error); $config_remedy"
   exit 0
 fi
 vault=$(canonical_dir "${OBSIDIAN_VAULT_PATH:-}") || exit 0
@@ -404,7 +414,7 @@ PY
       if [ "$state_layout_error" = 1 ]; then
         deny_prewrite "Obsidian state layout disagrees with sync.owner ($config_error); wiki writes are refused: $state_repair_hint"
       else
-        deny_prewrite "Obsidian configuration is invalid ($config_error); only the selected config file may be repaired before wiki writes"
+        deny_prewrite "Obsidian configuration is invalid ($config_error); $config_remedy"
       fi
       exit 0
     fi
@@ -447,6 +457,8 @@ start)
     printf 'Obsidian integration configuration needs repair: %s\n' "$config_error"
     if [ "$state_layout_error" = 1 ]; then
       printf 'Stop wiki writes. The vault state layout and sync.owner disagree: %s.\n' "$state_repair_hint"
+    elif [ -n "$removed_key_hint" ]; then
+      printf 'Stop wiki writes. %s\n' "$removed_key_hint"
     else
       printf 'Stop wiki writes. Propose the exact minimal change to the selected integration config, preserve unrelated fields, and obtain explicit approval for those changes. Edit only that config; revalidate it in this session before resuming. Do not reset settings.\n'
     fi

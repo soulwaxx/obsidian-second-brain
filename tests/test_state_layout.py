@@ -757,6 +757,25 @@ class HookRepairTextTests(Base):
         self.assertNotIn("setup --vault", start)
         self.assertIn("inspect the state directory", start)
 
+    def test_removed_keys_never_offer_a_manual_config_edit(self):
+        """Only reviewed setup checks for unfinished work, so neither start nor a deny may suggest editing the config."""
+        self.config.write_text(json.dumps({"vaultPath": str(self.vault), "features": {"toc": None}}))
+        self.env["OBSIDIAN_AGENT_CONFIG"] = str(self.config)
+        start = self.hook("start", {"session_id": "sess", "source": "startup"}).stdout
+        hint = f"Do not edit {self.config} by hand. Run the preview command in the error"
+        self.assertIn("preview its removal with:", start)
+        self.assertIn(hint, start)
+        self.assertNotIn("Propose the exact minimal change", start)
+        (self.vault / ".obsidian").mkdir()
+        self.config.write_text(json.dumps({"features": {"toc": None}}))  # no vaultPath: the other deny path
+        unknown = self.hook("prewrite", self.prewrite_event(self.vault / "wiki/x.md")).stdout
+        self.config.write_text(json.dumps({"vaultPath": str(self.vault), "features": {"toc": None}}))
+        known = self.hook("prewrite", self.prewrite_event(self.vault / "wiki/x.md")).stdout
+        for denied in (unknown, known):
+            reason = json.loads(denied)["hookSpecificOutput"]["permissionDecisionReason"]
+            self.assertIn(hint, reason)
+            self.assertNotIn("may be repaired", reason)
+
     def test_other_config_errors_keep_the_config_repair_text(self):
         self.config.write_text(json.dumps({"vaultPath": str(self.vault), "features": "oops"}))
         self.env["OBSIDIAN_AGENT_CONFIG"] = str(self.config)

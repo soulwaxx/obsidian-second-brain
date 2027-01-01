@@ -44,3 +44,10 @@ or ask for approval again. A changed diagnostic is a new proposal and requires
 its own exact approval. Revalidate the effective config and vault boundary in
 the same session before resuming wiki work. If the vault/config selection is
 ambiguous, ask; do not guess.
+
+**Removed 3.x keys are the exception.** When the diagnostic says
+`features.autoCommit` or `features.toc` has been removed and names the command to
+preview the removal, do not edit the config by hand. Run that preview, show the
+user its changes, and apply it with `--apply --confirm <planHash>` only after
+they approve. Setup refuses while wiki work is unfinished; a manual edit would
+skip that check.

@@ -257,6 +257,7 @@ for feature in autoCommit toc; do
   head_before=$(git -C "$vault" rev-parse HEAD)
   result=$(cd "$caller" && jq -nc --arg p "$vault/wiki/topic/removed.md" --arg session "$TEST_SESSION" '{session_id:$session,tool_use_id:"removed",tool_name:"Write",tool_input:{file_path:$p}}' | OBSIDIAN_AGENT_CONFIG=$properties OBSIDIAN_VAULT_PATH=$vault WIKI_MIDDLEWARE_DIR=$middleware bash "$hook" prewrite)
   printf '%s' "$result" | grep -F 'deny' >/dev/null
+  printf '%s' "$result" | grep -F "Do not edit $properties by hand" >/dev/null
   [ ! -e "$vault/wiki/topic/removed.md" ]
   [ "$(git -C "$vault" diff --cached --name-only)" = "$staged_before" ]
   [ "$(git -C "$vault" rev-parse HEAD)" = "$head_before" ]
