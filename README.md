@@ -193,8 +193,9 @@ run.
 For `external` and `none`, setup runs a filesystem probe in the vault first,
 records a state marker, and never writes `.vault-meta`, `.gitignore` or
 `.obsidian`. `doctor` adds a `sync` section and advisories (orphaned state,
-Drive conflict copies, online-only pages). Switching from `obsidian-git` is
-supported; going back is not supported. Use one config per vault, selected
+Drive conflict copies, online-only pages). You can switch between all three;
+[going back to `obsidian-git`](docs/setup.md#switching-back-to-obsidian-git) needs
+a Git worktree outside a cloud-synced folder. Use one config per vault, selected
 with a [profile](docs/setup.md#named-vault-profiles) or
 `OBSIDIAN_AGENT_CONFIG`. The walkthrough, recovery and limitations are in
 [Choosing a sync owner](docs/setup.md#choosing-a-sync-owner).

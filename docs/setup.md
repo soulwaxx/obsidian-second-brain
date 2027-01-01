@@ -172,13 +172,88 @@ the same JSON. Default `doctor`, Pi `wiki_doctor` and the MCP tool never run it.
   doctor reports them as `legacy-vault-meta-present` and the owner may delete them.
 - `external` and `none` can be switched in either direction; the marker's
   `syncOwner` is replaced atomically.
-- Switching back to `obsidian-git` is not supported; it is refused with
-  `sync-owner-downgrade-unsupported` and nothing is changed.
+- `external` or `none` back to `obsidian-git`: see
+  [Switching back to `obsidian-git`](#switching-back-to-obsidian-git).
+
+### Switching back to `obsidian-git`
+
+The vault must already be in a Git worktree that you created, outside a
+cloud-synced folder, with Obsidian Git installed and enabled. Then preview and
+apply by plan hash:
+
+```sh
+obsidian-second-brain setup --vault "$VAULT" --configure --sync-owner obsidian-git
+```
+
+Add `--profile <name>` to switch that profile's config. Only package state moves.
+Setup never runs `git init`, adds, commits or moves the vault; it only queries Git.
+
+The preview shows:
+
+- the `sync.owner` change in the config;
+- the generated-index ownership record to copy from the state folder back to where
+  `ownership.py` keeps it (`.git/okf-index-ownership.json` for a worktree root,
+  else `<vault>/.vault-meta/okf-index-ownership.json`), with the path, SHA-256 and
+  entries of both;
+- the `.gitignore` lines, and the Obsidian Git settings when it has none;
+- the files it renames aside in the state folder (the ownership record, then the
+  owner marker `vault.json`), and what stays there: batch history, checkpoints and
+  caches, which `obsidian-git` mode does not read. Nothing there is deleted;
+- the command that rebuilds the search index afterwards (`build`). Caches are not
+  copied;
+- a warning for the default config or another profile that also selects this vault
+  with `external` or `none`. Change its `sync.owner` too, or its writes are refused.
+
+If the vault already holds a different ownership record, usually the one left
+from before you switched away, the preview refuses with
+`ownership-journal-conflict` and shows both. Preview again with
+`--replace-ownership-record` to replace it with the state folder's record. The old
+one is backed up in the state folder
+(`okf-index-ownership.replaced-<hash>.json`), and the preview prints that path.
+
+If you moved or renamed the vault while it was `external` or `none`, its state
+folder is still keyed by the old path. Setup takes the old path from the config's
+`vaultPath` when that path no longer exists, or from `--moved-from "$OLD_PATH"`
+(for example when you already updated the config). It never guesses from other
+state folders. The old record and marker are renamed aside in the old folder.
+
+The config is written first, so that it and the owner marker disagree and every
+writer refuses (`state-layout-unexpected`); the marker is renamed aside last. A
+failed apply is undone. If the process is killed, run the same preview again (with
+the same flags) and apply its new plan hash. Doctor and the hook name that command.
+
+Refusals, all before anything is written:
+
+| Code | Meaning |
+| --- | --- |
+| `sync-owner-switch-requires-configure` | The switch changes the config: add `--configure`. |
+| `git-worktree-required` | The vault is not in a Git worktree. Create the repository yourself. |
+| `vault-in-cloud-folder` | The vault or its Git directory is under `~/Library/CloudStorage` or `~/Library/Mobile Documents` (also through a symlink), or the vault has online-only files. |
+| `derived-state-tracked` | Git tracks files under `.vault-meta/retrieval`, `.vault-meta/lifecycle` or the ownership record. Untrack them yourself. |
+| `cache-exclusions-ineffective` | An ignore rule re-includes one of those files, or they are still visible after `.gitignore` is written (the apply is then undone). |
+| `unfinished-work` | A page batch or lifecycle update is unfinished or unreadable, in the state folder or in `.vault-meta`. |
+| `stale-vault-state` | Lifecycle state in `.vault-meta` was recorded for another vault path. Move `.vault-meta/lifecycle` aside. |
+| `ownership-journal-conflict` | The vault's record differs from the state folder's; see above. |
+| `ownership-replace-not-applicable` | `--replace-ownership-record` was given but there is nothing to replace. |
+| `ownership-record-invalid` | A record is not readable as an ownership journal. |
+| `moved-from-still-exists` | The old path still holds a vault, so this is a copy, not a move. |
+| `moved-from-no-state` | Neither path has an owner marker. |
+| `moved-from-invalid` | `--moved-from` names the vault itself. |
+| `moved-state-conflict` | The old and new path each have state and the two disagree. |
+| `state-layout-mismatch` | A marker names another path. |
+| `stale-plan` | Something reviewed changed since the preview (`--apply` only). |
+
+Not every synced folder can be recognized. iCloud "Desktop & Documents", a Drive
+or Dropbox mirror folder, or another sync tool's folder looks like a local one, so
+check that yourself. A vault below the root of a repository can be switched as it
+can be set up, but doctor reports `vault-not-git-worktree` for it.
 
 ### Resolve an ownership journal conflict
 
 `ownership-journal-conflict` names two journals that differ: the state folder's and
-the vault's own. After a failed switch, the state folder's journal is usually the
+the vault's own. When switching back to `obsidian-git`, use
+`--replace-ownership-record` (above). When switching to `external` or `none`, after
+a failed switch the state folder's journal is usually the
 vault's journal plus the indexes written since. Do not delete it: later syncs would
 refuse those indexes as unowned.
 
@@ -206,7 +281,10 @@ gets a new, empty one. The old folder stays untouched and doctor reports it as
    command, otherwise sync refuses it as unowned. The old journal stays in the old
    state folder.
 
-Then the owner may delete the old state folder once its vault is gone.
+Then the owner may delete the old state folder once its vault is gone. To move the
+vault and return to `obsidian-git` in one step, see
+[Switching back to `obsidian-git`](#switching-back-to-obsidian-git) instead: it
+carries the ownership record over.
 
 ### Doctor in each mode
 

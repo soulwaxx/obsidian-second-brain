@@ -115,7 +115,7 @@ A checkpoint belongs to the vault's canonical real path.
   `doctor` reports the old directory as `orphaned-state`. Moving the vault back
   to the old path makes its checkpoints usable again.
 
-Changing `sync.owner` from `obsidian-git` does not copy checkpoints.
+Changing `sync.owner` to or from `obsidian-git` does not copy checkpoints.
 
 ## State and safety
 
