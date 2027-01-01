@@ -461,10 +461,24 @@ Before upgrading from 3.x, finish or recover any pending lifecycle work and
 reviewed batches with that release. A batch's approval binds the exact config
 bytes, so changing the config can prevent recovery of an unfinished batch.
 Use doctor to confirm there are no unfinished or unreadable journals and no
-pending lifecycle work before editing the config. Then review and remove
-`features.autoCommit` and `features.toc` before installing the new package.
-These keys are rejected by name, even if set to `null`. Preserve all unrelated
-settings, including any active `pi` configuration.
+pending lifecycle work. Then install the new package.
+
+It rejects `features.autoCommit` and `features.toc` by name, even if set to
+`null`, and wiki writes are refused until they are gone. The error names the
+command that previews their removal, for the same vault and config:
+
+```bash
+OBSIDIAN_AGENT_CONFIG=<config> <python> <package>/scripts/obsidian-second-brain.py \
+  setup --vault <vault> --configure
+```
+
+Review the preview, then run the same command with `--apply --confirm
+<planHash>`. Setup removes only these two keys, besides any other change that
+`--configure` lists in the preview, and preserves all unrelated settings,
+including any active `pi` configuration. It refuses while a page batch or a
+lifecycle update is unfinished. Only this reviewed setup removes the keys: hooks,
+`doctor` and other commands never edit the config. For a symlinked config the
+command names the target file, because setup refuses a symlinked config path.
 
 ## 5. Use the wiki from the source workspace
 

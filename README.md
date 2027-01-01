@@ -156,10 +156,11 @@ settings and preimages are bound to the plan hash but not printed. An existing
 config keeps its stored owner when `--sync-owner` is omitted.
 
 **Upgrading from 3.x:** [finish pending work first](docs/setup.md#selected-config-and-repair).
-Then remove `features.autoCommit` and `features.toc` from the selected
-integration config after reviewing the edit and before upgrading.
-They are rejected by name. Preserve all unrelated fields, including any active
-`pi` settings. In `obsidian-git` mode Obsidian Git remains the sole
+The new package rejects `features.autoCommit` and `features.toc` by name, and
+the error prints the `setup --configure` command that previews their removal
+from the selected integration config. Review it, then apply it with
+`--apply --confirm <planHash>`. All unrelated fields, including any active `pi`
+settings, are preserved. In `obsidian-git` mode Obsidian Git remains the sole
 version-control owner.
 
 The default config is `~/.config/obsidian-second-brain/properties.json`.

@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import shlex
 import stat
 import sys
 import threading
@@ -16,6 +17,7 @@ from loopback_url import validate_loopback_url
 from semantic_profiles import setting_error as profile_setting_error
 
 KNOWN_FLAGS = ("guard", "retrievalRefresh")
+REMOVED_FLAGS = ("autoCommit", "toc")  # 3.x keys; only ``setup --configure`` deletes them
 PI_TOOL_EXPOSURES = ("direct", "codemode", "deferred")
 PI_SKILL_EXPOSURES = ("all", "reduced")
 # features.autoRecall is opt-in prompt-time recall. Hooks (Python), the Pi extension
@@ -134,9 +136,6 @@ def validate_config(value: Any, config_path: str | Path) -> tuple[dict[str, Any]
     features = value.get("features")
     if features is not None and not isinstance(features, dict):
         return value, f"invalid {config_path}: features must be an object or null"
-    for name in ("autoCommit", "toc"):
-        if name in (features or {}):
-            return value, f"invalid {config_path}: features.{name} has been removed"
     for name in KNOWN_FLAGS:
         flag = (features or {}).get(name)
         if flag is not None and not isinstance(flag, bool):
@@ -145,7 +144,30 @@ def validate_config(value: Any, config_path: str | Path) -> tuple[dict[str, Any]
         return value, f"invalid {config_path}: python must be an absolute path string or null"
     if (message := sync_owner_error(value)) is not None:
         return value, f"invalid {config_path}: {message}"
+    # Last, so this is reported only when the rest is valid and the setup command below is not refused for it.
+    for name in REMOVED_FLAGS:
+        if name in (features or {}):
+            return value, (f"invalid {config_path}: features.{name} has been removed; "
+                           f"preview its removal with: `{_removal_command(value, config_path)}`")
     return value, None
+
+
+def _removal_command(value: dict[str, Any], config_path: str | Path) -> str:
+    """The shell command previewing the reviewed setup that deletes the removed keys, for the same vault and config.
+
+    Setup keeps the stored ``sync.owner``, so no ``--sync-owner`` is needed. It refuses a symlinked config path,
+    so such a config is named by the file it resolves to.
+    """
+    config = Path(config_path).expanduser().absolute()
+    if symlinked_config_component(config) is not None:
+        config = Path(os.path.realpath(config))
+    # vaultPath first: setup refuses a --vault other than the one the config selects.
+    vault = os.path.expanduser(value.get("vaultPath") or os.environ.get("OBSIDIAN_VAULT_PATH", "").strip())
+    if not os.path.isabs(vault):
+        vault = "<absolute-vault-path>"
+    argv = [sys.executable, str(Path(__file__).resolve().with_name("obsidian-second-brain.py")),
+            "setup", "--vault", vault, "--configure"]
+    return f"OBSIDIAN_AGENT_CONFIG={shlex.quote(str(config))} {shlex.join(argv)}"
 
 
 def saved_python(config: Any) -> str:

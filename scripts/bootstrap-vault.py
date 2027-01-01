@@ -16,10 +16,12 @@ import sys
 import tempfile
 import uuid
 
-from wiki_lifecycle import GIT_SCOPES, _git_directory_ignored, _git_ignore_record, git_worktree, visible_outputs
-from config_contract import (EXTERNAL_SYNC_OWNERS as EXTERNAL_OWNERS, OBSIDIAN_GIT_ID, SYNC_OWNERS, load_config,
-                             obsidian_git_diagnostics, saved_python, sync_settings, symlinked_config_component,
-                             system_path_alias as _system_path_alias)
+from module_loading import load_source
+from wiki_lifecycle import (GIT_SCOPES, LifecycleError, _git_directory_ignored, _git_ignore_record, git_worktree, layout,
+                            locked, pending_status, secure_dir, visible_outputs)
+from config_contract import (EXTERNAL_SYNC_OWNERS as EXTERNAL_OWNERS, OBSIDIAN_GIT_ID, REMOVED_FLAGS, SYNC_OWNERS,
+                             load_config, obsidian_git_diagnostics, saved_python, sync_settings,
+                             symlinked_config_component, system_path_alias as _system_path_alias, validate_config)
 from python_probe import Refusal, probe_interpreter
 import fs_probe
 
@@ -72,6 +74,63 @@ def config_text(vault: Path, sync_owner: str | None = None, python: str | None =
     return json.dumps(content, indent=2) + "\n"
 
 
+def _setup_config(config: Path, configure: bool) -> tuple[dict | None, str | None, dict]:
+    """``load_config``, except that ``--configure`` reads past the removed 3.x keys it deletes.
+
+    The third value holds the removed keys and their values; the config returned no longer has them and is
+    validated as usual.
+    """
+    data, error = load_config(config)
+    features = data.get("features") if data else None
+    if not configure or not isinstance(features, dict):
+        return data, error, {}
+    removed = {name: features[name] for name in REMOVED_FLAGS if name in features}
+    if not removed:
+        return data, error, {}
+    kept = {name: value for name, value in features.items() if name not in removed}
+    return (*validate_config({**data, "features": kept}, config), removed)
+
+
+def _refuse_unfinished_work(vault: Path) -> None:
+    """A batch approval is bound to the config's exact bytes, so nothing may be unfinished when keys are removed."""
+    if not vault.exists():
+        return
+    batch = load_source("bootstrap_wiki_batch", str(Path(__file__).with_name("wiki_batch.py")))
+    try:
+        batches = batch.batch_status(vault)
+        pending = pending_status(vault) == "pending"
+    except RuntimeError as exc:
+        raise NamedError("unfinished-work", f"unfinished wiki work cannot be ruled out, so nothing was changed: {exc}") from exc
+    found = [text for present, text in (
+        (batches["unfinishedCount"], f"{batches['unfinishedCount']} unfinished page batch(es)"),
+        (batches["unreadable"], f"{batches['unreadable']} unreadable batch journal(s)"),
+        (pending, "an unfinished lifecycle update")) if present]
+    if found:
+        raise NamedError("unfinished-work", f"{vault} has {' and '.join(found)}; nothing was changed. Finish or recover "
+                         "it with the release that started it (`doctor --json` lists it), then preview again")
+
+
+@contextlib.contextmanager
+def _no_unfinished_work(vault: Path):
+    """Refuse unfinished work, and keep batch and lifecycle writers out until the config is replaced.
+
+    The locks are batch apply's, taken in its order. A vault that never held package state has none to take.
+    """
+    _refuse_unfinished_work(vault)
+    if vault.exists():
+        try:
+            life, _, lifecycle_lock = layout(vault, False)
+        except LifecycleError as exc:
+            raise NamedError("unfinished-work", str(exc)) from exc
+        if life.parent.is_dir():
+            os.close(secure_dir(life / "batches", create=True))
+            with locked(life / "batches/writer.lock"), locked(lifecycle_lock):
+                _refuse_unfinished_work(vault)
+                yield
+            return
+    yield
+
+
 def _stored_owner(config: Path, vault: Path, configure: bool) -> tuple[str | None, bool]:
     """``(owner, explicit)`` of an existing, readable config that applies to ``vault``; else ``(None, False)``.
 
@@ -83,7 +142,7 @@ def _stored_owner(config: Path, vault: Path, configure: bool) -> tuple[str | Non
     """
     if not config.exists():
         return None, False
-    data, error = load_config(config)
+    data, error, _ = _setup_config(config, configure)
     if error or not isinstance(data, dict):
         return None, False
     configured = data.get("vaultPath")
@@ -294,7 +353,7 @@ def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str
     config_status = {"configuredForVault": False, "migrationRequired": bool(config.exists())}
     config_differences = {}
     if config.exists():
-        data, config_error = load_config(config)
+        data, config_error, removed = _setup_config(config, configure)
         if config_error:
             raise ValueError(f"existing agent config is invalid; preserving it: {config_error}")
         data = data or {}
@@ -304,7 +363,11 @@ def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str
         if configured:
             config_status = {"configuredForVault": True}
         if configure:
+            if removed:
+                _refuse_unfinished_work(vault)
             migrated = dict(data)
+            for name, value in removed.items():
+                config_differences[f"features.{name}"] = {"from": value, "to": "<removed>"}
             if migrated.get("vaultPath") != str(vault):
                 config_differences["vaultPath"] = {
                     "from": migrated.get("vaultPath", "<missing>"), "to": str(vault)}
@@ -320,7 +383,7 @@ def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str
                 migrated["python"] = interpreter
             if config_differences:
                 writes[str(config)] = {"content": json.dumps(migrated, indent=2) + "\n",
-                                       "preimage": config.read_text(encoding="utf-8")}
+                                       "preimage": config.read_bytes().decode("utf-8")}
             config_status = {"configuredForVault": True, "migration": bool(config_differences)}
     elif configure:
         interpreter = _configured_python(None, python)
@@ -746,6 +809,13 @@ def _undo_sync_state(state: dict, journal, created_indexes: list, vault: Path) -
 
 
 def apply_plan(plan: dict) -> dict:
+    """Apply a reviewed plan; one that removes 3.x keys holds the writer locks against unfinished work."""
+    removes = any(f"features.{name}" in plan.get("configDifferences", ()) for name in REMOVED_FLAGS)
+    with _no_unfinished_work(Path(plan["vault"])) if removes else contextlib.nullcontext():
+        return _apply_plan(plan)
+
+
+def _apply_plan(plan: dict) -> dict:
     """Apply a reviewed plan, guarding races and rolling back owned creations.
 
     Returns the extra apply output (the filesystem probe result of an external owner), empty otherwise.
@@ -759,7 +829,7 @@ def apply_plan(plan: dict) -> dict:
         _check_path(target.parent, True)
         _check_path(target, False)
         if target.exists():
-            actual = target.read_text(encoding="utf-8")
+            actual = target.read_bytes().decode("utf-8")  # keeps CRLF, as the config preimage does
             if actual != content and (preimage is None or actual != preimage):
                 raise ValueError(f"stale or conflicting destination: {target}")
         elif preimage is not None:
