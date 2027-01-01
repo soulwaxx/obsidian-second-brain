@@ -70,13 +70,13 @@ def config(path):
                                  saved_python, semantic_settings, state_report, sync_settings, with_expanded_vault)
 
     path = config_file(path).absolute()
-    refused = None
+    refused, retained = None, None
     try:
         if profile_name() is not None:
             default_config_path()
-    except ProfileError as exc:  # no config and no vault: every write path treats it as a broken config
-        refused = str(exc)
-    value, error = (None, refused) if refused else load_config(path, for_guard=True)
+    except ProfileError as exc:  # every write path treats it as a broken config; most refusals name no vault
+        refused, retained = str(exc), exc.retained
+    value, error = (retained, refused) if refused else load_config(path, for_guard=True)
     usable = value if not error else None
     flags = obj(obj(usable).get("features"))
     recall = auto_recall_settings(usable)
@@ -85,7 +85,7 @@ def config(path):
     # sync.owner is reported like a config error, so every write path the hook already refuses refuses it too.
     # The state view reads the config even when it is invalid (only its vaultPath and sync matter here), so a
     # run's stale snapshot can still be found and discarded at session start.
-    override = "" if refused else os.environ.get("OBSIDIAN_VAULT_PATH", "").strip()
+    override = "" if refused and not retained else os.environ.get("OBSIDIAN_VAULT_PATH", "").strip()
     state = state_report(value, override)
     saved = saved_python(value)
     fields(path, override or string(obj(with_expanded_vault(value)).get("vaultPath")), error or state["agreement"] or "",

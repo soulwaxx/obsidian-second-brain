@@ -60,6 +60,9 @@ class ProfileError(Exception):
     def __init__(self, code: str, detail: str):
         super().__init__(f"{code}: {detail}")
         self.code, self.detail = code, detail
+        # The parsed config of an invalid profile file that still names its vault and that no other selection
+        # contradicts: only the hook's error paths use it, to report and retain that vault's unfinished writes.
+        self.retained: dict[str, Any] | None = None
 
 
 def user_config_dir() -> Path:
@@ -363,7 +366,12 @@ def default_config_path(explicit: str | os.PathLike[str] | None = None,
             kept = {key: flag for key, flag in features.items() if key not in REMOVED_FLAGS}
             value, error = validate_config({**value, "features": kept}, path)
         if error:
-            raise ProfileError("profile-invalid", f"profile {name!r}: {error}")
+            refusal = ProfileError("profile-invalid", f"profile {name!r}: {error}")
+            named = (value or {}).get("vaultPath")
+            override = os.environ.get("OBSIDIAN_VAULT_PATH", "").strip()
+            if isinstance(named, str) and named.strip() and (not override or _same_path(override, named)):
+                refusal.retained = value
+            raise refusal
         vault = (value or {}).get("vaultPath")
         if not (isinstance(vault, str) and vault.strip()):
             if configure_vault is None:

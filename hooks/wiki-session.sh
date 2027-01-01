@@ -24,9 +24,10 @@ blank='^[[:space:]]*$'
 # A selected profile names its own file, which the saved Python is read from too; config_contract.py owns the rule
 # and refuses what disagrees with it. A value that is not a profile name names no file.
 selection_prefix= # names the profile in printed commands
+invalid_profile=
 select_profile() {
   local LC_ALL=C name='^[a-z0-9][a-z0-9_-]{0,63}$'
-  if [[ ! $1 =~ $name ]]; then properties=/dev/null; return; fi
+  if [[ ! $1 =~ $name ]]; then properties=/dev/null invalid_profile=1; return; fi
   selection_prefix="OBSIDIAN_AGENT_PROFILE=$1 "
   case $1 in
   default) properties=$HOME/.config/obsidian-second-brain/properties.json ;;
@@ -189,6 +190,10 @@ properties=${fields[0]}
 # hook_json.py trims the override and treats a blank one as unset: bash whitespace depends on the caller's locale.
 OBSIDIAN_VAULT_PATH=${fields[1]}
 config_error=${fields[2]}
+# Python's blank is wider than bash's (a non-breaking space): a value this hook refused must still be reported.
+if [ -n "$invalid_profile" ] && [ "${config_error#profile-}" = "$config_error" ]; then
+  config_error='profile-invalid: OBSIDIAN_AGENT_PROFILE is not a profile name'
+fi
 guard_flag=${fields[3]}
 retrieval_refresh=${fields[4]}
 recall_enabled=${fields[5]}
@@ -237,13 +242,17 @@ if [ "$cmd" = prewrite ] && [ -n "$config_error" ] && [ "${config_error#state-la
     || hook_json deny "Obsidian configuration is invalid ($config_error); $config_remedy"
   exit 0
 fi
-# A refused profile selection names no vault: say so at session start instead of staying silent.
+# A refused profile selection is said at session start, which then shows no vault.
 if [ "$cmd" = start ] && [ "${config_error#profile-}" != "$config_error" ]; then
   printf 'Obsidian integration configuration needs repair: %s\n' "$config_error"
   printf 'Stop wiki writes. %s; do not use another profile or config instead.\n' "${removed_key_hint:-Fix the profile selection or the selected profile file}"
   exit 0
 fi
-vault=$(canonical_dir "${OBSIDIAN_VAULT_PATH:-}") || exit 0
+vault=$(canonical_dir "${OBSIDIAN_VAULT_PATH:-}") || {
+  # A refused profile selection may name no vault. What ends or finalizes a write still reports it below.
+  [ "${config_error#profile-}" != "$config_error" ] || exit 0
+  case $cmd in postwrite | finalize | stop) vault= ;; *) exit 0 ;; esac
+}
 invocation_cwd=$(pwd -P)
 
 # A sync.owner that disagrees with the vault's state layout (state-layout-*) is not repaired by editing the
@@ -436,6 +445,11 @@ PY
       else
         deny_prewrite "Obsidian configuration is invalid ($config_error); $config_remedy"
       fi
+      exit 0
+    fi
+    # A refused profile also keeps refusing every other vault's wiki: the selection itself is in doubt.
+    if [ "${config_error#profile-}" != "$config_error" ] && ! hook_json unknown-vault-write "$properties" "$raw" "$invocation_cwd"; then
+      deny_prewrite "Obsidian configuration is invalid ($config_error); $config_remedy"
       exit 0
     fi
   fi
@@ -753,6 +767,11 @@ stop)
   fi
   if [ -n "$config_error" ]; then
     if [ "$hook_invocation" = 1 ]; then
+      if [ -z "$vault" ]; then
+        # Without a vault nobody can tell whether this session wrote to the wiki: report, never block.
+        hook_json system "Obsidian wiki finalization is unavailable: $config_error. Any pending wiki changes are retained and were not finalized."
+        exit 0
+      fi
       stop_hook_response "$config_error"
       exit 0
     fi

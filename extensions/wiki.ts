@@ -1040,6 +1040,8 @@ export default async function (pi: ExtensionAPI) {
 				pendingWikiWrites.delete(key);
 			}
 		}
+		// A profile may have moved since these writes: runHook needs the vault it selects now to tell them apart.
+		if (profileName !== undefined) await refreshConfig();
 		for (const vault of vaults) {
 			const result = await runHook("finalize", ctx.cwd, ["--recover-owner", owner], vault);
 			if (result.error || (result.output !== "synced" && result.output !== "clean")) {

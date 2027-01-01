@@ -379,6 +379,121 @@ class SetupConnectDoctorTest(ProfileTest):
                          if (self.home / ".codex/config.toml").exists() else "")
 
 
+class BrokenMidSessionTest(ProfileTest):
+    """A selection that breaks after a write was allowed is still reported where the write ends."""
+
+    def event(self, vault: Path) -> str:
+        return json.dumps({"tool_name": "Write", "cwd": str(self.root), "session_id": "s", "tool_use_id": "t",
+                           "tool_input": {"file_path": str(vault / "wiki/new.md"), "content": "no frontmatter\n"}})
+
+    def allowed_write(self, vault: Path, env: dict[str, str]) -> None:
+        first = self.run_command(["bash", HOOK, "prewrite"], env, self.event(vault))
+        self.assertEqual((first.returncode, '"deny"' in first.stdout), (0, False), first.stdout + first.stderr)
+        (vault / "wiki/new.md").write_text("no frontmatter\n")
+
+    def hook(self, env: dict[str, str], *args: str, stdin: str = "") -> subprocess.CompletedProcess:
+        return self.run_command(["bash", HOOK, *args], env, stdin)
+
+    def stop(self, env: dict[str, str], active: bool) -> dict:
+        result = self.hook(env, "stop", stdin=json.dumps({"session_id": "s", "hook_event_name": "Stop", "stop_hook_active": active}))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout or "{}")
+
+    def test_invalid_profile_with_its_vault_is_handled_like_a_broken_default_config(self) -> None:
+        for name, env, config, vault in (("default", {}, self.default_file, self.a),
+                                         ("profile", {"OBSIDIAN_AGENT_PROFILE": "work"}, self.work_file, self.b)):
+            with self.subTest(name):
+                self.allowed_write(vault, env)
+                self.write_config(config, vaultPath=str(vault), features={"guard": "x"})
+                after = self.hook(env, "postwrite", stdin=self.event(vault))
+                self.assertIn("wiki write was not finalized", after.stdout, after.stderr)
+                self.assertEqual(self.stop(env, False).get("decision"), "block")
+                self.assertNotIn("decision", self.stop(env, True))
+                recover = self.hook(env, "stop", "--recover-owner", "s")
+                self.assertEqual(recover.returncode, 1, recover.stdout + recover.stderr)
+                self.assertEqual(self.hook(env, "finalize").returncode, 1)
+        # The broken profile refuses the other vault's wiki too, which a broken default config does not.
+        denied = self.hook({"OBSIDIAN_AGENT_PROFILE": "work"}, "prewrite", stdin=self.event(self.a)).stdout
+        self.assertIn('"deny"', denied)
+        self.assertIn("profile-invalid", denied)
+
+    def test_refused_profile_without_a_vault_reports_without_blocking_a_stop(self) -> None:
+        content = self.work_file.read_bytes()
+        for code, env in (("profile-missing", {}), ("profile-conflict", {"OBSIDIAN_VAULT_PATH": str(self.a)})):
+            with self.subTest(code):
+                env = {"OBSIDIAN_AGENT_PROFILE": "work", **env}
+                self.work_file.write_bytes(content)
+                self.allowed_write(self.b, {"OBSIDIAN_AGENT_PROFILE": "work"})
+                if code == "profile-missing":
+                    self.work_file.unlink()
+                after = self.hook(env, "postwrite", stdin=self.event(self.b))
+                self.assertIn(code, after.stdout, after.stderr)
+                for active in (False, True):
+                    report = self.stop(env, active)
+                    self.assertNotIn("decision", report)
+                    self.assertIn(code, report.get("systemMessage", ""))
+                for args in (("stop", "--recover-owner", "s"), ("finalize",)):
+                    result = self.hook(env, *args)
+                    self.assertEqual((result.returncode, code in result.stderr), (1, True), result.stderr)
+
+    def test_name_only_python_calls_blank_is_reported_at_session_start(self) -> None:
+        start = self.hook({"OBSIDIAN_AGENT_PROFILE": "\u00a0", "LC_ALL": "C"}, "start")
+        self.assertIn("profile-invalid", start.stdout, start.stderr)
+
+    @unittest.skipUnless(NODE, "node is required")
+    def test_pi_and_roam_report_a_broken_profile_when_the_run_ends(self) -> None:
+        content = self.work_file.read_text()
+        broken = json.dumps({"vaultPath": str(self.b), "features": {"guard": "x"}})
+        for code, replacement in (("profile-missing", None), ("profile-invalid", broken)):
+            for client in ("pi", "roam"):
+                with self.subTest(code=code, client=client):
+                    self.work_file.write_text(content)
+                    self.forget_writes()
+                    seen = self.adapter(client, {"file": str(self.work_file), "content": replacement}, ["session_shutdown"])
+                    if client == "pi":
+                        notes = "\n".join(seen["notes"])
+                        self.assertIn("obsidian convergence check failed", notes)
+                        self.assertIn(code, notes)
+                        continue
+                    answer = seen["ended"]["answer"]
+                    # Without a vault it is a warning; with one the run continues once so the agent is told.
+                    self.assertEqual("block" == answer.get("decision"), replacement is not None, answer)
+                    self.assertIn(code, answer.get("reason" if replacement else "systemMessage", ""), answer)
+
+    def forget_writes(self) -> None:
+        """Vault B as before the previous run: no page, log or retained capture."""
+        for name in ("wiki/new.md", "wiki/log.md"):
+            (self.b / name).unlink(missing_ok=True)
+        for directory in (self.b / ".vault-meta", self.root / "state"):
+            shutil.rmtree(directory, ignore_errors=True)
+
+    def adapter(self, client: str, change: dict, end: list[str]) -> dict:
+        """One run of Pi or Roam: a write into vault B, then the change, then the run's end."""
+        request = {"targets": [str(self.b / "wiki/new.md")], "cwd": str(self.root), "content": PAGE, "clients": [client],
+                   "change": change, "end": end}
+        result = self.run_command([NODE, ROOT / "tests/profile-adapters.mjs", json.dumps(request)],
+                                  {"OBSIDIAN_AGENT_PROFILE": "work"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        seen = json.loads(result.stdout)[client]
+        self.assertEqual(seen["writes"], ["allowed"])
+        return seen
+
+    @unittest.skipUnless(NODE, "node is required")
+    def test_pi_finalizes_the_vault_written_before_the_profile_moved(self) -> None:
+        content = self.work_file.read_text()
+        moved = {"file": str(self.work_file), "content": json.dumps({"vaultPath": str(self.a)})}
+        # With the write's result delivered, and with it lost so that the run's end recovers the capture.
+        for end in (["tool_result", "agent_end", "session_shutdown"], ["agent_end", "session_shutdown"]):
+            with self.subTest(end=end[0]):
+                self.work_file.write_text(content)
+                self.forget_writes()
+                seen = self.adapter("pi", moved, end)
+                self.assertEqual([note for note in seen["notes"] if "failed" in note], [])
+                self.assertIn("new", (self.b / "wiki/log.md").read_text())
+                pending = self.run_command([sys.executable, ROOT / "scripts/wiki_lifecycle.py", "pending", "--vault", self.b])
+                self.assertEqual(pending.stdout.strip(), "clean", pending.stderr)
+
+
 class InheritanceTest(ProfileTest):
     @unittest.skipUnless(NODE, "node is required")
     def test_processes_started_for_a_profile_option_inherit_it(self) -> None:

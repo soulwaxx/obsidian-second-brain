@@ -1,6 +1,8 @@
 // Runs the Pi extension or the Pi Roam adapter under the caller's environment and prints what it selects: the text
 // it gives the model, the wiki pages its catalog tool lists, and its answer to a write of each target. With "remove",
-// that file is deleted after the session has started.
+// that file is deleted after the session has started. With "content", each allowed target is written. "change"
+// ({file, content}, null content deletes) happens after the writes; "end" names the events that then end the run
+// (Pi: tool_result for each write, agent_end, session_shutdown; Roam: its stop, whatever is named).
 // tests/test_profiles.py drives it; the runtime packages of both are replaced by stubs.
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -8,8 +10,18 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
-const { targets, cwd, remove, clients = ["pi", "roam"] } = JSON.parse(process.argv[2]);
+const { targets, cwd, remove, content, change, end = [], clients = ["pi", "roam"] } = JSON.parse(process.argv[2]);
 const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "profile-adapters-")));
+
+function written(target, answer) {
+  if (content !== undefined && answer === "allowed") fs.writeFileSync(target, content);
+}
+
+function changeFile() {
+  if (!change) return;
+  if (change.content === null) fs.rmSync(change.file, { force: true });
+  else fs.writeFileSync(change.file, change.content);
+}
 
 function load(source, replace) {
   // The copy must find the package's scripts and hooks where the original does.
@@ -42,8 +54,16 @@ async function pi() {
   if (remove) fs.rmSync(remove);
   const writes = [];
   for (const [index, target] of targets.entries()) {
-    const result = await handlers.tool_call({ toolName: "write", toolCallId: `write-${index}`, input: { path: target, content: "x\n" } }, ctx);
+    const result = await handlers.tool_call({ toolName: "write", toolCallId: `write-${index}`, input: { path: target, content: content ?? "x\n" } }, ctx);
     writes.push(result?.block ? result.reason : "allowed");
+    written(target, writes.at(-1));
+  }
+  changeFile();
+  for (const event of end) {
+    if (event !== "tool_result") { await handlers[event]({}, ctx); continue; }
+    for (const [index, target] of targets.entries()) {
+      await handlers.tool_result({ toolName: "write", toolCallId: `write-${index}`, input: { path: target, content }, content: [] }, ctx);
+    }
   }
   const catalog = await tools.wiki_catalog.execute("catalog", {}, undefined, undefined, ctx).catch((error) => ({ error: error.message }));
   return { context: started?.message?.content ?? "", notes, writes, catalog: JSON.stringify(catalog) };
@@ -62,12 +82,19 @@ const surface = { tools: [] }; class NodeExecutionEnv {}\n`;
   for (const [index, target] of targets.entries()) {
     const { specific, error } = await lifecycle("prewrite", {
       session_id: "roam-profiles", tool_use_id: `write-${index}`, cwd, hook_event_name: "PreToolUse",
-      tool_name: "Write", tool_input: { file_path: target, content: "x\n" },
+      tool_name: "Write", tool_input: { file_path: target, content: content ?? "x\n" },
     }, cwd);
     writes.push(specific.permissionDecision === "deny" ? specific.permissionDecisionReason : error ?? "allowed");
+    written(target, writes.at(-1));
+  }
+  changeFile();
+  let ended;
+  if (end.length) {
+    const { answer, error } = await lifecycle("stop", { session_id: "roam-profiles", hook_event_name: "Stop", stop_hook_active: false });
+    ended = { answer, error };
   }
   const read = await run(process.execPath, [LAUNCHER, "--pi-tool", "catalog", "{}"], "", 30, os.homedir());
-  return { context: start.output, writes, catalog: read.output + (read.error ?? "") };
+  return { context: start.output, writes, catalog: read.output + (read.error ?? ""), ended };
 }
 
 try {
