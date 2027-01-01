@@ -1,0 +1,18 @@
+[
+  ["", "properties.json"],
+  ["   ", "properties.json"],
+  ["default", "properties.json"],
+  ["work", "profiles/work.json"],
+  ["9-lives_b", "profiles/9-lives_b.json"],
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "profiles/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json"],
+  ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", null],
+  ["Work", null],
+  ["-work", null],
+  ["_work", null],
+  ["work.json", null],
+  ["../work", null],
+  ["work ", null],
+  [" work", null],
+  ["work\n", null],
+  ["wörk", null]
+]

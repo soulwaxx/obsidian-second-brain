@@ -21,8 +21,9 @@ from module_loading import load_source
 from wiki_lifecycle import (GIT_SCOPES, LifecycleError, _git_directory_ignored, _git_ignore_record, git_worktree, layout,
                             load_state, locked, visible_outputs)
 from config_contract import (EXTERNAL_SYNC_OWNERS as EXTERNAL_OWNERS, OBSIDIAN_GIT_ID, REMOVED_FLAGS, SYNC_OWNERS,
-                             load_config, obsidian_git_diagnostics, saved_python, sync_settings,
-                             symlinked_config_component, system_path_alias as _system_path_alias, validate_config)
+                             ProfileError, default_config_path, env_prefix, load_config, obsidian_git_diagnostics, profile_name,
+                             saved_python, selection_env, sync_settings, symlinked_config_component,
+                             system_path_alias as _system_path_alias, validate_config)
 from python_probe import Refusal, probe_interpreter
 import fs_probe
 
@@ -60,7 +61,10 @@ class NamedError(ValueError):
         self.detail = message
 
 
-def config_path() -> Path:
+def config_path(configure_vault: Path | None = None) -> Path:
+    """The selected config; with ``configure_vault``, ``--configure`` may create or repair a selected profile."""
+    if profile_name():
+        return default_config_path(configure_vault=configure_vault)
     path = Path(os.environ.get(
         "OBSIDIAN_AGENT_CONFIG",
         str(Path.home() / ".config/obsidian-second-brain/properties.json"),
@@ -128,7 +132,7 @@ def _refuse_unfinished_work(vault: Path) -> None:
     if found == [retry]:  # only the index is behind, and `build` runs with the removed keys still in the config
         argv = [sys.executable, str(Path(__file__).resolve().with_name("obsidian-second-brain.py")),
                 "build", "--vault", str(vault)]
-        remedy = f"Clear it with `OBSIDIAN_AGENT_CONFIG={shlex.quote(str(config_path()))} {shlex.join(argv)}`, then preview again"
+        remedy = f"Clear it with `{env_prefix(selection_env(config_path(vault)))}{shlex.join(argv)}`, then preview again"
     else:
         remedy = ("Finish or recover it with the release that started it (`doctor --json` lists it), then preview again. "
                   "If this release started it before the removed keys were added, restoring the exact config it was "
@@ -1118,11 +1122,11 @@ def main() -> int:
                         "(default: the saved one, else the one running this)")
     args = parser.parse_args()
     vault = args.vault.expanduser().resolve()
-    config = config_path()
     try:
+        config = config_path(vault if args.configure else None)
         require_sync_owner(config, args.configure, args.sync_owner, vault)
         plan = plan_for(vault, config, configure=args.configure, sync_owner=args.sync_owner, python=args.python)
-    except (OSError, ValueError) as exc:
+    except (ProfileError, OSError, ValueError) as exc:
         print(f"bootstrap-vault: {exc}", file=sys.stderr)
         return 1
     plan_hash = digest(plan)

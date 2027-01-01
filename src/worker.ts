@@ -48,8 +48,17 @@ function selectedPath(value: string | undefined): string {
 	return path.resolve(text === "~" || text.startsWith("~/") ? os.homedir() + text.slice(1) : text);
 }
 
-const configFile = () =>
-	selectedPath(process.env.OBSIDIAN_AGENT_CONFIG) || path.join(os.homedir(), ".config/obsidian-second-brain/properties.json");
+/** The selected profile; blank is unset. The hook and the launcher apply the rule of scripts/config_contract.py. */
+const profileName = () => (process.env.OBSIDIAN_AGENT_PROFILE?.trim() ? process.env.OBSIDIAN_AGENT_PROFILE : undefined);
+
+/** The config file whose changes matter here; a value that is not a profile name names no file. */
+function configFile(): string {
+	const directory = path.join(os.homedir(), ".config/obsidian-second-brain");
+	const profile = profileName();
+	if (profile === undefined) return selectedPath(process.env.OBSIDIAN_AGENT_CONFIG) || path.join(directory, "properties.json");
+	if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(profile)) return os.devNull;
+	return path.join(directory, profile === "default" ? "properties.json" : `profiles/${profile}.json`);
+}
 
 /**
  * Run a program with `input` on stdin, bounded in time and output; its process group ends with it. `grace` is for the
@@ -67,7 +76,8 @@ function run(command: string, args: string[], input: string, seconds: number, cw
 			env: {
 				...process.env,
 				PYTHONDONTWRITEBYTECODE: "1",
-				OBSIDIAN_AGENT_CONFIG: configFile(),
+				// With a profile, only the user's own value: the rule refuses one that names another file.
+				OBSIDIAN_AGENT_CONFIG: profileName() === undefined ? configFile() : selectedPath(process.env.OBSIDIAN_AGENT_CONFIG),
 				OBSIDIAN_VAULT_PATH: selectedPath(process.env.OBSIDIAN_VAULT_PATH),
 			},
 		});
@@ -139,7 +149,8 @@ function configStamp(): string | undefined {
 	} catch (error) {
 		// Only an absent file is "not configured": the hook judges one that cannot be reached.
 		const { code } = error as NodeJS.ErrnoException;
-		return code === "ENOENT" ? override || undefined : `${override}:${code}`;
+		// A selected profile is configured even without its file: the hook refuses writes until it exists.
+		return code === "ENOENT" && profileName() === undefined ? override || undefined : `${override}:${code}`;
 	}
 }
 

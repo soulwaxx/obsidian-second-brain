@@ -8,7 +8,14 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
-const configPath = path.resolve(resolveHome(process.env.OBSIDIAN_AGENT_CONFIG?.trim()) || path.join(os.homedir(), ".config/obsidian-second-brain/properties.json"));
+// A selected profile (blank is unset) names its own config file. scripts/config_contract.py owns the rule and
+// refuses what disagrees with it; a value that is not a profile name names no file.
+const profileName = process.env.OBSIDIAN_AGENT_PROFILE?.trim() ? process.env.OBSIDIAN_AGENT_PROFILE : undefined;
+const userConfig = resolveHome(process.env.OBSIDIAN_AGENT_CONFIG?.trim());
+const configDirectory = path.join(os.homedir(), ".config/obsidian-second-brain");
+const configPath = profileName === undefined ? path.resolve(userConfig || path.join(configDirectory, "properties.json"))
+	: !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(profileName) ? os.devNull
+	: path.join(configDirectory, profileName === "default" ? "properties.json" : `profiles/${profileName}.json`);
 type Config = { vaultPath?: string | null; features?: { guard?: boolean | null; retrievalRefresh?: boolean | null } };
 const readGuide = "wiki_read requires page, expectedHash and exactly one of section or start/end. Pass the fields of a search or recall readRef as separate arguments, unchanged (there is no readRef argument), or call wiki_outline({page}) then wiki_read({page, expectedHash: payload.sourceHash, section: payload.entries[i].id}) using the outline payload. maxChars <= 12000.";
 
@@ -216,7 +223,9 @@ async function refreshConfig(): Promise<void> {
 		} else {
 			configError = result.error ?? stateProblem;
 			const possible = result.config?.vaultPath;
-			selected = invocationOverride ?? resolveHome(typeof possible === "string" ? possible : null);
+			// A refused profile selection names no vault, so a vault pin must not stand in for the profile's.
+			selected = profileName !== undefined && configError?.startsWith("profile-") ? null
+				: invocationOverride ?? resolveHome(typeof possible === "string" ? possible : null);
 			knownVault = vaultDirectory(selected ?? knownVault);
 		}
 		// A remembered vault stays protected, but the broken config may by now mean another one.
@@ -226,13 +235,14 @@ async function refreshConfig(): Promise<void> {
 		semanticRefresh = false;
 		semanticError = null;
 		configError = `cannot load ${configPath}: ${(err as Error).message}`;
-		knownVault = vaultDirectory(invocationOverride ?? knownVault);
+		knownVault = vaultDirectory((profileName === undefined ? invocationOverride : null) ?? knownVault);
 		vaultUnknown = !knownVault && configExists();
 	}
 }
 
-/** Only ENOENT means not configured: any other failure leaves a config that this process cannot judge. */
+/** Without a profile, only ENOENT means not configured: any other failure leaves a config that this process cannot judge. */
 function configExists(): boolean {
+	if (profileName !== undefined) return true; // selected, so a missing file is an error rather than no setup
 	try {
 		fs.statSync(configPath);
 		return true;
@@ -435,12 +445,17 @@ const HOOK_TIMEOUTS: Record<string, number> = {
 async function runHook(sub: string, cwd: string, args: string[] = [], vaultOverride = knownVault, stdin?: string): Promise<{ output: string; error?: string; retrievalPending?: boolean }> {
 	if (!HOOK) return { output: "", error: "hook is not configured" };
 	if (!fs.existsSync(HOOK)) return { output: "", error: `hook is missing at ${HOOK}` };
+	// With a profile the hook applies the same rule to the user's own variables. A vault this session wrote before
+	// its profile moved to another one is finalized as under any config file: by that file and a vault pin.
+	const selection = profileName === undefined ? { OBSIDIAN_AGENT_CONFIG: configPath }
+		: !configError && vaultOverride && vaultOverride !== knownVault ? { OBSIDIAN_AGENT_PROFILE: "", OBSIDIAN_AGENT_CONFIG: configPath }
+		: { OBSIDIAN_AGENT_CONFIG: userConfig ? path.resolve(userConfig) : "" };
 	return await new Promise((resolve) => {
 		let child: ChildProcessWithoutNullStreams;
 		try {
 			child = spawn("bash", [HOOK, sub, ...args], {
 				cwd, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"],
-				env: { ...process.env, OBSIDIAN_AGENT_CONFIG: configPath, OBSIDIAN_VAULT_PATH: vaultOverride ?? "" },
+				env: { ...process.env, ...selection, OBSIDIAN_VAULT_PATH: vaultOverride ?? "" },
 			});
 		} catch {
 			resolve({ output: "", error: `unable to start hook ${sub}` });
@@ -705,7 +720,8 @@ export default async function (pi: ExtensionAPI) {
 			}
 		}
 		await refreshConfig();
-		if (configError && knownVault) {
+		const refusedProfile = profileName !== undefined && configError?.startsWith("profile-");
+		if (configError && (knownVault || refusedProfile)) {
 			const diagnostic = configDiagnosticKey();
 			if (diagnostic === lastConfigDiagnostic) return;
 			lastConfigDiagnostic = diagnostic;
@@ -713,6 +729,8 @@ export default async function (pi: ExtensionAPI) {
 				? `The vault state layout and sync.owner disagree: do not edit ${configPath} or remove sync.owner to clear it. Run obsidian-second-brain doctor and follow its reviewed next action (for example the reviewed \`setup --vault <vault> --configure --sync-owner <owner>\` preview, applied only by its plan hash).`
 				: configError.includes("preview its removal with:")
 				? `Do not edit ${configPath} by hand. Run the preview command in the error, show the user its changes, and apply it with \`--apply --confirm <planHash>\` only after they approve.`
+				: refusedProfile
+				? `Fix the profile selection or the selected profile file, then revalidate in this session. Do not use another profile or config instead.`
 				: `Propose the exact minimal changes to ${configPath}, preserving unrelated fields. Ask the user to approve those exact changes before editing; after approval edit only this selected config, then revalidate it in this session. Do not reset settings.`;
 			return { message: { customType: "obsidian-config-diagnostic", content: `Obsidian wiki integration is fail-closed: ${configError}. Do not resume wiki writes. ${repair}`, display: false } };
 		}

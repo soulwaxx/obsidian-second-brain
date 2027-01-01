@@ -19,9 +19,12 @@ import sys
 import shutil
 from typing import Any
 
-from config_contract import (EXTERNAL_SYNC_OWNERS, SEMANTIC_DEFAULTS, SYNC_OWNERS, SYNC_OWNER_DEFAULT, auto_recall_settings, load_config, load_state_layout,
-                             obsidian_git_diagnostics, pi_tool_settings, saved_python, semantic_settings, state_agreement, sync_settings,
-                             symlinked_config_component)
+from config_contract import (DEFAULT_PROFILE, EXTERNAL_SYNC_OWNERS, PROFILE_ENV, PROFILE_NAME, SEMANTIC_DEFAULTS, SYNC_OWNERS,
+                             SYNC_OWNER_DEFAULT, ProfileError,
+                             auto_recall_settings, default_config_path, env_prefix, load_config, load_state_layout,
+                             obsidian_git_diagnostics, pi_tool_settings, profile_config_path, profile_name, profile_report,
+                             saved_python, select_profile_option, selection_env, semantic_settings, state_agreement,
+                             symlinked_config_component, sync_settings)
 from module_loading import load_source
 from python_probe import MIN_PYTHON, MIN_PYTHON_TEXT, explicit_python, gap, saved_problem
 import drive_hygiene
@@ -33,7 +36,6 @@ import retrieval_policy
 INDEX_MODULE = load_source("wiki_cli_bm25", str(Path(__file__).with_name("bm25-index.py")))
 RETRIEVAL_MODULE = load_source("wiki_cli_retrieve", str(Path(__file__).with_name("retrieval.py")))
 LIFECYCLE_MODULE = load_source("wiki_cli_lifecycle", str(Path(__file__).with_name("wiki_lifecycle.py")))
-DEFAULT_CONFIG = Path.home() / ".config/obsidian-second-brain/properties.json"
 DEFAULT_INDEX = Path(".vault-meta/retrieval/bm25.json")
 MAX_EXCERPT = 360
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
@@ -45,7 +47,7 @@ READS_MODULE = load_source("wiki_cli_retrieval_reads", str(Path(__file__).with_n
 
 
 def config_path(explicit: str | None) -> Path:
-    return Path(explicit or os.environ.get("OBSIDIAN_AGENT_CONFIG") or DEFAULT_CONFIG).expanduser().absolute()
+    return default_config_path(explicit)
 
 
 def resolve_vault(explicit: str | None, config: dict[str, Any] | None) -> Path | None:
@@ -302,6 +304,8 @@ def public_doctor(checks: dict[str, Any], client: str, config: dict[str, Any] | 
             checks[section].pop("nextActions", None)
     checks.pop("vaultExists", None)
     checks.pop("wikiExists", None)
+    if (profiles := profile_report(checks["config"]["path"])) is not None:  # additive: absent without profiles
+        checks["profiles"] = profiles
     return checks
 
 
@@ -384,7 +388,7 @@ def add_okf_upgrade(checks: dict[str, Any], vault: Path | None, scan: bool = Tru
         # Both suggestions are read-only: without `--plan` the command is the report (#86 A1, choice 4), and `--plan`
         # writes nothing. Applying a plan needs its reviewed planHash and is never suggested.
         argv = [sys.executable, str(PACKAGE_ROOT / "scripts/obsidian-second-brain.py"), "okf-upgrade", "--vault", str(vault), "--to", OKF_UPGRADE_TARGET]
-        env = {"OBSIDIAN_AGENT_CONFIG": checks["config"]["path"]}
+        env = selection_env(checks["config"]["path"])
         command = shlex.join(argv[2:])
         state["nextActions"] = [_action(
             "okf-upgrade-plan", f"Preview the plan that bumps okf_version to {OKF_UPGRADE_TARGET}: `{command} --plan --steps version`; no blocking findings remain.",
@@ -516,20 +520,20 @@ def _recover_batch_action(vault: Path, config_file: Path, batch_id: str) -> dict
         + (f"; replace the placeholder with a Python {MIN_PYTHON_TEXT}+ that has PyYAML" if placeholder else "") + ".",
         "which-python-runs", [python, str(PACKAGE_ROOT / "scripts/obsidian-second-brain.py"), "batch-recover", "--vault", str(vault),
                               "--batch-id", batch_id],
-        env={"PYTHON": python, "OBSIDIAN_AGENT_CONFIG": str(config_file)}, mutates=True, review=True, manual=placeholder)
+        env={"PYTHON": python, **selection_env(config_file)}, mutates=True, review=True, manual=placeholder)
 
 
 def _next_actions(reason: str, vault: Path | None, config_file: Path, sync_owner: str = SYNC_OWNER_DEFAULT) -> list[dict[str, Any]]:
     python = sys.executable
     cli = str(PACKAGE_ROOT / "scripts/obsidian-second-brain.py")
-    env = {"OBSIDIAN_AGENT_CONFIG": str(config_file)}
+    env = selection_env(config_file)
     scaffold = _action("preview-scaffold", "Preview the reviewed wiki scaffold for the selected vault; apply only its reviewed plan hash.",
                        "2-scaffold-a-new-wiki", [python, cli, "setup", "--vault", str(vault)], env=env)
     configure = _action("preview-configure", "Preview the reviewed configuration plan for the selected vault; apply only its reviewed plan hash.",
                         "4-preview-the-configuration-profile", [python, cli, "setup", "--vault", str(vault), "--configure"], env=env)
     build = _action("build-index", "Rebuild the derived BM25 cache after reviewing pending changes (explicit, derived-state write).",
                     "local-retrieval", [python, str(PACKAGE_ROOT / "scripts/obsidian-second-brain.py"), "build", "--vault", str(vault)],
-                    mutates=True, review=True)
+                    env=env if PROFILE_ENV in env else None, mutates=True, review=True)
     new_config = _configure_new_config(python, cli, vault, env, sync_owner) if reason == "config-missing" else None  # runs git, so only when needed
     repair = [python, cli, "setup", "--vault", str(vault), "--configure", "--python"] if vault else None
     if repair and not gap():
@@ -545,6 +549,11 @@ def _next_actions(reason: str, vault: Path | None, config_file: Path, sync_owner
                                    mutates=True, review=True, manual=True)],
         "config-missing-no-vault": [_action("choose-vault", "Choose an absolute vault path, then preview the reviewed scaffold for it.", "2-scaffold-a-new-wiki", manual=True)],
         "vault-null": [_action("choose-vault", "Choose an absolute vault path explicitly, then preview the reviewed configuration for it.", "selected-config-and-repair", manual=True)],
+        "profile-missing": [_action("choose-profile", "Create the selected profile with `setup --profile <name> --vault <vault> --configure --sync-owner <owner>` "
+                                    "(preview, then apply its plan hash), or select another profile.", "selected-config-and-repair", manual=True, review=True)],
+        "profile-invalid": [_action("repair-profile", "Repair the selected profile file as the error says, preserving unrelated fields, or select another profile.",
+                                    "selected-config-and-repair", manual=True, review=True)],
+        "profile-conflict": [_action("fix-selection", "Unset the selection the error names, or make the two agree.", "selected-config-and-repair", manual=True)],
         "config-invalid": [_action("repair-config", "Run the setup preview if the config error names one; otherwise review a minimal repair of the selected config. Preserve unrelated fields.", "selected-config-and-repair", manual=True, review=True)],
         "vault-missing": [scaffold],
         "vault-not-directory": [_action("choose-vault", "The selected vault is not a directory; choose the intended vault path.", "selected-config-and-repair", manual=True)],
@@ -640,7 +649,8 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
 
     configured = _configured_vault(config) if config_error is None else None
     if vault is None:
-        reason = "config-invalid" if config_error else "config-missing-no-vault" if not config_exists else "vault-null"
+        profile_code = config_error.partition(":")[0] if config_error and config_error.startswith("profile-") else None
+        reason = profile_code or ("config-invalid" if config_error else "config-missing-no-vault" if not config_exists else "vault-null")
         stages.append(_stage("vaultSelected", "blocked", reason, "no vault is selected", source=None))
     else:
         # Attribution only: an otherwise-invalid config can still select its vaultPath.
@@ -929,7 +939,6 @@ def connect_state(config_file: Path) -> dict[str, Any]:
     """Read-only `connect` wiring state (connected, stale, absent, manual-only, advisory newer-package-available); suggestions are never run."""
     state = load_source("wiki_cli_connect", str(Path(__file__).with_name("connect.py"))).status(config_file)
     cli = str(PACKAGE_ROOT / "scripts/obsidian-second-brain.py")
-    env = {"OBSIDIAN_AGENT_CONFIG": str(config_file)}
     broken = {"interpreter-missing", "interpreter-unsuitable"}
 
     def reconnect(name: str, agent: dict[str, Any]) -> list[str]:
@@ -939,13 +948,22 @@ def connect_state(config_file: Path) -> dict[str, Any]:
                 + (["--python", agent["interpreter"]] if not broken & codes else [])
                 + (["--node", agent["node"]] if "node-missing" not in codes and os.access(agent["node"], os.X_OK) else []))
 
+    def selection(agent: dict[str, Any]) -> dict[str, str]:
+        """The config this agent's reconnect selects: its own pinned profile, else never one it was not pinned to."""
+        if "pinnedProfile" in agent:
+            return {PROFILE_ENV: agent["pinnedProfile"], "OBSIDIAN_AGENT_CONFIG": agent["pinnedConfig"]}
+        if not os.environ.get(PROFILE_ENV, "").strip():
+            return {"OBSIDIAN_AGENT_CONFIG": str(config_file)}
+        # A blank profile counts as unset, so the reconnect does not pin the profile this run happens to use.
+        return {PROFILE_ENV: "", "OBSIDIAN_AGENT_CONFIG": agent.get("pinnedConfig") or str(profile_config_path(DEFAULT_PROFILE))}
+
     state["nextActions"] = [
         _action("reconnect-agent", f"Preview the reviewed reconnect for {name}; it repairs the stale wiring only after you apply its plan hash.",
-                "doctor-and-stale-connections", reconnect(name, agent), doc=AGENTS_DOC, env=env, review=True)
+                "doctor-and-stale-connections", reconnect(name, agent), doc=AGENTS_DOC, env=selection(agent), review=True)
         for name, agent in state["agents"].items() if agent["state"] == "stale"
     ] + [
         _action("reconnect-newer-package", f"A newer package than the one {name} runs is installed here; preview a reconnect with this install (advisory, nothing is broken).",
-                "doctor-and-stale-connections", reconnect(name, agent), doc=AGENTS_DOC, env=env, review=True)
+                "doctor-and-stale-connections", reconnect(name, agent), doc=AGENTS_DOC, env=selection(agent), review=True)
         for name, agent in state["agents"].items() if agent["state"] == "newer-package-available"]
     return state
 
@@ -998,8 +1016,8 @@ def setup(vault_arg: str, configure: bool, apply: bool, confirm: str | None, syn
     Raises SetupError for refusals; never runs a suggested next action.
     """
     bootstrap = load_source("wiki_cli_bootstrap", str(Path(__file__).with_name("bootstrap-vault.py")))
-    config_file = bootstrap.config_path()
     vault = Path(vault_arg).expanduser().resolve()
+    config_file = bootstrap.config_path(vault if configure else None)
     try:
         bootstrap.require_sync_owner(config_file, configure, sync_owner, vault)
         plan = bootstrap.plan_for(vault, config_file, configure=configure, sync_owner=sync_owner, python=python)
@@ -1081,6 +1099,8 @@ def print_setup(output: dict[str, Any]) -> None:
         if selected:
             selected = str(Path(selected).expanduser().absolute())
         prefix = f"OBSIDIAN_AGENT_CONFIG={shlex.quote(selected)} " if selected is not None else ""
+        if profile_name():
+            prefix = env_prefix(selection_env(profile_config_path(profile_name())))
         print(f"Review, then apply exactly this plan: {prefix}{shlex.join(argv + ['--apply', '--confirm', output['planHash']])}")
     readiness = output["readiness"]
     print(f"Stage: {readiness['stage']}" + (f" ({readiness['reason']})" if readiness["reason"] else ""))
@@ -1471,10 +1491,27 @@ COMMANDS_HELP = """commands with their own options (COMMAND --help):
   source-review  guide through one source review
   export         copy selected pages to a new directory
   okf-upgrade    migrate the wiki to a newer OKF version
-  mcp            start the stdio MCP server"""
+  mcp            start the stdio MCP server
+
+--profile NAME with any command selects a named vault profile, as OBSIDIAN_AGENT_PROFILE does."""
 
 
 def main() -> int:
+    try:
+        sys.argv[1:] = select_profile_option(sys.argv[1:])
+        return run_command()
+    except ProfileError as exc:
+        if "--json" in sys.argv[1:]:
+            print(json.dumps({"code": exc.code, "error": str(exc)}, ensure_ascii=False))
+        else:
+            print(f"obsidian-second-brain: {exc}", file=sys.stderr)
+        return 1
+
+
+SUBCOMMANDS = ("connect", "index-adopt", "review", "changes", "source-review", "export", "evidence", "maintenance", "okf-upgrade")
+
+
+def run_command() -> int:
     class CliParser(argparse.ArgumentParser):
         def error(self, message: str) -> None:
             arguments = sys.argv[1:]
@@ -1503,6 +1540,9 @@ def main() -> int:
                 raise SystemExit(2)
             super().error(message)
 
+    # A selected profile that cannot be used refuses every command; setup and doctor handle their own below.
+    if sys.argv[1:2] and sys.argv[1] in SUBCOMMANDS and not {"-h", "--help"} & set(sys.argv[1:]) and profile_name():
+        default_config_path()
     if sys.argv[1:2] == ["connect"]:
         # `connect` takes several agent names and its own options, so it parses its own arguments
         # and must be the first argument; the shared parser below does not accept them.
@@ -1686,6 +1726,9 @@ def main() -> int:
     }
     unsupported = sorted(supplied - accepted[args.command] - {"json"})
     unsupported_message = f"unsupported option for {args.command}: " + ", ".join("--" + dest.replace("_", "-") for dest in unsupported)
+    # A selected profile that cannot be used refuses every command; doctor reports it and setup may create it.
+    if args.command not in {"setup", "doctor"} and profile_name():
+        default_config_path(args.config)
     if args.command == "setup":
         # Config selection mirrors bootstrap-vault.py exactly; no other selector applies.
         if args.config is not None:
@@ -1857,14 +1900,24 @@ def main() -> int:
         if args.command in {"doctor", "build"} and embedding & set(unsupported):
             unsupported_message += " (embedding options require doctor --probe-semantic or build --semantic-chunks)"
         parser.error(unsupported_message)
-    config_file = config_path(args.config)
-    config, error = load_config(config_file)
+    profile_error = None
+    try:
+        config_file = config_path(args.config)
+    except ProfileError as exc:  # doctor reports it and diagnoses nothing else; every other command refused above
+        if args.command != "doctor":
+            raise
+        name = os.environ.get(PROFILE_ENV, "")
+        config_file = (profile_config_path(name) if name and exc.code != "profile-conflict" and PROFILE_NAME.fullmatch(name)
+                       else Path(args.config or os.environ.get("OBSIDIAN_AGENT_CONFIG") or profile_config_path(DEFAULT_PROFILE)).expanduser().absolute())
+        profile_error = str(exc)
+    config, error = (None, profile_error) if profile_error else load_config(config_file)
     write_commands = {"batch-inspect", "batch-apply", "batch-recover", "batch-rollback",
                       "capture-inspect", "capture-apply", "observe-inspect", "observe-apply",
                       "baseline-inspect", "baseline-apply"}
     if args.command in write_commands and error:
         return fail(f"invalid selected integration config: {error}")
-    vault = resolve_vault(args.vault, config)
+    # A refused selection never falls back to another vault, not even the one OBSIDIAN_VAULT_PATH names.
+    vault = None if profile_error and not args.vault else resolve_vault(args.vault, config)
     if vault is not None and (args.command in write_commands or args.command == "build"):
         # Every command that writes package state refuses before its first write when sync.owner and the vault's
         # state layout disagree (a missing external layout would otherwise fall back to .vault-meta in the vault).
@@ -2046,6 +2099,13 @@ def main() -> int:
             if output["depth"]["level"] == "quick":
                 print("Depth: quick; not checked: page content hashes, OKF upgrade readiness, retrieval policies, semantic coverage")
             print(f"Config: {'valid' if output['config']['valid'] else 'invalid'} ({output['config']['path']})")
+            if profiles := output.get("profiles"):
+                active = profiles["active"]
+                print(f"Active profile: {active['name'] or 'none'} (from {active['source']})")
+                for entry in profiles["entries"]:
+                    print(f"Profile {entry['name']}: {'valid' if entry['valid'] else entry['code']} (vault {entry['vault'] or 'unknown'}; {entry['config']})")
+                if profiles.get("error"):
+                    print(profiles["error"], file=sys.stderr)
             print(f"Retrieval: {'ready' if output['readiness']['diagnostics']['retrieval']['ready'] else output['readiness']['diagnostics']['retrieval']['reason']}")
             print(f"Lifecycle: {output['readiness']['diagnostics']['lifecycle']['state']}")
             recall = output["autoRecall"]

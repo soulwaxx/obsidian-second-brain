@@ -152,6 +152,9 @@ def state_layout_refusal(vault):
     if not (scripts / 'config_contract.py').is_file():
         selected = Path(os.environ.get('OBSIDIAN_AGENT_CONFIG')
                         or Path.home() / '.config/obsidian-second-brain/properties.json').expanduser()
+        if os.environ.get('OBSIDIAN_AGENT_PROFILE', '').strip():
+            return ('state-layout-unavailable: a profile is selected but scripts/config_contract.py is not next to this '
+                    'middleware copy, so its config cannot be read; refusing to write state')
         if not selected.is_file():
             return None
         return (f'state-layout-unavailable: {selected} exists but scripts/config_contract.py is not next to this '

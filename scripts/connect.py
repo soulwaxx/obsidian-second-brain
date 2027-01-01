@@ -37,7 +37,8 @@ SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
-from config_contract import load_config, saved_python  # noqa: E402
+from config_contract import (PROFILE_ENV, PROFILE_NAME, env_prefix, load_config, saved_python, selection_env,  # noqa: E402
+                             user_config_dir)
 from module_loading import load_source  # noqa: E402
 from python_probe import MIN_PYTHON_TEXT, Refusal, explicit_python, probe_flags, probe_interpreter  # noqa: E402
 import connect_adapters  # noqa: E402
@@ -769,6 +770,9 @@ def manifest_problem(manifest: Any) -> str | None:
             return f"agent {name!r} has a malformed 'createdDirs'"
         if "pinnedConfig" in record and not _absolute(record["pinnedConfig"]):  # optional: only when the entry pins OBSIDIAN_AGENT_CONFIG
             return f"agent {name!r} has a malformed 'pinnedConfig'"
+        pinned_profile = record.get("pinnedProfile", "default")  # optional: only when the entry pins a profile
+        if not isinstance(pinned_profile, str) or not PROFILE_NAME.fullmatch(pinned_profile):
+            return f"agent {name!r} has a malformed 'pinnedProfile'"
     return None
 
 
@@ -791,8 +795,20 @@ def load_manifest(path: Path) -> tuple[dict[str, Any], str | None]:
     return manifest, None
 
 
+def manifest_dir(config_file: Path) -> Path:
+    """The directory, as configured, of the install manifest that goes with this config.
+
+    The agents' files are shared by every profile, so all profiles use the manifest of the standard user config;
+    nothing is ever written into ``profiles/``, where it would be taken for a profile.
+    """
+    parent = config_file.parent.absolute()
+    if os.environ.get(PROFILE_ENV, "").strip() or os.path.realpath(parent) == os.path.realpath(user_config_dir() / "profiles"):
+        return user_config_dir()
+    return parent
+
+
 def manifest_path_for(config_file: Path) -> Path:
-    return Path(os.path.realpath(config_file.parent)) / MANIFEST_NAME
+    return Path(os.path.realpath(manifest_dir(config_file))) / MANIFEST_NAME
 
 
 # -- adapters -------------------------------------------------------------------------------------
@@ -824,8 +840,9 @@ def mcp_command(package_root: Path, node: str = "node", profile: str = "all") ->
 
 def mcp_env(interpreter: str, config_file: Path) -> dict[str, str]:
     env = {"PYTHON": interpreter}
-    if os.environ.get("OBSIDIAN_AGENT_CONFIG"):
-        env["OBSIDIAN_AGENT_CONFIG"] = str(config_file)
+    # A selected profile is pinned with its file, so a variable the agent's shell inherits cannot redirect the entry.
+    if os.environ.get(PROFILE_ENV, "").strip() or os.environ.get("OBSIDIAN_AGENT_CONFIG"):
+        env.update(selection_env(config_file))
     return env
 
 
@@ -1263,7 +1280,8 @@ def plan_agent(adapter: Adapter, ctx: Context, planner: Planner, others: dict[st
         return None
     record: dict[str, Any] = {"version": ctx.version, "packageRoot": str(ctx.package_root), "interpreter": ctx.interpreter,
                               "node": ctx.node, "profile": "all", "mcp": None, "rules": None, "skills": None,
-                              **({"pinnedConfig": ctx.env["OBSIDIAN_AGENT_CONFIG"]} if "OBSIDIAN_AGENT_CONFIG" in ctx.env else {})}
+                              **({"pinnedConfig": ctx.env["OBSIDIAN_AGENT_CONFIG"]} if "OBSIDIAN_AGENT_CONFIG" in ctx.env else {}),
+                              **({"pinnedProfile": ctx.env[PROFILE_ENV]} if ctx.env.get(PROFILE_ENV) else {})}
     for section, plan, present in (("mcp", plan_mcp, adapter.mcp), ("rules", plan_rules, adapter.rules), ("skills", plan_skills, adapter.skills)):
         if ctx.remove or present is not None:
             record[section] = plan(adapter, ctx, planner, (old or {}).get(section), others[section])
@@ -1339,7 +1357,7 @@ def build_plan(names: list[str], *, remove: bool, force: bool, python: str | Non
                 repair = shlex.join([sys.executable, str(PACKAGE_ROOT / "scripts/obsidian-second-brain.py"), "setup",
                                      "--vault", str(vault or "<vault>"), "--configure", "--python"])
                 raise Refusal(refusal.code, f"{refusal} (the saved Python); repair it with: "
-                              f"OBSIDIAN_AGENT_CONFIG={shlex.quote(str(config_file))} {repair} \"$(command -v python3)\"") from refusal
+                              f"{env_prefix(selection_env(config_file))}{repair} \"$(command -v python3)\"") from refusal
             node_path = resolve_node(node)
             notes.extend(interpreter_notes)
             if not (PACKAGE_ROOT / LAUNCHER).is_file():
@@ -1351,8 +1369,8 @@ def build_plan(names: list[str], *, remove: bool, force: bool, python: str | Non
                   env=mcp_env(interpreter, config_file) if interpreter else {}, manifest=manifest,
                   remove=remove, force=force, sources={} if remove else skill_sources(), notes=notes,
                   adapters=by_name, selected=frozenset(names))
-    if manifest_path.parent != config_file.parent.absolute():
-        ctx.aliases[str(manifest_path)] = str(config_file.parent.absolute() / MANIFEST_NAME)
+    if manifest_path.parent != manifest_dir(config_file):
+        ctx.aliases[str(manifest_path)] = str(manifest_dir(config_file) / MANIFEST_NAME)
     planner = Planner(ctx)
     selected = set(names)
     others = {section: _owners(ctx, selected, section) for section in ("mcp", "rules", "skills")}
@@ -1620,7 +1638,9 @@ def evaluate(record: dict[str, Any], probes: dict[str, str | None] | None = None
     if not os.access(record["node"], os.X_OK):
         reasons.append({"code": "node-missing", "detail": record["node"]})
     if "pinnedConfig" in record and not os.path.isfile(record["pinnedConfig"]):
-        reasons.append({"code": "pinned-config-missing", "detail": f"the entry pins OBSIDIAN_AGENT_CONFIG={record['pinnedConfig']}, which no longer exists"})
+        pinned = f"profile {record['pinnedProfile']} (" if "pinnedProfile" in record else ""
+        reasons.append({"code": "pinned-config-missing", "detail": f"the entry pins {pinned}OBSIDIAN_AGENT_CONFIG={record['pinnedConfig']}"
+                        f"{')' if pinned else ''}, which no longer exists"})
     reasons += _entry_state(record)
     if adapter is not None and adapter.mcp and adapter.mcp.extra and record.get("mcp"):
         item = record["mcp"]
@@ -1769,7 +1789,7 @@ def _agent_status(adapter: Adapter | None, record: dict[str, Any] | None, home: 
     return {"title": adapter.title if adapter else None, "state": state, "detected": detected,
             "verification": adapter.verification if adapter else None, "adapterRegistered": adapter is not None,
             "version": (record or {}).get("version"), "interpreter": (record or {}).get("interpreter"), "node": (record or {}).get("node"),
-            **({"pinnedConfig": record["pinnedConfig"]} if record and "pinnedConfig" in record else {}), "reasons": reasons}
+            **{key: record[key] for key in ("pinnedConfig", "pinnedProfile") if record and key in record}, "reasons": reasons}
 
 
 def status(config_file: Path, home: Path | None = None) -> dict[str, Any]:
@@ -1893,6 +1913,8 @@ def _print_plan(output: dict[str, Any], names: list[str], args: argparse.Namespa
     elif any(item["op"] != "unchanged" for item in plan["files"]):
         selected = os.environ.get("OBSIDIAN_AGENT_CONFIG")
         prefix = f"OBSIDIAN_AGENT_CONFIG={shlex.quote(str(Path(selected).expanduser().absolute()))} " if selected else ""
+        if os.environ.get(PROFILE_ENV, "").strip():
+            prefix = env_prefix(selection_env(plan["config"]))
         argv = ["obsidian-second-brain", "connect", *names] + (["--remove"] if args.remove else []) + (["--force"] if args.force else []) \
             + (["--python", plan["interpreter"]] if args.python or (explicit_python() and not args.remove) else []) + (["--node", plan["node"]] if args.node else []) + ["--apply", "--confirm", output["planHash"]]
         print(f"Review, then apply exactly this plan: {prefix}{shlex.join(argv)}")

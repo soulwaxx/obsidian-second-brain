@@ -20,6 +20,20 @@ snapshot_file() {
 script_root=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 properties=${OBSIDIAN_AGENT_CONFIG:-$HOME/.config/obsidian-second-brain/properties.json}
 explicit_override=${OBSIDIAN_VAULT_PATH:-}
+blank='^[[:space:]]*$'
+# A selected profile names its own file, which the saved Python is read from too; config_contract.py owns the rule
+# and refuses what disagrees with it. A value that is not a profile name names no file.
+selection_prefix= # names the profile in printed commands
+select_profile() {
+  local LC_ALL=C name='^[a-z0-9][a-z0-9_-]{0,63}$'
+  if [[ ! $1 =~ $name ]]; then properties=/dev/null; return; fi
+  selection_prefix="OBSIDIAN_AGENT_PROFILE=$1 "
+  case $1 in
+  default) properties=$HOME/.config/obsidian-second-brain/properties.json ;;
+  *) properties=$HOME/.config/obsidian-second-brain/profiles/$1.json ;;
+  esac
+}
+[[ ${OBSIDIAN_AGENT_PROFILE:-} =~ $blank ]] || select_profile "$OBSIDIAN_AGENT_PROFILE"
 
 # The interpreter: an explicit PYTHON, then the config's saved `python`, then python3 from PATH. Bash cannot read
 # JSON, so the line setup writes is only where to start; the config step below takes the value Python parsed.
@@ -36,7 +50,6 @@ use_saved_python() {
 # A launcher or this hook hands its choice to children in PYTHON and names it in OSB_CHOSEN_PYTHON, so that only
 # another value counts as the user's own.
 explicit_python=0
-blank='^[[:space:]]*$'
 if [[ ! ${PYTHON:-} =~ $blank ]] && [ "$PYTHON" != "${OSB_CHOSEN_PYTHON:-}" ]; then
   python=$PYTHON explicit_python=1
 else
@@ -64,8 +77,8 @@ drop_saved_python() {
 }
 
 python_refusal() {
-  printf 'Saved Python %s %s; wiki writes are refused. If a reviewed batch is unfinished, recover it first (`doctor` lists the step). Preview the repair, then run the command it prints: OBSIDIAN_AGENT_CONFIG=%q node %q setup --vault %q --configure --python "$(command -v python3)"' \
-    "$saved_python" "$python_problem" "$properties" "$script_root/scripts/obsidian-second-brain.mjs" "${vault:-<vault>}"
+  printf 'Saved Python %s %s; wiki writes are refused. If a reviewed batch is unfinished, recover it first (`doctor` lists the step). Preview the repair, then run the command it prints: %sOBSIDIAN_AGENT_CONFIG=%q node %q setup --vault %q --configure --python "$(command -v python3)"' \
+    "$saved_python" "$python_problem" "$selection_prefix" "$properties" "$script_root/scripts/obsidian-second-brain.mjs" "${vault:-<vault>}"
 }
 
 # Claude SubagentStart: give a specialist started with a wiki-save-handoff line the messages it names. Reads the
@@ -200,6 +213,7 @@ case "$config_error" in
   removed_key_hint="Do not edit $properties by hand. Run the preview command in the error, show the user its changes, and apply it with \`--apply --confirm <planHash>\` only after they approve."
   config_remedy=$removed_key_hint
   ;;
+profile-*) config_remedy='fix the profile selection or the selected profile file before wiki writes' ;;
 esac
 
 feature_enabled() {
@@ -223,6 +237,12 @@ if [ "$cmd" = prewrite ] && [ -n "$config_error" ] && [ "${config_error#state-la
     || hook_json deny "Obsidian configuration is invalid ($config_error); $config_remedy"
   exit 0
 fi
+# A refused profile selection names no vault: say so at session start instead of staying silent.
+if [ "$cmd" = start ] && [ "${config_error#profile-}" != "$config_error" ]; then
+  printf 'Obsidian integration configuration needs repair: %s\n' "$config_error"
+  printf 'Stop wiki writes. %s; do not use another profile or config instead.\n' "${removed_key_hint:-Fix the profile selection or the selected profile file}"
+  exit 0
+fi
 vault=$(canonical_dir "${OBSIDIAN_VAULT_PATH:-}") || exit 0
 invocation_cwd=$(pwd -P)
 
@@ -234,10 +254,10 @@ state_repair_hint=
 case "$config_error" in
 state-layout-*)
   state_layout_error=1
-  doctor_cmd=$(printf 'OBSIDIAN_AGENT_CONFIG=%q %q %q doctor --vault %q' "$properties" "$python" "$script_root/scripts/obsidian-second-brain.py" "$vault")
+  doctor_cmd=$(printf '%sOBSIDIAN_AGENT_CONFIG=%q %q %q doctor --vault %q' "$selection_prefix" "$properties" "$python" "$script_root/scripts/obsidian-second-brain.py" "$vault")
   state_repair_hint="do not edit the integration config or remove sync.owner to clear it; run \`$doctor_cmd\` and follow its reviewed next action"
   if [ -n "$state_fix_owner" ]; then
-    setup_cmd=$(printf 'OBSIDIAN_AGENT_CONFIG=%q %q %q setup --vault %q --configure --sync-owner %q' "$properties" "$python" "$script_root/scripts/obsidian-second-brain.py" "$vault" "$state_fix_owner")
+    setup_cmd=$(printf '%sOBSIDIAN_AGENT_CONFIG=%q %q %q setup --vault %q --configure --sync-owner %q' "$selection_prefix" "$properties" "$python" "$script_root/scripts/obsidian-second-brain.py" "$vault" "$state_fix_owner")
     state_repair_hint="$state_repair_hint (setup preview: \`$setup_cmd\`; apply only its reviewed plan hash)"
   else
     state_repair_hint="$state_repair_hint (inspect the state directory and marker the error names; nothing there is changed or deleted automatically)"
@@ -469,7 +489,11 @@ start)
   *) sync_tail='Obsidian Git-owned' ;;
   esac
   printf 'Configured Obsidian wiki: %s/wiki (OKF v0.3; writes are guarded and validated; sync is %s).\n' "$vault" "$sync_tail"
-  printf 'Selected Obsidian integration config: %s (OBSIDIAN_AGENT_CONFIG selects this file; OBSIDIAN_VAULT_PATH overrides vaultPath).\n' "$properties"
+  if [ -n "$selection_prefix" ]; then
+    printf 'Selected Obsidian integration config: %s (profile %s, selected by OBSIDIAN_AGENT_PROFILE).\n' "$properties" "$OBSIDIAN_AGENT_PROFILE"
+  else
+    printf 'Selected Obsidian integration config: %s (OBSIDIAN_AGENT_CONFIG selects this file; OBSIDIAN_VAULT_PATH overrides vaultPath).\n' "$properties"
+  fi
   if [ -n "$python_problem" ]; then
     printf 'Stop wiki writes. %s\n' "$(python_refusal)"
     exit 0

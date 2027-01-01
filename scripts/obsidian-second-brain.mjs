@@ -9,10 +9,19 @@ const script = fileURLToPath(new URL("./obsidian-second-brain.py", import.meta.u
 const bridge = fileURLToPath(new URL("./pi_wiki_tools.py", import.meta.url));
 const args = process.argv.slice(2);
 const native = args[0] === "--pi-tool" || args[0] === "--mcp-tool-read" || args[0] === "--mcp-tool-all";
-const mcp = args[0] === "mcp";
+const { names: profileOptions, rest: commandArgs } = splitProfile(args);
+const mcp = commandArgs[0] === "mcp";
 const target = native ? bridge : script;
 const home = (value) => (value === "~" ? os.homedir() : value?.startsWith("~/") ? path.join(os.homedir(), value.slice(2)) : value);
 const selectedConfig = (given) => path.resolve(home(given?.trim()) || path.join(os.homedir(), ".config/obsidian-second-brain/properties.json"));
+// The profile a --profile option or OBSIDIAN_AGENT_PROFILE names (blank is unset), its file, and the config this
+// process reads. config_contract.py owns the rule and refuses every contradiction; no file for a name that is not one.
+const PROFILE_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const selectedProfile = () => profileOptions[0] ?? (process.env.OBSIDIAN_AGENT_PROFILE?.trim() ? process.env.OBSIDIAN_AGENT_PROFILE : undefined);
+const profileFile = (name) => (name === "default" ? selectedConfig("")
+  : PROFILE_NAME.test(name) ? path.join(os.homedir(), ".config/obsidian-second-brain/profiles", `${name}.json`) : os.devNull);
+const activeConfig = (given) => (selectedProfile() === undefined ? selectedConfig(given) : profileFile(selectedProfile()));
+if (mcp) selectProfileForServer();
 const explicit = explicitPython();
 const { python, refusal } = selectPython();
 // Children get the choice in PYTHON; the marker keeps one that runs this launcher from reading it as the user's own.
@@ -36,15 +45,44 @@ function explicitPython() {
   return value?.trim() && value !== chosen ? value : "";
 }
 
+function splitProfile(argv) {
+  const names = [];
+  const rest = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    const argument = argv[index];
+    if (argument === "--") { rest.push(...argv.slice(index)); break; }
+    if (argument === "--profile") names.push(argv[index += 1] ?? "");
+    else if (argument.startsWith("--profile=")) names.push(argument.slice("--profile=".length));
+    else rest.push(argument);
+  }
+  return { names, rest };
+}
+
+// `mcp --profile NAME` selects the profile for the server and every tool process it starts, as the CLI does.
+function selectProfileForServer() {
+  if (!profileOptions.length) return;
+  const [name] = profileOptions;
+  const current = process.env.OBSIDIAN_AGENT_PROFILE;
+  const other = profileOptions.find((value) => value !== name) ?? (current?.trim() && current !== name ? current : undefined);
+  const refusal = !PROFILE_NAME.test(name) ? `profile-invalid: ${JSON.stringify(name)} is not a profile name`
+    : other === undefined ? "" : `profile-conflict: --profile names ${JSON.stringify(name)}, but ${JSON.stringify(other)} is also selected`;
+  if (refusal) {
+    console.error(`obsidian-second-brain mcp: ${refusal}`);
+    process.exit(1);
+  }
+  process.env.OBSIDIAN_AGENT_PROFILE = name;
+  process.env.OSB_PROFILE_OPTION = name;
+}
+
 // An explicit PYTHON, then the integration config's `python` (read as config_contract.py's saved_python does), then
 // python3 from PATH. A saved interpreter that cannot do the work is never silently replaced: `refusal` names it, and
 // python3 from PATH runs only what reports or repairs it (doctor, setup, and the MCP server that offers doctor).
 function selectPython() {
   if (explicit) return { python: explicit };
   let command = 0;
-  while (!native && args[command]?.startsWith("--")) command += args[command] === "--config" || args[command] === "--vault" ? 2 : 1;
+  while (!native && args[command]?.startsWith("--")) command += ["--config", "--vault", "--profile"].includes(args[command]) ? 2 : 1;
   const named = native ? -1 : args.findIndex((arg) => arg === "--config" || arg.startsWith("--config="));
-  const file = selectedConfig(named < 0 ? process.env.OBSIDIAN_AGENT_CONFIG : args[named].includes("=") ? args[named].slice(9) : args[named + 1]);
+  const file = activeConfig(named < 0 ? process.env.OBSIDIAN_AGENT_CONFIG : args[named].includes("=") ? args[named].slice(9) : args[named + 1]);
   let config;
   try {
     if (statSync(file).isFile()) config = JSON.parse(readFileSync(file, "utf8")); // a FIFO would block
@@ -60,7 +98,7 @@ function selectPython() {
   const problem = ["ENOENT", "EACCES"].includes(result.error?.code) ? "is missing or is not executable" : result.stdout?.trim() || "could not be run";
   const quote = (text) => `'${String(text).replaceAll("'", "'\\''")}'`;
   return { python: "python3", refusal: `Saved Python ${saved} ${problem}; wiki work is refused. Preview the repair, then run the command it prints: `
-    + `OBSIDIAN_AGENT_CONFIG=${quote(file)} node ${quote(fileURLToPath(import.meta.url))} setup --vault ${quote(typeof config.vaultPath === "string" ? config.vaultPath : "<vault>")} `
+    + `${selectedProfile() === undefined ? "" : `OBSIDIAN_AGENT_PROFILE=${quote(selectedProfile())} `}OBSIDIAN_AGENT_CONFIG=${quote(file)} node ${quote(fileURLToPath(import.meta.url))} setup --vault ${quote(typeof config.vaultPath === "string" ? config.vaultPath : "<vault>")} `
     + '--configure --python "$(command -v python3)"' };
 }
 
@@ -242,10 +280,10 @@ function profileOf(value) {
 
 
 function serveMcp() {
-  const flags = args.slice(1);
-  const usage = (message) => { console.error(`obsidian-second-brain mcp: ${message}\nUsage: obsidian-second-brain mcp [--tools ${PROFILE_HELP}]`); process.exitCode = 2; };
+  const flags = commandArgs.slice(1);
+  const usage = (message) => { console.error(`obsidian-second-brain mcp: ${message}\nUsage: obsidian-second-brain mcp [--profile NAME] [--tools ${PROFILE_HELP}]`); process.exitCode = 2; };
   if (flags.length === 1 && (flags[0] === "--help" || flags[0] === "-h")) {
-    console.log(`Usage: obsidian-second-brain mcp [--tools ${PROFILE_HELP}]`);
+    console.log(`Usage: obsidian-second-brain mcp [--profile NAME] [--tools ${PROFILE_HELP}]`);
     return;
   }
   let profileName = "read";
@@ -301,7 +339,7 @@ function serveMcp() {
   let locator;
   let locatorChild;
   const resolveLocator = () => locator ??= new Promise((resolve) => {
-    const configPath = selectedConfig(process.env.OBSIDIAN_AGENT_CONFIG);
+    const configPath = activeConfig(process.env.OBSIDIAN_AGENT_CONFIG);
     let output = "";
     const done = (value) => { clearTimeout(timer); resolve(value); };
     const timer = setTimeout(() => { locatorChild?.kill("SIGKILL"); done(null); }, MCP_LOCATOR_DEADLINE);
