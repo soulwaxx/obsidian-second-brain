@@ -1076,7 +1076,7 @@ Bundle.
             nonlocal replaced, fifo_state
             if name == path.name and dir_fd is not None and not replaced:
                 os.unlink(name, dir_fd=dir_fd)
-                os.mkfifo(name, mode=0o600, dir_fd=dir_fd)
+                os.mkfifo(path, mode=0o600)  # python.org's macOS 3.12 build has no dir_fd here
                 fifo_state = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
                 replaced = True
                 self.assertTrue(flags & getattr(os, "O_NONBLOCK", 0))
