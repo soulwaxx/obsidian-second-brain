@@ -37,7 +37,7 @@ SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
-from config_contract import (PROFILE_ENV, PROFILE_NAME, env_prefix, load_config, saved_python, selection_env,  # noqa: E402
+from config_contract import (PROFILE_ENV, PROFILE_NAME, ProfileError, env_prefix, load_config, saved_python, selection_env,  # noqa: E402
                              user_config_dir)
 from module_loading import load_source  # noqa: E402
 from python_probe import MIN_PYTHON_TEXT, Refusal, explicit_python, probe_flags, probe_interpreter  # noqa: E402
@@ -1948,7 +1948,6 @@ def main(argv: list[str]) -> int:
         parser.error("--python and --node do not apply to --remove")
     names = sorted(set(args.agents))
     home = Path.home()
-    config_file = config_file_path()
 
     def fail(code: str, message: str, **extra: Any) -> int:
         if args.json:
@@ -1962,6 +1961,7 @@ def main(argv: list[str]) -> int:
         return 1
 
     try:
+        config_file = config_file_path()
         if not names:
             output = list_agents(config_file, home)
             if args.json:
@@ -1989,6 +1989,8 @@ def main(argv: list[str]) -> int:
     except ConnectError as exc:
         return fail(exc.code, str(exc), **exc.extra)
     except Refusal as exc:
+        return fail(exc.code, str(exc))
+    except ProfileError as exc:
         return fail(exc.code, str(exc))
 
 

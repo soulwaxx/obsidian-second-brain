@@ -707,7 +707,7 @@ def main():
         report["provenance"]["goldFileHash"] = digest(gold_bytes)
         print(json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2))
         return int(any(r["semanticStatus"] in {"failed", "unavailable", "partial"} for r in report["queries"]))
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, CLI.ProfileError) as exc:
         parser.exit(1, f"evaluate-retrieval: {exc}\n")
 
 

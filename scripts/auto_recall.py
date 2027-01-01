@@ -30,7 +30,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from config_contract import AUTO_RECALL_BOUNDS, AUTO_RECALL_DEFAULTS, auto_recall_settings, load_config, semantic_settings
+from config_contract import (AUTO_RECALL_BOUNDS, AUTO_RECALL_DEFAULTS, ProfileError, auto_recall_settings, default_config_path,
+                             load_config, profile_name, semantic_settings)
 from module_loading import load_source
 import retrieval_projection
 import retrieval_tokenizer
@@ -432,6 +433,12 @@ def main() -> int:
     try:
         prompt = sys.stdin.read()
     except (OSError, UnicodeError):
+        return 0
+    try:
+        if args.config is not None and profile_name() is not None:
+            default_config_path(args.config)
+    except ProfileError as exc:
+        print(f"auto-recall: {exc}", file=sys.stderr)
         return 0
     config, error = load_config(args.config) if args.config is not None else (None, None)
     settings = auto_recall_settings(config if not error else None)

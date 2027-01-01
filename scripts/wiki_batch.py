@@ -1652,16 +1652,21 @@ def main() -> int:
         p.add_argument("--vault", required=True, type=Path)
     args = parser.parse_args()
     try:
+        # A selected profile is checked before anything is read or written; recover and rollback then use its file,
+        # as the CLI does, instead of the one the journal recorded.
+        selected = None
+        if CONFIG.profile_name() is not None:
+            selected = CONFIG.default_config_path(getattr(args, "config", None))
         if args.command in {"inspect", "apply"}:
             bundle = json.loads(args.bundle.read_text(encoding="utf-8"))
             result = inspect(args.vault, bundle, args.config, args.authority) if args.command == "inspect" else apply(args.vault, bundle, args.config, args.plan_hash, args.authority)
         elif args.command == "recover":
-            result = recover(args.vault, args.batch_id)
+            result = recover(args.vault, args.batch_id, selected)
         else:
-            result = rollback(args.vault, args.batch_id)
+            result = rollback(args.vault, args.batch_id, selected)
         print(json.dumps(result, ensure_ascii=False, sort_keys=True))
         return 0
-    except (BatchError, LIFECYCLE.LifecycleError, OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (BatchError, CONFIG.ProfileError, LIFECYCLE.LifecycleError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"wiki-batch: {exc}", file=sys.stderr)
         return 1
 

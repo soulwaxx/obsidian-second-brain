@@ -494,6 +494,52 @@ class BrokenMidSessionTest(ProfileTest):
                 self.assertEqual(pending.stdout.strip(), "clean", pending.stderr)
 
 
+class ReviewedScriptTest(ProfileTest):
+    """Scripts run directly with --config keep the profile rule."""
+
+    def script(self, name: str, *args: object, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+        result = self.run_command([sys.executable, ROOT / "scripts" / name, *args], env)
+        self.assertNotIn("Traceback", result.stderr)
+        return result
+
+    def test_batch_refuses_a_conflicting_or_missing_profile_before_writing(self) -> None:
+        bundle = self.root / "bundle.json"
+        bundle.write_text(json.dumps({"version": 1, "operations": [
+            {"path": "wiki/batched.md", "expectedHash": None, "content": PAGE}]}))
+        inspect = self.script("wiki_batch.py", "inspect", "--vault", self.a, "--config", self.default_file, bundle)
+        plan = json.loads(inspect.stdout)["planHash"]
+        apply = ("apply", "--vault", self.a, "--config", self.default_file, bundle, "--plan-hash", plan)
+        again = ("inspect", "--vault", self.a, "--config", self.default_file, bundle)
+        for args, code in ((apply, "profile-conflict"), (again, "profile-conflict"),
+                           (("recover", "--vault", self.a, "0" * 32), "profile-missing"),
+                           (("rollback", "--vault", self.a, "0" * 32), "profile-missing")):
+            with self.subTest(args[0]):
+                result = self.script("wiki_batch.py", *args,
+                                     env={"OBSIDIAN_AGENT_PROFILE": "work" if code == "profile-conflict" else "gone"})
+                self.assertEqual((result.returncode, code in result.stderr), (1, True), result.stderr)
+        gone = ("apply", "--vault", self.a, "--config", self.profiles / "gone.json", bundle, "--plan-hash", plan)
+        result = self.script("wiki_batch.py", *gone, env={"OBSIDIAN_AGENT_PROFILE": "gone"})
+        self.assertEqual((result.returncode, "profile-missing" in result.stderr), (1, True), result.stderr)
+        self.assertFalse((self.a / "wiki/batched.md").exists())
+        agreeing = self.script("wiki_batch.py", *apply, env={"OBSIDIAN_AGENT_PROFILE": "default"})
+        self.assertEqual(agreeing.returncode, 0, agreeing.stderr)
+
+    def test_semantic_refresh_connect_recall_and_evaluation_refuse_cleanly(self) -> None:
+        env = {"OBSIDIAN_AGENT_PROFILE": "work"}
+        for command in ("start", "run"):
+            with self.subTest(command):
+                result = self.script("semantic_refresh.py", command, "--vault", self.a, "--config", self.default_file, env=env)
+                self.assertEqual((result.returncode, "profile-conflict" in result.stderr), (1, True), result.stderr)
+                agreeing = self.script("semantic_refresh.py", command, "--vault", self.b, "--config", self.work_file, env=env)
+                self.assertEqual(agreeing.returncode, 0, agreeing.stderr)
+        connect = self.script("connect.py", env={"OBSIDIAN_AGENT_PROFILE": "gone"})
+        self.assertEqual((connect.returncode, "profile-missing" in connect.stderr), (1, True), connect.stderr)
+        answer = self.script("connect.py", "--json", env={"OBSIDIAN_AGENT_PROFILE": "gone"})
+        self.assertEqual(json.loads(answer.stdout)["code"], "profile-missing")
+        recall = self.script("auto_recall.py", "--vault", self.a, "--config", self.default_file, env=env)
+        self.assertEqual((recall.returncode, recall.stdout, "profile-conflict" in recall.stderr), (0, "", True), recall.stderr)
+
+
 class InheritanceTest(ProfileTest):
     @unittest.skipUnless(NODE, "node is required")
     def test_processes_started_for_a_profile_option_inherit_it(self) -> None:

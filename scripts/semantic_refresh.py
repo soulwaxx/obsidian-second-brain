@@ -40,7 +40,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from config_contract import load_config, load_state_layout, semantic_settings, state_agreement
+from config_contract import (ProfileError, default_config_path, load_config, load_state_layout, profile_name,
+                             semantic_settings, state_agreement)
 from module_loading import load_source
 import semantic_profiles
 
@@ -200,6 +201,12 @@ def main() -> int:
     parser.add_argument("--vault", type=Path, required=True)
     parser.add_argument("--config", type=Path, required=True, help="selected integration config")
     args = parser.parse_args()
+    try:
+        if profile_name() is not None:
+            default_config_path(args.config)
+    except ProfileError as exc:
+        print(f"semantic-refresh: {exc}", file=sys.stderr)
+        return 1
     vault = args.vault.expanduser().resolve()
     return start(vault, args.config) if args.command == "start" else worker(vault, args.config)
 
