@@ -532,6 +532,11 @@ def switch_plan(vault: Path, config: Path, *, stored: str | None, old: str | Non
                      "Desktop & Documents, or a Drive or Dropbox mirror folder).",
                      *_other_configs(vault, config, old)],
     }
+    if git_worktree(vault) != vault.resolve():
+        switch["warnings"].append(
+            "the vault is below its repository root, so doctor will report the workflow as blocked with "
+            "vault-not-git-worktree (no Git repository at the vault root), although writes through the package keep "
+            "working. Doctor stays that way until the vault is the repository root")
     if source is None and existing is None and any((vault / "wiki").rglob("index.md")):
         switch["warnings"].append(
             "no ownership record was found, although the wiki has index pages: the package will not treat them as its "

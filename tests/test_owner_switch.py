@@ -310,6 +310,8 @@ class SwitchTests(Base):
         (self.vault / ".gitignore").write_bytes(b"keep\r\n")
         plan = self.preview(*SWITCH)["plan"]
         self.assertEqual(plan["switch"]["ownershipRecord"]["destination"]["path"], str(self.vault / ".vault-meta" / JOURNAL))
+        warning = "doctor will report the workflow as blocked with vault-not-git-worktree"
+        self.assertIn(warning, " ".join(plan["switch"]["warnings"]))
         self.apply(*SWITCH)
         ignore = (self.vault / ".gitignore").read_bytes()
         self.assertTrue(ignore.startswith(b"keep\r\n"))
@@ -327,6 +329,7 @@ class SwitchTests(Base):
         self.git("worktree", "add", "-q", str(self.root / "vault"))
         self.vault = self.root / "vault"
         self.start_external(git=False)
+        self.assertNotIn("vault-not-git-worktree", " ".join(self.preview(*SWITCH)["plan"]["switch"]["warnings"]))
         self.apply(*SWITCH)
         self.assertTrue((main / ".git/worktrees/vault" / JOURNAL).is_file())
         self.assert_switched("first")
