@@ -36,15 +36,22 @@ SWITCH = ("--configure", "--sync-owner", "obsidian-git")
 KILL_DRIVER = """
 import os, runpy, sys
 limit, count = int(os.environ["KILL_AT"]), [0]
-def counted(function):
+# With FAIL_AT=n the nth retirement of a marker fails, and only the file-system changes of the rollback are counted.
+fail_at, retirements = int(os.environ.get("FAIL_AT", "0")), [0]
+def counted(name, function):
     def inner(*args, **kwargs):
-        count[0] += 1
-        if count[0] == limit:
-            os._exit(99)
+        if name == "rename" and args[0] == "vault.json":
+            retirements[0] += 1
+            if retirements[0] == fail_at:
+                raise OSError("induced failure")
+        if retirements[0] >= fail_at:
+            count[0] += 1
+            if count[0] == limit:
+                os._exit(99)
         return function(*args, **kwargs)
     return inner
 for name in ("mkdir", "replace", "link", "rename", "unlink"):
-    setattr(os, name, counted(getattr(os, name)))
+    setattr(os, name, counted(name, getattr(os, name)))
 script = sys.argv[1]
 sys.argv = sys.argv[1:]
 sys.path.insert(0, os.path.dirname(script))
@@ -574,30 +581,63 @@ class RecordTests(Base):
 
 
 class InterruptionTests(Base):
-    def kill_at_every_step(self, args):
-        """Stop the switch before each file-system change in turn, check writes are refused, then rerun it."""
+    def assert_refused_or_complete(self, record, refused):
+        """After a kill: a hook write is refused, or one owner's layout is complete with the ownership record."""
+        if self.config_value()["vaultPath"] != str(self.vault):
+            return  # a moved vault the config does not name yet: the hook does not govern it
+        # An allowed prewrite leaves a capture behind, so put the lifecycle folders back as the kill left them.
+        # Only those: copying the whole tree would split the two names a killed rollback can leave on one file.
+        kept = self.root.parent / f"{self.root.name}.killed"
+        folders = [*(root / "lifecycle" for root in self.root.glob("state/obsidian-second-brain/vaults/*")),
+                   self.vault / ".vault-meta/lifecycle"]
+        saved = [(folder, kept / str(number)) for number, folder in enumerate(folders)]
+        for folder, copy in saved:
+            if folder.exists():
+                shutil.copytree(folder, copy)
+        reason = self.denial()
+        for folder, copy in saved:
+            shutil.rmtree(folder, ignore_errors=True)
+            if copy.exists():
+                shutil.copytree(copy, folder)
+        shutil.rmtree(kept, ignore_errors=True)
+        if reason is not None:
+            refused.append(reason)
+        elif self.config_value()["sync"]["owner"] == "external":
+            self.assertEqual(json.loads((self.state() / "vault.json").read_text())["syncOwner"], "external")
+            self.assertEqual((self.state() / JOURNAL).read_bytes(), record)
+        else:
+            self.assertFalse((self.state() / "vault.json").exists())
+            self.assertEqual((self.vault / ".git" / JOURNAL).read_bytes(), record)
+
+    def kill_at_every_step(self, args, fail_at=0):
+        """Stop the switch (or, with ``fail_at``, its rollback) before each file-system change in turn, then rerun it."""
+        old = self.state(self.root / "vault") / JOURNAL
+        record = (old if old.exists() else self.state() / JOURNAL).read_bytes()
         saved = self.root.parent / f"{self.root.name}.saved"
         self.addCleanup(shutil.rmtree, saved, True)
         shutil.copytree(self.root, saved, symlinks=True)
         driver = self.root.parent / f"{self.root.name}.driver.py"
         driver.write_text(KILL_DRIVER)
         self.addCleanup(driver.unlink)
-        initial_config = self.config.read_bytes()
+        initial_config, initial = self.config.read_bytes(), self.contents()
         refused = []
         for step in range(1, 60):
             plan_hash = self.preview(*args)["planHash"]
-            self.env["KILL_AT"] = str(step)
+            self.env.update(KILL_AT=str(step), FAIL_AT=str(fail_at))
             result = self.run_process([sys.executable, driver, BOOTSTRAP, "--vault", self.vault, *args,
                                        "--apply", "--confirm", plan_hash])
-            del self.env["KILL_AT"]
-            if result.returncode == 0:
+            del self.env["KILL_AT"], self.env["FAIL_AT"]
+            if result.returncode == (1 if fail_at else 0):
+                if fail_at:
+                    self.assertIn("induced failure", result.stdout + result.stderr)
+                    self.assertEqual(self.contents(), initial)
                 return step, refused
             self.assertEqual(result.returncode, 99, result.stdout + result.stderr)
             with self.subTest(step=step):
-                if self.config.read_bytes() != initial_config:
-                    reason = self.denial()
-                    self.assertIsNotNone(reason, "writes are allowed although the switch is unfinished")
-                    refused.append(reason)
+                before = len(refused)
+                self.assert_refused_or_complete(record, refused)
+                if not fail_at and self.config.read_bytes() != initial_config:
+                    self.assertGreater(len(refused), before, "writes are allowed although the switch is unfinished")
                 self.apply(*args)
                 self.assert_switched("first")
                 self.hook_write("after")
@@ -624,6 +664,46 @@ class InterruptionTests(Base):
         steps, refused = self.kill_at_every_step((*SWITCH, "--moved-from", str(self.root / "vault")))
         self.assertGreaterEqual(steps, 8)
         self.assertTrue(refused)
+
+    def move_and_name_the_new_path(self):
+        old, self.vault = self.vault, self.root / "moved"
+        old.rename(self.vault)
+        self.config.write_text(json.dumps({**self.config_value(), "vaultPath": str(self.vault)}))
+        return old
+
+    def test_a_kill_while_switching_a_moved_vault_the_config_already_names(self):
+        self.start_external()
+        old = self.move_and_name_the_new_path()
+        steps, refused = self.kill_at_every_step((*SWITCH, "--moved-from", str(old)))
+        self.assertGreaterEqual(steps, 8)
+        self.assertTrue(refused)
+
+    def test_a_kill_during_the_rollback_of_a_switch(self):
+        self.start_external()
+        steps, refused = self.kill_at_every_step(SWITCH, fail_at=1)
+        self.assertGreaterEqual(steps, 6)
+        self.assertTrue(refused)
+
+    def test_a_kill_during_the_rollback_of_a_moved_vault(self):
+        self.start_external()
+        old = self.move_and_name_the_new_path()
+        steps, refused = self.kill_at_every_step((*SWITCH, "--moved-from", str(old)), fail_at=2)
+        self.assertGreaterEqual(steps, 8)
+        self.assertTrue(refused)
+
+    def test_a_write_between_the_move_of_the_state_and_its_retirement_can_be_resolved(self):
+        self.start_external()
+        old = self.move_and_name_the_new_path()
+        # As a kill leaves it: the new path has its record and marker, and the old two are not retired yet.
+        record = (self.state(old) / JOURNAL).read_bytes()
+        self.layout.create_external(self.vault, "external")
+        (self.state() / JOURNAL).write_bytes(record)
+        self.hook_write("window")
+        error = self.refused("moved-state-conflict", *SWITCH, "--moved-from", str(old))
+        command = re.search(r"`(mv [^`]+)`", error).group(1)
+        subprocess.run(shlex.split(command), check=True)
+        self.apply(*SWITCH, "--moved-from", str(old))
+        self.assert_switched("first", "window")
 
     def test_the_doctor_names_the_command_that_completes_an_interrupted_switch(self):
         self.start_external()

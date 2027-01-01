@@ -440,8 +440,12 @@ def switch_plan(vault: Path, config: Path, *, stored: str | None, old: str | Non
             raise NamedError("moved-state-conflict", f"{root} records sync owner {new_marker[0]} but {old_root} records "
                              f"{old_marker[0]}; nothing was changed. Keep the right state directory only")
         if source is not None and old_journal is not None and source != old_journal:
-            raise NamedError("moved-state-conflict", f"{source_path} and {old_root / JOURNAL_NAME} are different "
-                             "ownership records; nothing was changed. Keep the right one and move the other aside")
+            previous = old_root / JOURNAL_NAME
+            aside = shlex.join(["mv", str(previous), f"{previous}.aside"])
+            raise NamedError("moved-state-conflict", f"{source_path} and {previous} are different ownership records; "
+                             f"nothing was changed. The one at this path was written after the move, so keep it: run "
+                             f"`{aside}`, then preview again. (If the old path's record is the right one, move "
+                             f"{source_path} aside instead.)")
         if old_marker or old_journal is not None:
             relocate = {"from": str(old_root), "to": str(root), "publishMarker": new_marker is None,
                         "owner": (new_marker or old_marker)[0],
