@@ -476,7 +476,11 @@ Review the preview, then run the same command with `--apply --confirm
 <planHash>`. Setup removes only these two keys, besides any other change that
 `--configure` lists in the preview, and preserves all unrelated settings,
 including any active `pi` configuration. It refuses while a page batch or a
-lifecycle update is unfinished. Only this reviewed setup removes the keys: hooks,
+lifecycle update is unfinished or a retrieval retry is pending, also in the
+`OBSIDIAN_VAULT_PATH` vault when that is set. For a retry alone it prints the
+`build` command that clears it. If this release started the unfinished work
+before the keys were added to the config, restoring the exact config it was
+started with lets it finish. Only this reviewed setup removes the keys: hooks,
 `doctor` and other commands never edit the config. For a symlinked config the
 command names the target file, because setup refuses a symlinked config path.
 
@@ -1660,7 +1664,7 @@ Keep one wiki writer; multiple read-only agents can consult the vault concurrent
 | Configuration apply refuses plugin readiness | `obsidian-git` mode: install/enable the supported Obsidian Git version, then preview again. Scaffold creation can precede this. |
 | `sync-owner-required`, `filesystem-probe-failed`, `state-layout-*` | `sync.owner` setup and agreement problems; see [Choosing a sync owner](#choosing-a-sync-owner). |
 | Existing index/log conflict | Preserve the reported file; review ownership/content before any migration. |
-| Invalid integration config | Use the exact, approved selected-config repair; unrelated repository work remains independent. |
+| Invalid integration config | Use the exact, approved selected-config repair (removed 3.x keys: only the reviewed setup the error names); unrelated repository work remains independent. |
 | Pending batch does not finalize | Repair/remove its invalid changed pages and retry; do not edit the log/index directly. |
 | Exclusion diagnostic | `obsidian-git` mode: check effective ignores and already-tracked state; review fixes before applying. |
 | Search misses a recent page | Ensure its batch finalized; explicitly rebuild if needed, or use generated navigation. |

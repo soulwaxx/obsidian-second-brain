@@ -537,6 +537,16 @@ def _journal_dir(vault: Path, create: bool) -> Path:
     return path
 
 
+# What `atomic_json` names the file it renames into place.
+TEMPORARY_NAME = re.compile(r"\.state-[1-9][0-9]*-[0-9a-f]{16}")
+
+
+def _private_file(info: os.stat_result) -> bool:
+    """A file as `atomic_json` leaves one: regular, single-linked, this user's and mode 0600."""
+    return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+            and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o600)
+
+
 def _locked(vault: Path):
     class Lock:
         def __enter__(self):
@@ -550,11 +560,9 @@ def _locked(vault: Path):
                     # Only the lock holder calls atomic_json here. A hard exit
                     # before rename leaves an unpublished temp, never a journal.
                     for name in os.listdir(parent):
-                        if not re.fullmatch(r"\.state-[1-9][0-9]*-[0-9a-f]{16}", name):
+                        if not TEMPORARY_NAME.fullmatch(name):
                             continue
-                        info = os.stat(name, dir_fd=parent, follow_symlinks=False)
-                        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                                or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600):
+                        if not _private_file(os.stat(name, dir_fd=parent, follow_symlinks=False)):
                             raise BatchError("unsafe unpublished batch journal temporary file")
                         os.unlink(name, dir_fd=parent)
                 except BaseException:
@@ -968,6 +976,14 @@ def batch_status(vault: Path, limit: int = 20) -> dict:
         for name in sorted(os.listdir(dir_fd)):
             if name == "writer.lock":
                 continue
+            # An unpublished temporary is never a journal: one is saved before its batch writes anything, and the
+            # next writer removes what an interrupted save left.
+            if TEMPORARY_NAME.fullmatch(name):
+                try:
+                    if _private_file(os.stat(name, dir_fd=dir_fd, follow_symlinks=False)):
+                        continue
+                except FileNotFoundError:
+                    continue  # renamed into place or removed since the listing
             try:
                 journal = _load_journal(vault, name[:-5]) if name.endswith(".json") else None
             except (OSError, ValueError, TypeError, BatchError):

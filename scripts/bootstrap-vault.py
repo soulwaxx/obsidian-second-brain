@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -18,7 +19,7 @@ import uuid
 
 from module_loading import load_source
 from wiki_lifecycle import (GIT_SCOPES, LifecycleError, _git_directory_ignored, _git_ignore_record, git_worktree, layout,
-                            locked, pending_status, secure_dir, visible_outputs)
+                            load_state, locked, visible_outputs)
 from config_contract import (EXTERNAL_SYNC_OWNERS as EXTERNAL_OWNERS, OBSIDIAN_GIT_ID, REMOVED_FLAGS, SYNC_OWNERS,
                              load_config, obsidian_git_diagnostics, saved_python, sync_settings,
                              symlinked_config_component, system_path_alias as _system_path_alias, validate_config)
@@ -91,44 +92,74 @@ def _setup_config(config: Path, configure: bool) -> tuple[dict | None, str | Non
     return (*validate_config({**data, "features": kept}, config), removed)
 
 
+def _bound_vaults(vault: Path) -> list[Path]:
+    """The vaults whose unfinished work is bound to this config: the one set up and any ``OBSIDIAN_VAULT_PATH`` one.
+
+    One entry per existing directory, in one fixed order, so two runs never lock two vaults in opposite orders.
+    """
+    override = os.environ.get("OBSIDIAN_VAULT_PATH", "").strip()
+    found: dict[tuple[int, int], Path] = {}
+    for item in (vault, Path(override).expanduser().resolve()) if override else (vault,):
+        try:
+            info = os.stat(item)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            found.setdefault((info.st_dev, info.st_ino), item)
+    return [found[key] for key in sorted(found)]
+
+
 def _refuse_unfinished_work(vault: Path) -> None:
     """A batch approval is bound to the config's exact bytes, so nothing may be unfinished when keys are removed."""
-    if not vault.exists():
-        return
     batch = load_source("bootstrap_wiki_batch", str(Path(__file__).with_name("wiki_batch.py")))
     try:
         batches = batch.batch_status(vault)
-        pending = pending_status(vault) == "pending"
+        state = load_state(layout(vault, False)[1], vault.resolve(strict=True))
     except RuntimeError as exc:
         raise NamedError("unfinished-work", f"unfinished wiki work cannot be ruled out, so nothing was changed: {exc}") from exc
+    retry = "a pending retrieval retry"
     found = [text for present, text in (
         (batches["unfinishedCount"], f"{batches['unfinishedCount']} unfinished page batch(es)"),
         (batches["unreadable"], f"{batches['unreadable']} unreadable batch journal(s)"),
-        (pending, "an unfinished lifecycle update")) if present]
-    if found:
-        raise NamedError("unfinished-work", f"{vault} has {' and '.join(found)}; nothing was changed. Finish or recover "
-                         "it with the release that started it (`doctor --json` lists it), then preview again")
+        (state["pending"], "an unfinished lifecycle update"),
+        (state.get("retrieval"), retry)) if present]
+    if not found:
+        return
+    if found == [retry]:  # only the index is behind, and `build` runs with the removed keys still in the config
+        argv = [sys.executable, str(Path(__file__).resolve().with_name("obsidian-second-brain.py")),
+                "build", "--vault", str(vault)]
+        remedy = f"Clear it with `OBSIDIAN_AGENT_CONFIG={shlex.quote(str(config_path()))} {shlex.join(argv)}`, then preview again"
+    else:
+        remedy = ("Finish or recover it with the release that started it (`doctor --json` lists it), then preview again. "
+                  "If this release started it before the removed keys were added, restoring the exact config it was "
+                  "started with lets it finish")
+    raise NamedError("unfinished-work", f"{vault} has {' and '.join(found)}; nothing was changed. {remedy}")
 
 
 @contextlib.contextmanager
 def _no_unfinished_work(vault: Path):
     """Refuse unfinished work, and keep batch and lifecycle writers out until the config is replaced.
 
-    The locks are batch apply's, taken in its order. A vault that never held package state has none to take.
+    The locks are batch apply's, taken in its order. A lock is taken only where its directory already exists: the
+    ignore rules are not written or checked yet. Without it, a release that still reads the removed keys could start
+    work there between the check and the config write.
     """
-    _refuse_unfinished_work(vault)
-    if vault.exists():
-        try:
-            life, _, lifecycle_lock = layout(vault, False)
-        except LifecycleError as exc:
-            raise NamedError("unfinished-work", str(exc)) from exc
-        if life.parent.is_dir():
-            os.close(secure_dir(life / "batches", create=True))
-            with locked(life / "batches/writer.lock"), locked(lifecycle_lock):
-                _refuse_unfinished_work(vault)
-                yield
-            return
-    yield
+    vaults = _bound_vaults(vault)
+    for item in vaults:
+        _refuse_unfinished_work(item)
+    with contextlib.ExitStack() as held:
+        for item in vaults:
+            try:
+                life, _, lifecycle_lock = layout(item, False)
+            except LifecycleError as exc:
+                raise NamedError("unfinished-work", str(exc)) from exc
+            if (life / "batches").is_dir():
+                held.enter_context(locked(life / "batches/writer.lock"))
+            if life.is_dir():
+                held.enter_context(locked(lifecycle_lock))
+        for item in vaults:
+            _refuse_unfinished_work(item)
+        yield
 
 
 def _stored_owner(config: Path, vault: Path, configure: bool) -> tuple[str | None, bool]:
@@ -364,7 +395,8 @@ def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str
             config_status = {"configuredForVault": True}
         if configure:
             if removed:
-                _refuse_unfinished_work(vault)
+                for item in _bound_vaults(vault):
+                    _refuse_unfinished_work(item)
             migrated = dict(data)
             for name, value in removed.items():
                 config_differences[f"features.{name}"] = {"from": value, "to": "<removed>"}
@@ -423,7 +455,9 @@ def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str
     if configure and not external:
         if ignore_path.is_symlink():
             raise ValueError(f"refusing symlinked ignore file: {ignore_path}")
-        existing_ignore = ignore_path.read_text(encoding="utf-8") if ignore_path.exists() else ""
+        # Read as bytes, like the config: apply compares the preimage exactly, so CRLF must survive.
+        existing_ignore = ignore_path.read_bytes().decode("utf-8") if ignore_path.exists() else ""
+        newline = "\r\n" if "\r\n" in existing_ignore else "\n"
         is_git = vault.exists() and git_worktree(vault) is not None
         missing_ignore = [line for line in ignore_lines if line not in existing_ignore.splitlines()]
         if is_git:
@@ -447,7 +481,8 @@ def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str
                 ignore_diagnostics.append("derived retrieval/lifecycle/ownership state is already tracked; setup will not untrack or stage it")
         ignore_diffs = missing_ignore
         if missing_ignore:
-            ignore_content = existing_ignore + ("" if not existing_ignore or existing_ignore.endswith("\n") else "\n") + "\n".join(missing_ignore) + "\n"
+            separator = "" if not existing_ignore or existing_ignore.endswith("\n") else newline
+            ignore_content = existing_ignore + separator + newline.join(missing_ignore) + newline
             if ignore_path.exists():
                 writes[str(ignore_path)] = {"content": ignore_content, "preimage": existing_ignore}
             else:

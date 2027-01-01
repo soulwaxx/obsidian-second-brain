@@ -1005,6 +1005,14 @@ wiki_batch.apply(__import__('pathlib').Path(sys.argv[2]), json.loads(sys.argv[4]
         self.assertTrue(link.is_symlink())
         self.assertEqual(other.read_bytes(), b'owner data')
         self.assertFalse((self.vault / 'wiki/alpha.md').exists())
+        # Status counts the other name and what cleanup refuses, but not a temporary apply would delete.
+        self.assertEqual(MODULE.batch_status(self.vault)['unreadable'], 2)
+        link.unlink()
+        link.write_bytes(b'{"partial')
+        link.chmod(0o600)
+        status = MODULE.batch_status(self.vault)
+        self.assertEqual((status['unfinishedCount'], status['unreadable']), (0, 1))
+        self.assertTrue(link.exists(), 'status is read-only')
 
     def test_ledger_crash_before_receipt_rename(self):
         source = EVIDENCE.make_source("https://example.test/source", b"evidence")

@@ -466,13 +466,14 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(tree_snapshot(self.vault, self.config.parent), before)
         return json.loads(result.stdout)
 
-    def start_unfinished_batch(self):
+    def start_unfinished_batch(self, vault=None):
+        vault = vault or self.vault
         batch = load_source("setup_test_batch", str(SCRIPTS / "wiki_batch.py"))
         bundle = {"version": 1, "operations": [{"path": "wiki/alpha.md", "expectedHash": None, "content": PAGE}]}
-        plan = batch.inspect(self.vault, bundle, self.config)
+        plan = batch.inspect(vault, bundle, self.config)
         with mock.patch.object(batch, "_publish", side_effect=OSError("interrupted")), self.assertRaises(OSError):
-            batch.apply(self.vault, bundle, self.config, plan["planHash"])
-        return next((self.vault / ".vault-meta/lifecycle/batches").glob("*.json"))
+            batch.apply(vault, bundle, self.config, plan["planHash"])
+        return next((vault / ".vault-meta/lifecycle/batches").glob("*.json"))
 
     def start_lifecycle_update(self):
         (self.vault / "wiki").mkdir(parents=True, exist_ok=True)
@@ -545,6 +546,12 @@ class SetupTests(unittest.TestCase):
         error = self.refused("--configure")
         self.assertEqual(error["code"], "unfinished-work")
         self.assertIn("1 unfinished page batch", error["error"])
+        self.assertIn("restoring the exact config it was started with lets it finish", error["error"])
+        removed = self.config.read_bytes()
+        self.write_config(value)  # that restore: the bytes the batch's approval is bound to
+        load_source("setup_test_batch", str(SCRIPTS / "wiki_batch.py")).recover(self.vault, journal.stem, self.config)
+        self.config.write_bytes(removed)
+        self.assert_parity("--configure")
         journal.write_text("{", encoding="utf-8")
         self.assertIn("1 unreadable batch journal", self.refused("--configure")["error"])
 
@@ -568,7 +575,7 @@ class SetupTests(unittest.TestCase):
 
     def test_apply_rechecks_unfinished_work_under_the_writer_locks(self):
         self.old_config()
-        (self.vault / ".vault-meta").mkdir()
+        (self.vault / ".vault-meta/lifecycle/batches").mkdir(parents=True)
         bootstrap = load_source("setup_test_bootstrap", str(BOOTSTRAP))
         plan = bootstrap.plan_for(self.vault, self.config, configure=True)
         original = self.config.read_bytes()
@@ -589,6 +596,102 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(held, [(True, True)])
         self.assertEqual(self.config.read_bytes(), original)
         self.assertFalse(is_locked(life / "batches/writer.lock") or is_locked(life / "finalize.lock"))
+
+    def test_apply_takes_locks_only_in_lifecycle_directories_that_exist(self):
+        """The ignore rules are not written or checked yet, so no directory is created for a lock."""
+        for existing, expected in ((".vault-meta", []),
+                                   (".vault-meta/lifecycle", ["lifecycle", "lifecycle/finalize.lock"])):
+            with self.subTest(existing=existing):
+                self.vault, self.config = self.root / existing / "vault", self.root / existing / "properties.json"
+                self.env["OBSIDIAN_AGENT_CONFIG"] = str(self.config)
+                self.old_config()
+                (self.vault / existing).mkdir(parents=True)
+                self.apply(self.assert_parity("--configure"), "--configure")
+                meta = self.vault / ".vault-meta"
+                self.assertEqual(sorted(path.relative_to(meta).as_posix() for path in meta.rglob("*")), expected)
+
+    def test_a_pending_retrieval_retry_names_the_build_that_clears_it(self):
+        self.old_config()
+        state = self.vault / ".vault-meta/lifecycle/state.json"
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps({"version": 1, "vault": str(self.vault), "pending": {},
+                                     "retrieval": {"owner": "o", "token": "t", "lastError": "interrupted"}}),
+                         encoding="utf-8")
+        error = self.refused("--configure")["error"]
+        self.assertIn("pending retrieval retry", error)
+        self.assertNotIn("lifecycle update", error)
+        command = re.search(r"Clear it with `(.*?)`, then preview again", error).group(1)
+        self.env.pop("OBSIDIAN_AGENT_CONFIG")  # the pasted command selects the config itself
+        built = self.call(["sh", "-c", command])
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        self.env["OBSIDIAN_AGENT_CONFIG"] = str(self.config)
+        self.apply(self.assert_parity("--configure"), "--configure")
+
+    def test_unfinished_work_in_the_override_vault_refuses_the_removal(self):
+        """Its batches are bound to the same config, so the removal would leave them unrecoverable."""
+        value = self.old_config()
+        other = self.root / "other vault"
+        (other / "wiki").mkdir(parents=True)
+        self.write_config({**value, "features": {}})
+        preview = self.assert_parity("--configure")  # saved before the batch, applied after it
+        self.write_config({**value, "features": {}})
+        self.start_unfinished_batch(other)
+        self.write_config(value)
+        preview = self.assert_parity("--configure")
+        self.env["OBSIDIAN_VAULT_PATH"] = str(other)
+        for args in (("--configure",), ("--configure", "--apply", "--confirm", preview["planHash"])):
+            with self.subTest(args=args):
+                self.assertIn(f"{other} has 1 unfinished page batch", self.refused(*args)["error"])
+        self.env["OBSIDIAN_VAULT_PATH"] = str(self.root / "unmounted")
+        self.apply(self.assert_parity("--configure"), "--configure")
+
+    def test_apply_locks_and_checks_the_override_vault_once(self):
+        other = self.root / "other vault"
+        lives = [vault.resolve() / ".vault-meta/lifecycle" for vault in (self.vault, other)]
+        for life in lives:
+            (life / "batches").mkdir(parents=True)
+        bootstrap = load_source("setup_test_bootstrap", str(BOOTSTRAP))
+        alias = self.root / "alias"
+        alias.symlink_to(self.vault)
+        real = bootstrap._refuse_unfinished_work
+        # The same vault under another name is locked once: twice would deadlock the second flock.
+        for override, expected in ((other, [True, True]), (alias, [True])):
+            with self.subTest(override=override.name):
+                self.old_config()
+                held = []
+
+                def recheck(vault):
+                    held[:] = [is_locked(life / "batches/writer.lock") and is_locked(life / "finalize.lock")
+                               for life in lives if (life / "finalize.lock").exists()]
+                    real(vault)
+
+                with mock.patch.dict(os.environ, {"OBSIDIAN_VAULT_PATH": str(override)}), \
+                        mock.patch.object(bootstrap, "_refuse_unfinished_work", recheck):
+                    bootstrap.apply_plan(bootstrap.plan_for(self.vault, self.config, configure=True))
+                self.assertEqual(held, expected)
+                for life in lives:
+                    (life / "batches/writer.lock").unlink(missing_ok=True)
+                    (life / "finalize.lock").unlink(missing_ok=True)
+
+    def test_configure_adds_ignore_rules_to_a_crlf_gitignore(self):
+        for name, original in (("ended", b"*.tmp\r\nprivate/\r\n"), ("unended", b"*.tmp\r\nprivate/")):
+            with self.subTest(name=name):
+                self.vault, self.config = self.root / name / "vault", self.root / name / "properties.json"
+                self.env["OBSIDIAN_AGENT_CONFIG"] = str(self.config)
+                value = self.old_config()
+                self.write_config({**value, "features": {}})
+                subprocess.run(["git", "init", "-q", str(self.vault)], check=True, env=self.env)
+                ignore = self.vault / ".gitignore"
+                ignore.write_bytes(original)
+                self.apply(self.assert_parity("--configure"), "--configure")
+                content = ignore.read_bytes()
+                self.assertTrue(content.startswith(original + (b"" if original.endswith(b"\n") else b"\r\n")))
+                self.assertNotIn(b"\n", content.replace(b"\r\n", b""))
+                for probe in ("a.tmp", "private/x", ".vault-meta/lifecycle/state.json", ".vault-meta/retrieval/x",
+                              ".vault-meta/okf-index-ownership.json", ".obsidian/workspace.json"):
+                    self.assertEqual(self.call(["git", "-C", str(self.vault), "check-ignore", "-q", probe]).returncode, 0,
+                                     probe)
+                self.assertEqual(self.assert_parity("--configure")["plan"]["writes"], [])
 
     def test_failed_removal_restores_the_original_config_bytes(self):
         self.old_config()
