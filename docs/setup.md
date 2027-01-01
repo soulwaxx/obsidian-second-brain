@@ -263,7 +263,8 @@ A profile is a name for a config file. `~/.config/obsidian-second-brain/properti
 stays the default; other profiles are files beside it, in the same format:
 `~/.config/obsidian-second-brain/profiles/<name>.json`. A name is 1 to 64
 characters of `a-z`, `0-9`, `_` and `-`, starting with a letter or digit.
-`default` is reserved and means `properties.json`. A session still works with one
+`default` is reserved and means `properties.json`, and `connect-manifest` is
+reserved for [connect's manifest](agents.md). A session still works with one
 active vault, and nothing switches the selection permanently.
 
 Create a profile with the usual reviewed setup:
@@ -299,6 +300,14 @@ for a broken config. Only `setup --configure` goes on with a missing profile, to
 create it. As with any broken config that names no vault, a hook cannot tell
 which vault was meant, so it refuses wiki pages in every folder that looks like a
 vault.
+
+A profile can also break after a session has written a page. While its file is
+invalid but still names its `vaultPath`, the hooks report and retain that vault's
+unfinished writes as they do for a broken default config. When no vault can be
+named (the profile is missing or contradicted, or its file has no readable
+`vaultPath`), post-write and finalization still report the error, but a `Stop`
+only warns: it cannot tell whether the session wrote to the wiki, so it does not
+block.
 
 `doctor` lists the profiles once one exists or is selected: name, config path,
 vault, and `valid` or the error code. It names the active one and what selected
