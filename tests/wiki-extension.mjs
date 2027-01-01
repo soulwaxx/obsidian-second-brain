@@ -322,6 +322,12 @@ try {
   process.env.OBSIDIAN_VAULT_PATH = vault;
   assert.match((await repairHandlers.get("before_agent_start")({}, ctx)).message.content, /exact minimal changes/,
     "returning to the original vault must not reuse another vault's proposal");
+  fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, JSON.stringify({ vaultPath: vault, features: { toc: false } }));
+  const removedKeyDiagnostic = (await repairHandlers.get("before_agent_start")({}, ctx)).message.content;
+  assert.match(removedKeyDiagnostic, /features\.toc has been removed.* setup --vault .* --configure`.*Do not edit .* by hand/,
+    "a removed 3.x key must lead to the reviewed setup, not to a manual edit");
+  assert.doesNotMatch(removedKeyDiagnostic, /exact minimal changes/);
+  fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, JSON.stringify(changedInvalidConfig));
   assert.equal((await repairHandlers.get("tool_call")({ toolName: "write", input: { path: "wiki/topic/page.md" } }, ctx))?.block, true,
     "wiki writes remain blocked while config is invalid");
   const invalidConfigPage = path.join(vault, "wiki/topic/config-result.md");

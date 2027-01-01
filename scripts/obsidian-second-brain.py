@@ -540,7 +540,7 @@ def _next_actions(reason: str, vault: Path | None, config_file: Path, sync_owner
                                    mutates=True, review=True, manual=True)],
         "config-missing-no-vault": [_action("choose-vault", "Choose an absolute vault path, then preview the reviewed scaffold for it.", "2-scaffold-a-new-wiki", manual=True)],
         "vault-null": [_action("choose-vault", "Choose an absolute vault path explicitly, then preview the reviewed configuration for it.", "selected-config-and-repair", manual=True)],
-        "config-invalid": [_action("repair-config", "Review a minimal repair of the selected config; preserve unrelated fields.", "selected-config-and-repair", manual=True, review=True)],
+        "config-invalid": [_action("repair-config", "Run the setup preview if the config error names one; otherwise review a minimal repair of the selected config. Preserve unrelated fields.", "selected-config-and-repair", manual=True, review=True)],
         "vault-missing": [scaffold],
         "vault-not-directory": [_action("choose-vault", "The selected vault is not a directory; choose the intended vault path.", "selected-config-and-repair", manual=True)],
         "wiki-missing": [scaffold],

@@ -711,6 +711,8 @@ export default async function (pi: ExtensionAPI) {
 			lastConfigDiagnostic = diagnostic;
 			const repair = configError.startsWith("state-layout-")
 				? `The vault state layout and sync.owner disagree: do not edit ${configPath} or remove sync.owner to clear it. Run obsidian-second-brain doctor and follow its reviewed next action (for example the reviewed \`setup --vault <vault> --configure --sync-owner <owner>\` preview, applied only by its plan hash).`
+				: configError.includes("preview its removal with:")
+				? `Do not edit ${configPath} by hand. Run the preview command in the error, show the user its changes, and apply it with \`--apply --confirm <planHash>\` only after they approve.`
 				: `Propose the exact minimal changes to ${configPath}, preserving unrelated fields. Ask the user to approve those exact changes before editing; after approval edit only this selected config, then revalidate it in this session. Do not reset settings.`;
 			return { message: { customType: "obsidian-config-diagnostic", content: `Obsidian wiki integration is fail-closed: ${configError}. Do not resume wiki writes. ${repair}`, display: false } };
 		}
