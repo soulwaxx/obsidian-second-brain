@@ -359,7 +359,8 @@ unchanged.
   machine, and one wiki writer session at a time as in every mode.
 - One vault is active per session; keep one config per vault and switch with a
   [profile](#named-vault-profiles) or `OBSIDIAN_AGENT_CONFIG`.
-- Going back to `obsidian-git` is not supported.
+- Going back to `obsidian-git` needs a Git worktree outside a cloud-synced
+  folder; see [Switching back](#switching-back-to-obsidian-git).
 
 ## Named vault profiles
 

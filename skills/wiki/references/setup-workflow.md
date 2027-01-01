@@ -22,9 +22,11 @@ rules, and seeds only a missing Obsidian Git profile ([Git setup](git-setup.md))
 With `external` (another tool, such as a cloud drive, syncs the vault) or `none`
 (local only), apply first runs a filesystem probe in the vault, then records a
 state marker; package state lives outside the vault and no Git or Obsidian setup
-is needed. Switching back to `obsidian-git` is not supported. Configuration never
-authorizes agent commits. See the package doc `docs/setup.md`, section "Choosing a
-sync owner".
+is needed. The same preview with `--sync-owner obsidian-git` switches back; the
+vault must be in a Git worktree outside a cloud-synced folder with Obsidian Git
+enabled, and unfinished wiki work refuses the switch. Configuration never
+authorizes agent commits. See the package doc `docs/setup.md`, sections "Choosing
+a sync owner" and "Switching back to `obsidian-git`".
 
 If an existing config has null or missing `vaultPath`, explicitly select the
 intended vault; do not guess if ambiguous. A config pointing elsewhere is not
