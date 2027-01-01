@@ -736,7 +736,9 @@ or Pi's loaded skill path, without relying on caller cwd or guessing an npm cach
 The bin on `PATH` is a manual convenience and may be a different installed
 version than the loaded plugin or extension; agents always use the
 package-relative launcher.
-Both routes resolve the selected vault consistently with the integration.
+Both routes resolve the selected vault consistently with the integration. A
+command refuses an option it does not read, before it reads the config, vault or
+state.
 Search reports structured results, fallback, and freshness without rebuilding
 an index. Doctor reports
 configuration, dependency, vault, cache-exclusion, lifecycle, and retrieval
@@ -959,7 +961,7 @@ cache exclusions, lifecycle state, and retrieval details now live at
   config makes `reviewedWrites` and `sourceChecks` unavailable because the
   write commands and `source-check` refuse it (conservatively including
   `source-history`); reads and `evidence-report` do not consult it.
-- `readiness.stages` is ordered: `package` (Python, required PyYAML; optional `markdownItPy`/`git`; installed root and
+- `readiness.stages` is ordered: `package` (a usable saved `python`, Python, required PyYAML; optional `markdownItPy`/`git`; installed root and
   version), `vaultSelected` (with `source`: `config` or `override`),
   `scaffold` (`wiki/` and `wiki/index.md`), `workflow` (in setup order, for
   `obsidian-git`: Obsidian Git manifest/enabled list, which configuration apply
@@ -976,15 +978,20 @@ cache exclusions, lifecycle state, and retrieval details now live at
   open or syncing, and pending content or a stale cache is not a sync failure.
 - `readiness.nextActions` holds at most three suggestions with a fixed
   `code`, `summary`, `doc`, and `argv` (or `null` for manual steps), plus
-  `mutates`, `requiresReview`, `manual`, and an `env` binding the selected
-  `OBSIDIAN_AGENT_CONFIG` for setup previews. Commands use the running
+  `mutates`, `requiresReview`, `manual`, and an `env` that selects the same
+  config for a printed command (`OBSIDIAN_AGENT_CONFIG`, plus
+  `OBSIDIAN_AGENT_PROFILE` while a profile is selected; `build` carries them only
+  then). Commands use the running
   interpreter and this package's absolute root, never a bin on `PATH`.
   Suggestions are limited to scaffold/configuration previews (`setup` and
-  `setup --configure`; for a missing config the preview carries
+  `setup --configure`, including the [saved Python](#which-python-runs) repair
+  and an unfinished [switch back](#switching-back-to-obsidian-git); for a missing config the preview carries
   `--sync-owner obsidian-git` only when the vault is a Git worktree root with a ready
   Obsidian Git plugin, otherwise it is a `manual` action whose argv ends at
   `--sync-owner` with the options in `choices`), the explicit BM25
-  `build`, and a manual `requirements.txt` install. When the selected config
+  `build`, a manual `requirements.txt` install, and, before a saved Python
+  repair, `batch-recover` of an unfinished reviewed batch (its `env` also sets
+  `PYTHON`). An unusable selected profile gets a manual step. When the selected config
   is invalid or selects another vault, or the config path, `wiki`, or `.obsidian`
   is a symlink or not a directory, or Git is not installed, setup previews
   would be refused, so the matching review/repair
