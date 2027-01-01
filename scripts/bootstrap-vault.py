@@ -865,7 +865,7 @@ def apply_plan(plan: dict) -> dict:
         if not switch:
             return _apply_plan(plan)
         old = switch["movedFrom"]
-        owner_switch.check_unfinished(vault, old)
+        owner_switch.check_unfinished(vault, old, Path(switch["config"]), plan["python"])
         with owner_switch.writer_locks(vault, old):
             current = plan_for(vault, Path(switch["config"]), configure=True, sync_owner="obsidian-git",
                                python=plan["python"], moved_from=old,

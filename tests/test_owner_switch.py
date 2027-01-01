@@ -806,6 +806,84 @@ class MovedVaultTests(Base):
         self.assertIn("--moved-from", json.dumps(doctor["sync"]))
 
 
+class UnfinishedTests(Base):
+    """``unfinished-work`` names commands that work: they are run as printed."""
+
+    def follow(self, error):
+        commands = re.findall(r"`([^`]+)`", error)
+        self.assertTrue(commands, error)
+        for command in commands:
+            words, environment = shlex.split(command), dict(self.env)
+            while "=" in words[0]:
+                name, _, value = words.pop(0).partition("=")
+                environment[name] = value
+            result = subprocess.run(words, env=environment, cwd=self.root, capture_output=True, text=True,
+                                    stdin=subprocess.DEVNULL, check=False)
+            self.assertEqual(result.returncode, 0, f"{command}\n{result.stdout}{result.stderr}")
+
+    def pending_retry(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        value = json.loads(path.read_text()) if path.exists() else {"version": 2, "vault": str(self.vault), "pending": {}}
+        path.write_text(json.dumps({**value, "retrieval": {"token": "left", "owner": "claude:first"}}))
+
+    def move(self):
+        old = self.vault
+        self.vault = self.root / "moved"
+        old.rename(self.vault)
+        return old
+
+    def test_a_retrieval_retry_names_the_build_that_clears_it(self):
+        self.start_external()
+        self.pending_retry(self.state() / "lifecycle/state.json")
+        error = self.refused("unfinished-work", *SWITCH)
+        self.assertIn(" build ", error)
+        self.follow(error)
+        self.apply(*SWITCH)
+        self.assert_switched("first")
+
+    def test_a_retrieval_retry_in_a_folder_that_is_not_carried_over_is_ignored(self):
+        self.start_external()
+        self.pending_retry(self.state() / "lifecycle/state.json")
+        self.pending_retry(self.vault / ".vault-meta/lifecycle/state.json")
+        (self.state() / "lifecycle/state.json").unlink()
+        self.preview(*SWITCH)  # left in .vault-meta by an earlier obsidian-git period
+        (self.vault / ".vault-meta/lifecycle/state.json").unlink()
+        self.pending_retry(self.state() / "lifecycle/state.json")
+        self.move()
+        self.apply(*SWITCH)  # left at the old path of a moved vault
+        self.assert_switched("first")
+
+    def test_pending_writes_of_a_moved_vault_are_finished_at_the_old_path(self):
+        self.start_external()
+        content, event = self.write_event(self.vault / "wiki/pending.md")
+        self.assertEqual(self.hook("prewrite", event).stdout.strip(), "")
+        (self.vault / "wiki/pending.md").write_text(content)
+        self.assertEqual(self.hook("postwrite", event).returncode, 0)
+        self.move()
+        error = self.refused("unfinished-work", *SWITCH)
+        self.assertIn("an unfinished lifecycle update", error)
+        self.follow(error)
+        self.apply(*SWITCH)
+        self.assert_switched("first", "pending")
+
+    def test_an_unfinished_batch_of_a_moved_vault_is_recovered_at_the_old_path(self):
+        self.start_external()
+        batch = load_source("osb_owner_switch_unfinished", str(SCRIPTS / "wiki_batch.py"))
+        bundle = {"version": 1, "operations": [{"path": "wiki/batched.md", "expectedHash": None,
+                                                "content": "---\ntype: note\ntitle: Batched\ndescription: A page.\n---\n"}]}
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            plan_hash = batch.inspect(self.vault, bundle, self.config)["planHash"]
+            with self.assertRaises(OSError):
+                batch.apply(self.vault, bundle, self.config, plan_hash,
+                            on_persisted=mock.Mock(side_effect=OSError("interrupted")))
+        self.move()
+        error = self.refused("unfinished-work", *SWITCH)
+        self.assertIn("batch-recover", error)
+        self.follow(error)
+        self.apply(*SWITCH)
+        self.assert_switched("first", "batched")
+
+
 class RefusalTests(Base):
     def test_cloud_folders(self):
         for name in ("Library/CloudStorage/GoogleDrive-a/My Drive", "Library/Mobile Documents/iCloud~md~obsidian/Documents"):

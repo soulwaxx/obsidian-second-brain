@@ -242,14 +242,50 @@ def _journal_value(path: Path) -> dict | None:
     return value
 
 
-def check_unfinished(vault: Path, old: str | None) -> None:
+def _command(config: Path, argv: list) -> str:
+    return "`" + env_prefix(selection_env(config)) + shlex.join(map(str, argv)) + "`"
+
+
+def _finish_at_old_path(vault: Path, old: str, life: Path, config: Path, interpreter: str) -> str:
+    """The steps for unfinished work of a moved vault: its journals name the old path, so it is finished there."""
+    scripts = Path(__file__).resolve().parent
+    steps, back = [], str(vault)
+    if os.path.islink(old):
+        steps.append(["rm", old])
+    elif os.path.lexists(old):  # the same folder under another case of its name
+        back = f"{vault}.moving"
+        steps.append(["mv", vault, back])
+    steps.append(["mv", back, old])
+    owners = set()
+    for entry in ((_journal_value(life / "state.json") or {}).get("pending") or {}).values():
+        owners.update(":".join(owner.split(":")[:2]) for owner in entry.get("captures", {}))
+    if (_journal_value(life / "state.json") or {}).get("pending") != {}:
+        finalize = [interpreter, scripts / "wiki_lifecycle.py", "finalize", "--vault", old, "--middleware",
+                    scripts.parent / "skills/wiki/scripts/okf_mw"]
+        steps.extend([*finalize, "--recover-owner", owner, "--recover-children"] for owner in sorted(owners))
+        if not owners:
+            steps.append(finalize)
+    batches = life / "batches"
+    for name in sorted(os.listdir(batches)) if os.path.lexists(batches) else ():
+        if name.endswith(".json") and (_journal_value(batches / name) or {}).get("phase") not in {"complete",
+                                                                                                "rolled-back"}:
+            steps.append([interpreter, scripts / "obsidian-second-brain.py", "batch-recover", "--vault", old,
+                          "--batch-id", name.removesuffix(".json")])
+    steps.append(["mv", old, vault])
+    return (f"That work names {old}, so finish it there: run " + ", then ".join(_command(config, step) for step in steps)
+            + " (use batch-rollback where batch-recover says the config changed), then preview again")
+
+
+def check_unfinished(vault: Path, old: str | None, config: Path, interpreter: str) -> None:
     """Refuse unfinished batches or lifecycle updates anywhere, and finished ones recorded for another vault path.
 
     ``obsidian-git`` reads ``.vault-meta`` again, so state left there (or in it, by a vault that was moved) for
-    another path would stop every later lifecycle run.
+    another path would stop every later lifecycle run. A search index retry counts only where the current layout
+    reads it: elsewhere it is about a cache that is not carried over.
     """
     batch = load_source("owner_switch_wiki_batch", str(Path(__file__).with_name("wiki_batch.py")))
     local = vault / ".vault-meta" / "lifecycle"
+    current = state_layout.external_root(vault) / "lifecycle" if _marker(vault) else None
     for life in lifecycle_directories(vault, old):
         if not os.path.lexists(life):
             continue
@@ -262,7 +298,7 @@ def check_unfinished(vault: Path, old: str | None) -> None:
                 recorded.add(state.get("vault"))
                 if state.get("pending") != {}:
                     found.append("an unfinished lifecycle update")
-                if state.get("retrieval"):
+                if state.get("retrieval") and life == current:
                     found.append("a pending retrieval retry")
             batches = life / "batches"
             for name in sorted(os.listdir(batches)) if os.path.lexists(batches) else ():
@@ -276,8 +312,15 @@ def check_unfinished(vault: Path, old: str | None) -> None:
         except (OSError, ValueError) as exc:
             found.append(f"unreadable state ({exc})")
         if found:
-            raise NamedError("unfinished-work", f"{life} has {' and '.join(found[:5])}; nothing was changed. Finish or "
-                             "recover it with the release that started it (`doctor --json` lists it), then preview again")
+            if found == ["a pending retrieval retry"]:
+                build = [interpreter, Path(__file__).resolve().with_name("obsidian-second-brain.py"), "build",
+                         "--vault", vault]
+                advice = f"Rebuild the search index with {_command(config, build)}, then preview again"
+            elif old and life == _old_root(old) / "lifecycle" and not any("unreadable" in item for item in found):
+                advice = _finish_at_old_path(vault, old, life, config, interpreter)
+            else:
+                advice = "Finish or recover it with the release that started it (`doctor --json` lists it), then preview again"
+            raise NamedError("unfinished-work", f"{life} has {' and '.join(found[:5])}; nothing was changed. {advice}")
         if life == local and recorded - {str(vault)}:
             raise NamedError("stale-vault-state", f"{life} records another vault path "
                              f"({', '.join(sorted(map(str, recorded - {str(vault)})))}); move that directory aside, "
@@ -376,7 +419,7 @@ def switch_plan(vault: Path, config: Path, *, stored: str | None, old: str | Non
     """
     checked = check_repository(vault)
     check_derived_state(vault)
-    check_unfinished(vault, old)
+    check_unfinished(vault, old, config, interpreter)
     root = state_layout.external_root(vault)
     new_marker = _marker(vault)
     old_root = _old_root(old) if old else None
