@@ -24,7 +24,10 @@ needs that version or a newer 1.x.
 
 A server that starts with a clean environment does not see your shell's
 `OBSIDIAN_AGENT_CONFIG` or `OBSIDIAN_VAULT_PATH`. It then uses
-`~/.config/obsidian-second-brain/properties.json`. A relative value of either
+`~/.config/obsidian-second-brain/properties.json`. To use a
+[profile](setup.md#named-vault-profiles), set `OBSIDIAN_AGENT_PROFILE` for the
+server; the plugin has no option for it. A missing or unusable profile, or a
+contradiction with one of those two variables, refuses wiki writes. A relative value of either
 variable means a path under the directory the server started in, not under a
 conversation's directory, and a leading `~/` means the server's home.
 

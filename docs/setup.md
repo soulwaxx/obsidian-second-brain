@@ -26,9 +26,9 @@ sync anything.
 Choose before the first setup: a `--configure` that would create a new config
 refuses with `sync-owner-required` unless `--sync-owner` is given. An existing
 config keeps its stored value when the flag is absent; an absent key stays absent
-and means `obsidian-git`. Use one config per vault and select it with
-`OBSIDIAN_AGENT_CONFIG` (for example per shell, with direnv, or an alias); a
-session works with one active vault.
+and means `obsidian-git`. Use one config per vault and select it with a
+[profile](#named-vault-profiles) or `OBSIDIAN_AGENT_CONFIG` (for example per
+shell, with direnv, or an alias); a session works with one active vault.
 
 ### State outside the vault (`external` and `none`)
 
@@ -253,9 +253,63 @@ unchanged.
 - The package cannot tell that a folder is on a drive; choose the owner yourself.
 - `external` and `none` do not make concurrent writers safe. Use one writing
   machine, and one wiki writer session at a time as in every mode.
-- One vault is active per session; keep one config per vault and switch with
-  `OBSIDIAN_AGENT_CONFIG`.
+- One vault is active per session; keep one config per vault and switch with a
+  [profile](#named-vault-profiles) or `OBSIDIAN_AGENT_CONFIG`.
 - Going back to `obsidian-git` is not supported.
+
+## Named vault profiles
+
+A profile is a name for a config file. `~/.config/obsidian-second-brain/properties.json`
+stays the default; other profiles are files beside it, in the same format:
+`~/.config/obsidian-second-brain/profiles/<name>.json`. A name is 1 to 64
+characters of `a-z`, `0-9`, `_` and `-`, starting with a letter or digit.
+`default` is reserved and means `properties.json`. A session still works with one
+active vault, and nothing switches the selection permanently.
+
+Create a profile with the usual reviewed setup:
+
+```bash
+obsidian-second-brain setup --profile work --vault /path/to/work --configure --sync-owner obsidian-git
+obsidian-second-brain setup --profile work --vault /path/to/work --configure --sync-owner obsidian-git \
+  --apply --confirm <planHash>
+```
+
+Select it with `--profile NAME` (CLI commands and `obsidian-second-brain mcp`) or
+with `OBSIDIAN_AGENT_PROFILE=NAME` (also the hooks, Pi and Pi Roam, which take no
+option). `connect --profile NAME` pins an agent's MCP entry to it. A blank
+variable counts as unset. With no profile selected, nothing changes.
+
+Selections that contradict each other are refused with `profile-conflict`:
+
+- `--profile` and `OBSIDIAN_AGENT_PROFILE` name different profiles;
+- a profile is selected and `OBSIDIAN_AGENT_CONFIG` or `--config` names a
+  different file;
+- a profile is selected and `OBSIDIAN_VAULT_PATH` names a vault other than the
+  profile's `vaultPath`.
+
+Selections that agree are accepted; paths are compared after resolving symlinks.
+An explicit `--vault` or `vault` tool input still names the vault for that one
+call, as it does without a profile.
+
+A selected profile that does not exist is `profile-missing`; one that cannot be
+read, is not valid, has no `vaultPath`, or has a name outside the rule is
+`profile-invalid`. No client falls back to the default config or to another
+profile: commands fail, and hooks, Pi and Pi Roam refuse wiki writes as they do
+for a broken config. Only `setup --configure` goes on with a missing profile, to
+create it. As with any broken config that names no vault, a hook cannot tell
+which vault was meant, so it refuses wiki pages in every folder that looks like a
+vault.
+
+`doctor` lists the profiles once one exists or is selected: name, config path,
+vault, and `valid` or the error code. It names the active one and what selected
+it (`--profile`, `OBSIDIAN_AGENT_PROFILE`, `--config`, `OBSIDIAN_AGENT_CONFIG` or
+the default). `doctor --json` adds this as `profiles`. It reads only each
+profile's config file and shows nothing of it but `vaultPath`.
+
+Commands that doctor, setup, connect and errors print start with
+`OBSIDIAN_AGENT_PROFILE=NAME` and `OBSIDIAN_AGENT_CONFIG=<file>` while a profile is
+selected, so they select the same file when pasted into a new shell.
+`okf-upgrade` commands name the file with `--config`.
 
 ## 1. Prepare tools and select paths
 
@@ -439,7 +493,8 @@ preview warns when one is unfinished.
 ### Selected config and repair
 
 The default config is `~/.config/obsidian-second-brain/properties.json`.
-`OBSIDIAN_AGENT_CONFIG` selects another path; `OBSIDIAN_VAULT_PATH` is an
+`OBSIDIAN_AGENT_CONFIG` selects another path, and a
+[profile](#named-vault-profiles) selects one by name; `OBSIDIAN_VAULT_PATH` is an
 invocation override. Runtime paths may be absolute, and a leading `~` or `~/`
 in `vaultPath` or `OBSIDIAN_VAULT_PATH` expands to the home directory; internal
 authored links remain portable. `python` must be an absolute path or `null`

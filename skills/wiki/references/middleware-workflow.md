@@ -40,9 +40,9 @@ these calls for file tools whose integration already performs them.
 
 These helpers, `finalize`, the index build and `okf_mw/sync.py` first compare the
 selected integration config's `sync.owner` with where the vault keeps its state.
-They read that config as the hook does (`--config <path>` when given, else
-`OBSIDIAN_AGENT_CONFIG`, else the standard user config; nothing is compared when
-no config file exists). On a disagreement (`state-layout-missing`, `-unexpected`,
+They read that config as the hook does (the profile `OBSIDIAN_AGENT_PROFILE`
+names, else `--config <path>`, else `OBSIDIAN_AGENT_CONFIG`, else the standard
+user config; nothing is compared when no config file exists). On a disagreement (`state-layout-missing`, `-unexpected`,
 `-mismatch`, `-unsafe`, `-invalid`) they refuse and write nothing. Do not edit or
 remove `sync.owner` to clear it: run the package `doctor` and follow the reviewed
 setup action it names.

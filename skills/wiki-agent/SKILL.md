@@ -23,8 +23,8 @@ Before delegating, resolve the selected vault with the currently loaded package'
 read-only `doctor --json`, using the package-relative launcher procedure in
 `../wiki/references/focused-workflows.md#run-the-package-cli` (not another copy on
 `PATH`). Do not pass `--vault` or `--config` to override the environment. The
-resolver honors `OBSIDIAN_VAULT_PATH` and `OBSIDIAN_AGENT_CONFIG`; do not read the
-default config by hand. Stop if selection is missing, invalid, or conflicts with
+resolver honors `OBSIDIAN_VAULT_PATH`, `OBSIDIAN_AGENT_CONFIG` and
+`OBSIDIAN_AGENT_PROFILE`; do not read the default config by hand. Stop if selection is missing, invalid, or conflicts with
 the lifecycle locator. Pass the report's absolute `vault` and `config.path` to
 the specialist as necessary context, along with the user's task and read-only
 or write scope. Do not delegate with an assumed vault.

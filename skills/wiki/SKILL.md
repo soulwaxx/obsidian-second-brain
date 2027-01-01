@@ -136,14 +136,14 @@ absolute paths are appropriate for runtime filesystem access.
 
 **Locating the vault.** Use the lifecycle's vault locator, or resolve
 `OBSIDIAN_VAULT_PATH` before the `vaultPath` in the selected integration config.
-`OBSIDIAN_AGENT_CONFIG` selects that config; its default is
-`~/.config/obsidian-second-brain/properties.json`. Verify the selected vault
+`OBSIDIAN_AGENT_CONFIG` or a profile name in `OBSIDIAN_AGENT_PROFILE` selects that
+config; its default is `~/.config/obsidian-second-brain/properties.json`. Verify the selected vault
 before wiki work. If the locator is absent or needs verification, use the read-only
 `wiki_doctor` tool via the same route, otherwise (Claude Code, Pi, and omp only) the loaded
 package's `doctor --json` via the package-relative launcher procedure,
 without `--vault` or `--config` overrides. Its `vault` and `config.path`
-identify the effective selection; never read the default config instead of an
-`OBSIDIAN_AGENT_CONFIG` override. Stop on a conflict with the lifecycle locator.
+identify the effective selection; never read the default config instead of a
+selected profile or an `OBSIDIAN_AGENT_CONFIG` override. Stop on a conflict with the lifecycle locator.
 Read `wiki/WIKI.md` when present (MCP-only: via `wiki_read`); other clients may instead read the vault's root convention file. Preserve its layout and entry point. A flat wiki is valid.
 
 The agent may remain in a repository or any other working directory. Use

@@ -169,7 +169,13 @@ vault for other invocations. Setup always uses its explicit `--vault`, selects
 the config only through `OBSIDIAN_AGENT_CONFIG`, and never silently retargets a
 config pointing to a different vault. Re-preview when inspected files change.
 Add `--json` for machine-readable plans; each result also reports the
-readiness stage and next safe step without running it. See
+readiness stage and next safe step without running it.
+
+For more than one vault, name each config as a profile: `profiles/<name>.json`
+beside the default, created with `setup --profile <name> ... --configure` and
+selected with `--profile <name>` or `OBSIDIAN_AGENT_PROFILE`. Contradictory or
+unusable selections are refused, never replaced by the default. See
+[Named vault profiles](docs/setup.md#named-vault-profiles). See
 [the setup guide](docs/setup.md) for migration and prerequisite diagnostics.
 
 ## Sync modes
@@ -189,7 +195,8 @@ records a state marker, and never writes `.vault-meta`, `.gitignore` or
 `.obsidian`. `doctor` adds a `sync` section and advisories (orphaned state,
 Drive conflict copies, online-only pages). Switching from `obsidian-git` is
 supported; going back is not supported. Use one config per vault, selected
-with `OBSIDIAN_AGENT_CONFIG`. The walkthrough, recovery and limitations are in
+with a [profile](docs/setup.md#named-vault-profiles) or
+`OBSIDIAN_AGENT_CONFIG`. The walkthrough, recovery and limitations are in
 [Choosing a sync owner](docs/setup.md#choosing-a-sync-owner).
 
 | Environment | Status |
