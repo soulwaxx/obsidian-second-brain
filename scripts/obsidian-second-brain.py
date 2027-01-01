@@ -582,9 +582,18 @@ def _next_actions(reason: str, vault: Path | None, config_file: Path, sync_owner
         "configure-external-state", f"Preview the reviewed setup that creates the external state layout for sync.owner \"{sync_owner}\"; apply only its reviewed plan hash.",
         "4-preview-the-configuration-profile",
         [python, cli, "setup", "--vault", str(vault), "--configure", "--sync-owner", sync_owner], env=env, manual=True)]
-    actions["state-layout-unexpected"] = [_action(
-        "review-sync-owner", "sync.owner is obsidian-git but this vault has an external state layout; set sync.owner to the owner its marker records.",
-        "selected-config-and-repair", manual=True, review=True)]
+    switch_back = [python, cli, "setup", "--vault", str(vault), "--configure", "--sync-owner", "obsidian-git"]
+    block = (load_config(config_file, for_guard=True)[0] or {}).get("sync") if reason == "state-layout-unexpected" else None
+    if isinstance(block, dict) and block.get("owner") == "obsidian-git":
+        actions["state-layout-unexpected"] = [_action(
+            "complete-owner-switch", "sync.owner is obsidian-git but this vault still has an external state layout. Preview the switch back, which also "
+            "completes an interrupted one; apply only its reviewed plan hash. To stay external instead, preview with --sync-owner set to the owner the marker records.",
+            "switching-back-to-obsidian-git", switch_back, env=env, manual=True)]
+    else:
+        actions["state-layout-unexpected"] = [_action(
+            "review-sync-owner", "sync.owner is obsidian-git (the default) but this vault has an external state layout; set sync.owner to the owner its "
+            "marker records, or switch back with setup --configure --sync-owner obsidian-git.",
+            "selected-config-and-repair", manual=True, review=True)]
     for code in STATE_LAYOUT_CODES[2:]:
         actions[code] = [inspect_state]
     for code in OBSIDIAN_GIT_CODES:
@@ -907,7 +916,8 @@ def sync_report(config: dict[str, Any] | None, config_error: str | None, vault: 
                 "detail": (f"{len(orphans['orphaned'])} external state director{'y' if len(orphans['orphaned']) == 1 else 'ies'} whose recorded vault path was not found "
                            "(moved, renamed, or on an unmounted drive)"
                            + (f"; {len(orphans['symlinked'])} symlinked entr{'y was' if len(orphans['symlinked']) == 1 else 'ies were'} not followed" if orphans["symlinked"] else "")
-                           + "; doctor never removes them, and the owner should delete one only after confirming its vault is gone")})
+                           + "; doctor never removes them, and the owner should delete one only after confirming its vault is gone. If a vault moved "
+                           "and you are switching it back to obsidian-git, pass its previous path as setup --moved-from")})
         if owner in EXTERNAL_SYNC_OWNERS and vault is not None:
             legacy = state_module.legacy_vault_meta(vault)
             if legacy:
@@ -1019,7 +1029,7 @@ def _unfinished_batch_warnings(config_file: Path, vault: Path) -> list[str]:
 
 
 def setup(vault_arg: str, configure: bool, apply: bool, confirm: str | None, sync_owner: str | None = None,
-          python: str | None = None) -> dict[str, Any]:
+          python: str | None = None, moved_from: str | None = None, replace_record: bool = False) -> dict[str, Any]:
     """Preview or apply one reviewed bootstrap phase, then report doctor readiness.
 
     Plan generation, hashing and apply are bootstrap-vault.py's own functions, so
@@ -1031,7 +1041,8 @@ def setup(vault_arg: str, configure: bool, apply: bool, confirm: str | None, syn
     config_file = bootstrap.config_path(vault if configure else None)
     try:
         bootstrap.require_sync_owner(config_file, configure, sync_owner, vault)
-        plan = bootstrap.plan_for(vault, config_file, configure=configure, sync_owner=sync_owner, python=python)
+        plan = bootstrap.plan_for(vault, config_file, configure=configure, sync_owner=sync_owner, python=python,
+                                  moved_from=moved_from, replace_record=replace_record)
     except (OSError, ValueError) as exc:
         raise SetupError(getattr(exc, "code", "setup-refused"), str(exc)) from exc
     plan_hash = bootstrap.digest(plan)
@@ -1056,6 +1067,9 @@ def setup(vault_arg: str, configure: bool, apply: bool, confirm: str | None, syn
             "mode": "apply" if apply else "preview", "planHash": plan_hash,
             "plan": bootstrap.public_preview(plan, config_file), "applied": apply,
             **applied_extra, **({"requestedSyncOwner": sync_owner} if sync_owner else {}),
+            **({"requestedSwitchOptions": options} if (options := (
+                (["--moved-from", str(Path(moved_from).expanduser().absolute())] if moved_from else [])
+                + (["--replace-ownership-record"] if replace_record else []))) else {}),
             **({"warnings": warnings} if warnings else {}),
             "readiness": readiness, "nextActions": next_actions}
 
@@ -1091,6 +1105,8 @@ def print_setup(output: dict[str, Any]) -> None:
             print(f"Filesystem probe passed: {output['filesystemProbe']['allOk']}")
         print("Obsidian Git: not used (sync.owner is " + owner["owner"] + "); nothing under .obsidian is read or written")
     else:
+        if switch := plan.get("switch"):
+            print_switch(switch, output["applied"])
         print("Obsidian Git: " + ("installed and enabled" if plan["pluginReady"] else "not ready (" + "; ".join(plan["pluginDiagnostics"]) + ")"))
     if not plan["directories"] and not plan["writes"]:
         print("No changes planned.")
@@ -1104,6 +1120,7 @@ def print_setup(output: dict[str, Any]) -> None:
             ["--python", plan["python"], "--configure"] if output["phase"] == "configure" else [])
         if output.get("requestedSyncOwner"):
             argv += ["--sync-owner", output["requestedSyncOwner"]]
+        argv += output.get("requestedSwitchOptions", [])
         # The hash binds the selected config, so keep the same selection when applying.
         # Print it absolute (as bootstrap resolves it) so the hint works from any cwd.
         selected = os.environ.get("OBSIDIAN_AGENT_CONFIG")
@@ -1116,6 +1133,25 @@ def print_setup(output: dict[str, Any]) -> None:
     readiness = output["readiness"]
     print(f"Stage: {readiness['stage']}" + (f" ({readiness['reason']})" if readiness["reason"] else ""))
     print_next_actions(output["nextActions"])
+
+
+def print_switch(switch: dict[str, Any], applied: bool) -> None:
+    print(f"Sync owner: {switch['from']} -> obsidian-git (state directory: {switch['stateDirectory']})")
+    if switch["movedFrom"]:
+        print(f"Moved vault: previously {switch['movedFrom']}")
+    record = switch["ownershipRecord"]
+    for label in ("source", "destination"):
+        item = record[label]
+        detail = (f"sha256 {item['sha256']}; {len(item['entries'])} entries: {', '.join(item['entries'][:10])}"
+                  if item["sha256"] else "none")
+        print(f"Ownership record {label}: {item['path']} ({detail})")
+    print(f"Ownership record action: {record['action']}" + (f"; backup: {record['backup']}" if record.get("backup") else ""))
+    for path in switch["retire"]:
+        print(f"{'Retired' if applied else 'Retire (rename aside)'}: {path}")
+    print(f"Stays in the state directory: {', '.join(switch['kept']) or 'nothing else'} ({switch['keptNote']})")
+    print(switch["searchIndex"][0].upper() + switch["searchIndex"][1:])
+    for warning in switch["warnings"]:
+        print(f"Warning: {warning}")
 
 
 def lifecycle_freshness(vault: Path, retry: dict[str, Any] | None = None) -> str | None:
@@ -1659,6 +1695,9 @@ def run_command() -> int:
     parser.add_argument("--configure", action="store_true", help="setup: review the integration config and Obsidian Git settings phase")
     parser.add_argument("--apply", action="store_true", help="setup: apply the plan confirmed by --confirm")
     parser.add_argument("--confirm", help="setup: exact plan hash shown by the reviewed preview")
+    parser.add_argument("--moved-from", help="setup --sync-owner obsidian-git: the previous path of a moved vault")
+    parser.add_argument("--replace-ownership-record", action="store_true",
+                        help="setup --sync-owner obsidian-git: replace the vault's differing ownership record (backed up)")
     parser.add_argument("--sync-owner", choices=SYNC_OWNERS, help="setup: who syncs the vault. external or none keep all package state outside the vault (apply probes its filesystem first); required when --configure creates a new config, otherwise an existing config keeps its value")
     parser.add_argument("--python", help=f"setup --configure: the Python {MIN_PYTHON_TEXT}+ with PyYAML to save as the config's `python` (default: the saved one, else the one running setup)")
     parser.add_argument("--quick", action="store_true", help="doctor: check freshness by file fingerprint and skip the checks that read every page (depth.skipped names them)")
@@ -1713,7 +1752,8 @@ def run_command() -> int:
     # doctor and build read the embedding settings only in the mode that embeds.
     embedding = {"ollama_url", "ollama_model", "timeout"}
     accepted = {
-        "setup": {"vault", "configure", "apply", "confirm", "sync_owner", "python"},
+        "setup": {"vault", "configure", "apply", "confirm", "sync_owner", "python", "moved_from",
+                  "replace_ownership_record"},
         "doctor": located | {"quick", "skip_okf_upgrade", "probe_semantic", "probe_filesystem"} | (embedding if args.probe_semantic else set()),
         "search": located | embedding | {"limit", "hybrid", "prompt_profile", "answer_window"} | {"filter_" + field for field in filter_fields},
         "read": {"vault", "page", "expected_hash", "section", "start", "end", "view", "max_chars", "cursor"},
@@ -1753,7 +1793,8 @@ def run_command() -> int:
         if args.confirm is not None and not args.apply:
             parser.error("--confirm requires --apply")
         try:
-            output = setup(args.vault, args.configure, args.apply, args.confirm, args.sync_owner, args.python)
+            output = setup(args.vault, args.configure, args.apply, args.confirm, args.sync_owner, args.python,
+                           args.moved_from, args.replace_ownership_record)
         except SetupError as exc:
             return fail(str(exc), exc.code)
         if args.json:
@@ -1761,8 +1802,10 @@ def run_command() -> int:
         else:
             print_setup(output)
         return 0
-    if args.configure or args.apply or args.confirm is not None or args.sync_owner is not None or args.python is not None:
-        parser.error("--configure, --apply, --confirm, --sync-owner, and --python require setup")
+    if (args.configure or args.apply or args.confirm is not None or args.sync_owner is not None or args.python is not None
+            or args.moved_from is not None or args.replace_ownership_record):
+        parser.error("--configure, --apply, --confirm, --sync-owner, --moved-from, --replace-ownership-record, "
+                     "and --python require setup")
     if args.command == "catalog":
         try:
             if unsupported or args.query is not None or not args.vault:

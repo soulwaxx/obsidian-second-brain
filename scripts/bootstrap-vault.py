@@ -26,6 +26,8 @@ from config_contract import (EXTERNAL_SYNC_OWNERS as EXTERNAL_OWNERS, OBSIDIAN_G
                              system_path_alias as _system_path_alias, validate_config)
 from python_probe import Refusal, probe_interpreter
 import fs_probe
+import owner_switch
+from owner_switch import NamedError, _read_regular
 
 ROOT = Path(__file__).resolve().parents[1]
 MIDDLEWARE = ROOT / "skills/wiki/scripts/okf_mw"
@@ -49,18 +51,6 @@ OBSIDIAN_GIT_PROFILE = {
 }
 
 
-MAX_JOURNAL_BYTES = 64 * 1024 * 1024
-
-
-class NamedError(ValueError):
-    """A refusal with a stable code (``<code>: <message>``); the CLI reports the code separately."""
-
-    def __init__(self, code: str, message: str):
-        super().__init__(f"{code}: {message}")
-        self.code = code
-        self.detail = message
-
-
 def config_path(configure_vault: Path | None = None) -> Path:
     """The selected config; with ``configure_vault``, ``--configure`` may create or repair a selected profile."""
     if profile_name():
@@ -72,9 +62,10 @@ def config_path(configure_vault: Path | None = None) -> Path:
     return path
 
 
-def config_text(vault: Path, sync_owner: str | None = None, python: str | None = None) -> str:
+def config_text(vault: Path, sync_owner: str | None = None, python: str | None = None, explicit: bool = False) -> str:
     content = {"vaultPath": str(vault), **({"python": python} if python else {})}
-    if sync_owner in EXTERNAL_OWNERS:  # obsidian-git is the value an absent key already means
+    # obsidian-git is the value an absent key already means; a switch writes it, so that an interrupted one shows.
+    if sync_owner in EXTERNAL_OWNERS or explicit:
         content["sync"] = {"owner": sync_owner}
     return json.dumps(content, indent=2) + "\n"
 
@@ -141,14 +132,13 @@ def _refuse_unfinished_work(vault: Path) -> None:
 
 
 @contextlib.contextmanager
-def _no_unfinished_work(vault: Path):
+def _no_unfinished_work(vaults: list[Path]):
     """Refuse unfinished work, and keep batch and lifecycle writers out until the config is replaced.
 
     The locks are batch apply's, taken in its order. A lock is taken only where its directory already exists: the
     ignore rules are not written or checked yet. Without it, a release that still reads the removed keys could start
     work there between the check and the config write.
     """
-    vaults = _bound_vaults(vault)
     for item in vaults:
         _refuse_unfinished_work(item)
     with contextlib.ExitStack() as held:
@@ -166,11 +156,12 @@ def _no_unfinished_work(vault: Path):
         yield
 
 
-def _stored_owner(config: Path, vault: Path, configure: bool) -> tuple[str | None, bool]:
+def _stored_owner(config: Path, vault: Path, configure: bool, moved: str | None = None) -> tuple[str | None, bool]:
     """``(owner, explicit)`` of an existing, readable config that applies to ``vault``; else ``(None, False)``.
 
     A config applies when its ``vaultPath`` resolves (canonical real path) to ``vault``, or, for ``--configure``
-    only, when it selects no vault yet (the reviewed configuration retargets it and keeps its ``sync`` block). A config
+    only, when it selects no vault yet (the reviewed configuration retargets it and keeps its ``sync`` block) or the
+    path a moved vault had (``moved``). A config
     that selects another vault says nothing about this one: its owner is never inherited (``plan_for`` refuses
     such a config later, as before). An unreadable config is refused later by the unchanged config checks, so it
     is not an error here.
@@ -182,34 +173,12 @@ def _stored_owner(config: Path, vault: Path, configure: bool) -> tuple[str | Non
         return None, False
     configured = data.get("vaultPath")
     if configured:
-        if os.path.realpath(os.path.expanduser(configured)) != os.path.realpath(vault):
+        if os.path.realpath(os.path.expanduser(configured)) not in {os.path.realpath(vault), moved}:
             return None, False
     elif not configure:
         return None, False
     sync = data.get("sync")
     return sync_settings(data)["owner"], isinstance(sync, dict) and sync.get("owner") is not None
-
-
-def _read_regular(path: Path, label: str) -> bytes | None:
-    """Bytes of a regular, non-symlink file; None when absent. Anything else is refused."""
-    try:
-        info = os.lstat(path)
-    except FileNotFoundError:
-        return None
-    if not stat.S_ISREG(info.st_mode):
-        raise ValueError(f"{label} is not a regular file (symlinks are refused): {path}")
-    if info.st_size > MAX_JOURNAL_BYTES:
-        raise ValueError(f"{label} is too large to copy: {path}")
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError(f"{label} is not a regular file: {path}")
-        chunks = []
-        while chunk := os.read(fd, 1 << 20):
-            chunks.append(chunk)
-    finally:
-        os.close(fd)
-    return b"".join(chunks)
 
 
 def require_sync_owner(config: Path, configure: bool, sync_owner: str | None, vault: Path) -> None:
@@ -218,7 +187,7 @@ def require_sync_owner(config: Path, configure: bool, sync_owner: str | None, va
     Reviewed configuration that would create a NEW config needs an explicit flag (``sync-owner-required``). A
     scaffold-only run never edits the config, so an external flag that differs from the owner stored by this
     vault's own config would leave a marker the config disagrees with: it is refused (``sync-owner-config-mismatch``)
-    and ``--configure`` is the way to change the owner. (The way back to ``obsidian-git`` is refused by the plan.)
+    and ``--configure`` is the way to change the owner. (The way back to ``obsidian-git`` is checked by the plan.)
     """
     if configure and sync_owner is None and not config.exists():
         raise NamedError("sync-owner-required", "a new integration config needs an explicit --sync-owner "
@@ -232,19 +201,33 @@ def require_sync_owner(config: Path, configure: bool, sync_owner: str | None, va
                              "(or omit --sync-owner); nothing was changed")
 
 
-def _owner_plan(vault: Path, config: Path, configure: bool, requested: str | None) -> dict:
+def _owner_plan(vault: Path, config: Path, configure: bool, requested: str | None,
+                moved_from: str | None = None, replace: bool = False) -> dict:
     """Decide the effective ``sync.owner`` and, for an external owner, the state-layout steps. Reads only.
 
     ``requested`` is ``--sync-owner``. An existing config keeps its stored owner when it is absent; a new
-    config needs it. Switching to ``external``/``none`` also plans the ownership-journal copy; switching back
-    to ``obsidian-git`` is refused because the record would have to move back.
+    config needs it. Switching to ``external``/``none`` also plans the ownership-journal copy. ``switching`` is
+    true for ``--sync-owner obsidian-git`` on a vault that has, or is configured with, an external state layout;
+    ``owner_switch.switch_plan`` then plans the way back.
     """
     if requested is not None and requested not in SYNC_OWNERS:
         raise NamedError("sync-owner-invalid", f"--sync-owner must be one of {', '.join(SYNC_OWNERS)}")
-    stored, explicit = _stored_owner(config, vault, configure)
+    back = requested == "obsidian-git"
+    if (moved_from is not None or replace) and not (back and configure):
+        raise NamedError("sync-owner-switch-requires-configure",
+                         "--moved-from and --replace-ownership-record require --configure --sync-owner obsidian-git")
+    old = None
+    if back and configure:
+        data = _setup_config(config, True)[0] if config.exists() else None
+        try:
+            old = owner_switch.moved_source(vault, (data or {}).get("vaultPath"), moved_from)
+        except state_layout.StateLayoutError as exc:
+            raise NamedError(exc.code, str(exc)) from exc
+    stored, explicit = _stored_owner(config, vault, configure, old)
     target = requested or stored or "obsidian-git"
-    plan = {"effective": target, "stored": stored, "storedExplicit": explicit, "requested": requested}
-    if requested == "obsidian-git":
+    plan = {"effective": target, "stored": stored, "storedExplicit": explicit, "requested": requested,
+            "movedFrom": old, "switching": False}
+    if back:
         # This vault's own marker (or its own config) only; another vault's config or marker never counts.
         # An unsafe state root is tolerated only when this vault's own config already says obsidian-git;
         # otherwise the owner is unknown and an unreadable marker must refuse, never fall back to .vault-meta.
@@ -252,11 +235,14 @@ def _owner_plan(vault: Path, config: Path, configure: bool, requested: str | Non
             layout_owner = state_layout.resolve(vault, tolerate_unsafe_root=stored == "obsidian-git").sync_owner
         except state_layout.StateLayoutError as exc:
             raise NamedError(exc.code, str(exc)) from exc
-        if stored in EXTERNAL_OWNERS or layout_owner:
-            raise NamedError("sync-owner-downgrade-unsupported",
-                             f"switching from \"{stored if stored in EXTERNAL_OWNERS else layout_owner}\" back to "
-                             "\"obsidian-git\" is not supported (the ownership record would have to "
-                             "move back); nothing was changed")
+        plan["switching"] = bool(stored in EXTERNAL_OWNERS or layout_owner or old)
+        if plan["switching"] and not configure:
+            raise NamedError("sync-owner-switch-requires-configure",
+                             f"switching from \"{layout_owner or stored}\" back to \"obsidian-git\" changes the config; "
+                             "preview it with --configure; nothing was changed")
+        if replace and not plan["switching"]:
+            raise NamedError("ownership-replace-not-applicable",
+                             "--replace-ownership-record applies only to a switch back to obsidian-git")
     if target not in EXTERNAL_OWNERS:
         return plan
     layout = state_layout.resolve(vault)
@@ -323,7 +309,7 @@ def _configured_python(data: dict | None, python: str | None) -> str:
 
 
 def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str | None = None,
-             python: str | None = None) -> dict:
+             python: str | None = None, moved_from: str | None = None, replace_record: bool = False) -> dict:
     if python is not None and not configure:
         raise ValueError("--python requires --configure; scaffold-only setup never edits the config")
     interpreter = None
@@ -333,7 +319,7 @@ def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str
         ancestor = next((p for p in (vault, *vault.parents) if p.exists()), None)
         if ancestor is None or not ancestor.is_dir():
             raise ValueError("vault parent must be an existing directory")
-    owner = _owner_plan(vault, config, configure, sync_owner)
+    owner = _owner_plan(vault, config, configure, sync_owner, moved_from, replace_record)
     # An external owner never reads, seeds or requires anything under .obsidian, never writes .gitignore
     # and never runs the Git ignore/tracked probes: package state lives outside the vault.
     external = owner["effective"] in EXTERNAL_OWNERS
@@ -393,7 +379,8 @@ def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str
             raise ValueError(f"existing agent config is invalid; preserving it: {config_error}")
         data = data or {}
         configured = data.get("vaultPath")
-        if configured and Path(configured).expanduser().resolve() != vault.resolve():
+        if (configured and Path(configured).expanduser().resolve() != vault.resolve()
+                and os.path.realpath(os.path.expanduser(configured)) != owner["movedFrom"]):
             raise ValueError(f"existing agent config points elsewhere; preserving it: {config}")
         if configured:
             config_status = {"configuredForVault": True}
@@ -408,7 +395,8 @@ def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str
                 config_differences["vaultPath"] = {
                     "from": migrated.get("vaultPath", "<missing>"), "to": str(vault)}
                 migrated["vaultPath"] = str(vault)
-            if sync_owner is not None and sync_owner != owner["stored"]:
+            if sync_owner is not None and (sync_owner != owner["stored"]
+                                           or owner["switching"] and not owner["storedExplicit"]):
                 sync_block = migrated.get("sync") if isinstance(migrated.get("sync"), dict) else {}
                 config_differences["sync.owner"] = {
                     "from": owner["stored"] if owner["storedExplicit"] else "<missing>", "to": sync_owner}
@@ -425,10 +413,16 @@ def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str
         interpreter = _configured_python(None, python)
         config_differences = {"vaultPath": {"from": "<missing>", "to": str(vault)},
                               "python": {"from": "<missing>", "to": interpreter}}
-        if sync_owner in EXTERNAL_OWNERS:
+        if sync_owner in EXTERNAL_OWNERS or owner["switching"]:
             config_differences["sync.owner"] = {"from": "<missing>", "to": sync_owner}
-        writes[str(config)] = config_text(vault, sync_owner, interpreter)
+        writes[str(config)] = config_text(vault, sync_owner, interpreter, owner["switching"])
         config_status = {"configuredForVault": True, "migration": False}
+
+    switch = None
+    if owner["switching"]:
+        switch = owner_switch.switch_plan(vault, config, stored=owner["stored"], old=owner["movedFrom"],
+                                          replace=replace_record, interpreter=interpreter)
+        dirs.extend(switch["directories"])
 
     # Obsidian Git is operator-installed. Preview readiness without requiring it
     # for the independent wiki scaffold.
@@ -570,6 +564,11 @@ def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str
     for path, value in sorted(writes.items()):
         item = {"path": path, **(value if isinstance(value, dict) else {"content": value})}
         write_items.append(item)
+    if switch:
+        # The config first, so that it and the owner marker disagree and every writer refuses from then on;
+        # the backup and the ownership record last.
+        write_items.sort(key=lambda item: item["path"] != str(config))
+        write_items += switch["writes"]
     external_plan = {}
     if external:
         copy = owner["journalCopy"]
@@ -599,6 +598,8 @@ def plan_for(vault: Path, config: Path, configure: bool = False, sync_owner: str
             "configStatus": config_status,
             **({"okfVersion": okf_version} if okf_version else {}),
             **external_plan,
+            **({"switch": {**switch["switch"], "config": str(config), "replaceOwnershipRecord": replace_record}}
+               if switch else {}),
             "observedState": observed.hexdigest(),
             "writes": write_items}
 
@@ -848,10 +849,82 @@ def _undo_sync_state(state: dict, journal, created_indexes: list, vault: Path) -
 
 
 def apply_plan(plan: dict) -> dict:
-    """Apply a reviewed plan; one that removes 3.x keys holds the writer locks against unfinished work."""
+    """Apply a reviewed plan.
+
+    One that removes 3.x keys holds the writer locks against unfinished work. A switch back to obsidian-git holds
+    them for the vault and its state directories, and plans again under them: anything reviewed that changed since
+    refuses.
+    """
+    vault = Path(plan["vault"])
+    switch = plan.get("switch")
     removes = any(f"features.{name}" in plan.get("configDifferences", ()) for name in REMOVED_FLAGS)
-    with _no_unfinished_work(Path(plan["vault"])) if removes else contextlib.nullcontext():
-        return _apply_plan(plan)
+    bound = _bound_vaults(vault) if removes else []
+    if switch:  # the switch locks this vault itself; a second flock on the same file would never return
+        bound = [item for item in bound if not os.path.samefile(item, vault)]
+    with _no_unfinished_work(bound) if bound else contextlib.nullcontext():
+        if not switch:
+            return _apply_plan(plan)
+        old = switch["movedFrom"]
+        owner_switch.check_unfinished(vault, old)
+        with owner_switch.writer_locks(vault, old):
+            current = plan_for(vault, Path(switch["config"]), configure=True, sync_owner="obsidian-git",
+                               python=plan["python"], moved_from=old,
+                               replace_record=switch["replaceOwnershipRecord"])
+            if digest(current) != digest(plan):
+                raise NamedError("stale-plan", "something reviewed changed since the preview; nothing was changed. "
+                                 "Preview again")
+            return _apply_plan(plan)
+
+
+def _relocate(relocate: dict, vault: Path, created_files: list, created_dirs: list, retired: list) -> None:
+    """A moved vault: give its new path the old state's ownership record and marker, then retire the old two.
+
+    The record is published before the marker, so the new path is never live with a partial record.
+    """
+    old_root, root = Path(relocate["from"]), Path(relocate["to"])
+    data = None
+    if relocate["journalSha256"]:
+        data = _read_regular(old_root / JOURNAL_NAME, "state journal")
+        if data is None or hashlib.sha256(data).hexdigest() != relocate["journalSha256"]:
+            raise ValueError(f"ownership journal changed since the preview: {old_root / JOURNAL_NAME}")
+    existed = os.path.lexists(root)
+    state_layout._refuse_symlink_chain(root)
+    root_fd = state_layout._open_chain(root, True)
+    try:
+        info = os.fstat(root_fd)
+        if not existed:
+            parent_fd = os.open(root.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            created_dirs.append((parent_fd, root.name, (info.st_dev, info.st_ino), root))
+        if data is not None:
+            identity = _publish_journal(root_fd, data, root / JOURNAL_NAME)
+            if identity:
+                created_files.append((os.dup(root_fd), JOURNAL_NAME, identity, data, root, (info.st_dev, info.st_ino)))
+        if relocate["publishMarker"]:
+            state_layout.create_external(vault, relocate["owner"])
+            marker, identity, _ = _read_at(root_fd, state_layout.MARKER_NAME)
+            created_files.append((os.dup(root_fd), state_layout.MARKER_NAME, identity, marker, root,
+                                  (info.st_dev, info.st_ino)))
+    finally:
+        os.close(root_fd)
+    for name, sha in ((JOURNAL_NAME, relocate["journalSha256"]), (state_layout.MARKER_NAME, relocate["markerSha256"])):
+        if sha:
+            _retire(old_root / name, sha, retired)
+
+
+def _retire(path: Path, sha256: str, retired: list) -> None:
+    """Rename a reviewed state file aside; nothing reads it under its new name, and rollback renames it back."""
+    parent_fd = state_layout._open_chain(path.parent, False)
+    try:
+        data = _read_at(parent_fd, path.name)[0]
+        if hashlib.sha256(data).hexdigest() != sha256:
+            raise ValueError(f"state file changed since the preview: {path}")
+        target = f"{path.stem}.retired-{sha256[:12]}.json"
+        os.rename(path.name, target, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+    except BaseException:
+        os.close(parent_fd)
+        raise
+    retired.append((parent_fd, path, target, data))
+    os.fsync(parent_fd)
 
 
 def _apply_plan(plan: dict) -> dict:
@@ -879,6 +952,8 @@ def _apply_plan(plan: dict) -> dict:
     write_checks = {}
     created_indexes = []
     created_dirs = []
+    retired = []  # state files a switch renamed aside
+    switch = plan.get("switch")
     external = plan.get("syncOwner", {}).get("owner") in EXTERNAL_OWNERS
     sync_state = None  # external journal and lock, noted when the index sync step is reached
     extra = {}
@@ -887,6 +962,8 @@ def _apply_plan(plan: dict) -> dict:
             raise ValueError("configuration/profile apply requires Obsidian Git installed and enabled: " + "; ".join(plan.get("pluginDiagnostics", [])))
         if external:
             extra = _external_prelude(plan, created_files, replaced_files, created_dirs)
+        if switch and switch["relocate"]:
+            _relocate(switch["relocate"], Path(plan["vault"]), created_files, created_dirs, retired)
         for directory in sorted(directories, key=lambda item: len(item.parts)):
             fd = _directory_fd(directory, created_dirs)
             os.close(fd)
@@ -990,6 +1067,18 @@ def _apply_plan(plan: dict) -> dict:
                     or (target_info.st_dev, target_info.st_ino) != expected_identity
                     or not _public_parent_matches(target.parent, parent_identity)):
                 raise ValueError(f"destination changed during apply: {target}")
+        if switch:
+            owner_switch.verify_exclusions(Path(plan["vault"]))
+            # The owner marker goes last: until then config and marker disagree and every writer refuses.
+            root = Path(switch["stateDirectory"])
+            record = switch["ownershipRecord"]["source"]
+            relocated = switch["relocate"] or {}
+            if str(root / JOURNAL_NAME) in switch["retire"]:
+                _retire(root / JOURNAL_NAME, relocated.get("journalSha256") or record["sha256"], retired)
+            if str(root / state_layout.MARKER_NAME) in switch["retire"]:
+                marker = switch["markerSha256"] or hashlib.sha256(_read_regular(
+                    root / state_layout.MARKER_NAME, "state marker")).hexdigest()
+                _retire(root / state_layout.MARKER_NAME, marker, retired)
         if not plan.get("configure"):
             if external:
                 layout = state_layout.resolve(Path(plan["vault"]))
@@ -1014,6 +1103,16 @@ def _apply_plan(plan: dict) -> dict:
         # Undo only what is still exactly what this run wrote. An item that cannot be undone, for example because
         # someone changed or substituted it meanwhile, is left as it is and named; it never stops the others.
         left = []
+        # First the retired state files, so the marker is back before the config is restored.
+        for parent_fd, path, target, data in reversed(retired):
+            try:
+                if _read_at(parent_fd, target)[0] == data:
+                    os.link(target, path.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd, follow_symlinks=False)
+                    os.unlink(target, dir_fd=parent_fd)
+                    continue
+            except (OSError, ValueError):
+                pass
+            left.append(str(path))
         for parent_fd, name, identity, old_content, new_content, old_mode, parent_path, parent_identity in reversed(replaced_files):
             try:
                 if _public_parent_matches(parent_path, parent_identity):
@@ -1091,16 +1190,20 @@ def _apply_plan(plan: dict) -> dict:
             os.close(pinned_fd)
         if sync_state:
             os.close(sync_state["fd"])
+        for parent_fd, _, _, _ in retired:
+            os.close(parent_fd)
     return extra
 
 
 def public_preview(plan: dict, config: Path) -> dict:
     """Return the reviewable preview body; private contents stay bound to the plan hash."""
     public_plan = dict(plan)
+    record = (plan.get("switch") or {}).get("ownershipRecord", {})
+    records = {record.get("backup"), record.get("destination", {}).get("path")}
     safe_writes = []
     for write in plan["writes"]:
         shown = dict(write)
-        if (Path(write["path"]) == config or Path(write["path"]).name == "data.json"
+        if (Path(write["path"]) == config or Path(write["path"]).name == "data.json" or write["path"] in records
                 or (Path(write["path"]) == Path(plan["vault"]) / ".gitignore" and "preimage" in write)):
             shown.pop("content", None)
             shown.pop("preimage", None)
@@ -1118,6 +1221,9 @@ def main() -> int:
     parser.add_argument("--configure", action="store_true", help="explicitly review/migrate integration config and Obsidian Git settings")
     parser.add_argument("--sync-owner", choices=SYNC_OWNERS, help="who syncs the vault: obsidian-git (state in the vault), external or none (state outside it; "
                         "apply probes the filesystem first). Required when --configure creates a new config; an existing config keeps its value")
+    parser.add_argument("--moved-from", help="switching back to obsidian-git after moving the vault: its previous path")
+    parser.add_argument("--replace-ownership-record", action="store_true",
+                        help="switching back to obsidian-git: replace the vault's differing ownership record (backed up)")
     parser.add_argument("--python", help="with --configure: the interpreter to save as the config's `python` "
                         "(default: the saved one, else the one running this)")
     args = parser.parse_args()
@@ -1125,7 +1231,8 @@ def main() -> int:
     try:
         config = config_path(vault if args.configure else None)
         require_sync_owner(config, args.configure, args.sync_owner, vault)
-        plan = plan_for(vault, config, configure=args.configure, sync_owner=args.sync_owner, python=args.python)
+        plan = plan_for(vault, config, configure=args.configure, sync_owner=args.sync_owner, python=args.python,
+                        moved_from=args.moved_from, replace_record=args.replace_ownership_record)
     except (ProfileError, OSError, ValueError) as exc:
         print(f"bootstrap-vault: {exc}", file=sys.stderr)
         return 1

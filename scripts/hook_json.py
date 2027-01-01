@@ -48,15 +48,16 @@ def lifecycle_dir(vault):
         return ""
 
 
-def state_fix_owner(state, configured_owner):
+def state_fix_owner(state, configured_owner, explicit_owner=None):
     """The ``--sync-owner`` value of the reviewed setup that clears a missing/unexpected state layout, else "".
 
-    ``state-layout-missing``: the configured owner needs its marker. ``state-layout-unexpected``: the marker's owner
-    is the one to adopt. The other state-layout codes have no setup fix (doctor names an inspection instead).
+    ``state-layout-missing``: the configured owner needs its marker. ``state-layout-unexpected``: a config that says
+    ``obsidian-git`` in so many words is switching back (an interrupted switch is completed by it); otherwise the
+    marker's owner is the one to adopt. The other state-layout codes have no setup fix (doctor names an inspection).
     """
     agreement = string(state.get("agreement"))
     if agreement.startswith("state-layout-unexpected"):
-        return string(state.get("markerOwner"))
+        return "obsidian-git" if explicit_owner == "obsidian-git" else string(state.get("markerOwner"))
     return string(configured_owner) if agreement.startswith("state-layout-missing") else ""
 
 
@@ -93,7 +94,7 @@ def config(path):
            recall["enabled"], recall["maxResults"], recall["tokenBudget"],
            all(semantic[key] is True for key in ("valid", "enabled", "refresh")),
            string(state["lifecycleDir"]), string(sync_settings(value)["owner"]),
-           state_fix_owner(state, sync_settings(value)["owner"]),
+           state_fix_owner(state, sync_settings(value)["owner"], obj(obj(value).get("sync")).get("owner")),
            # Only for a config that names an interpreter: the one it really names (the hook started from the
            # config's text), and whether the one running this can validate pages.
            *((saved, interpreter_gap()) if saved else ()))

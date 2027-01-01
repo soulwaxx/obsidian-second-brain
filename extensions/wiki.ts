@@ -726,7 +726,7 @@ export default async function (pi: ExtensionAPI) {
 			if (diagnostic === lastConfigDiagnostic) return;
 			lastConfigDiagnostic = diagnostic;
 			const repair = configError.startsWith("state-layout-")
-				? `The vault state layout and sync.owner disagree: do not edit ${configPath} or remove sync.owner to clear it. Run obsidian-second-brain doctor and follow its reviewed next action (for example the reviewed \`setup --vault <vault> --configure --sync-owner <owner>\` preview, applied only by its plan hash).`
+				? `The vault state layout and sync.owner disagree: do not edit ${configPath} or remove sync.owner to clear it. Run obsidian-second-brain doctor and follow its reviewed next action (for example the reviewed \`setup --vault <vault> --configure --sync-owner <owner>\` preview, applied only by its plan hash). If the selected config already says obsidian-git, \`--sync-owner obsidian-git\` completes the switch back; the owner the marker records keeps the external layout.`
 				: configError.includes("preview its removal with:")
 				? `Do not edit ${configPath} by hand. Run the preview command in the error, show the user its changes, and apply it with \`--apply --confirm <planHash>\` only after they approve.`
 				: refusedProfile

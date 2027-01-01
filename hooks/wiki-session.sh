@@ -268,6 +268,9 @@ state-layout-*)
   if [ -n "$state_fix_owner" ]; then
     setup_cmd=$(printf '%sOBSIDIAN_AGENT_CONFIG=%q %q %q setup --vault %q --configure --sync-owner %q' "$selection_prefix" "$properties" "$python" "$script_root/scripts/obsidian-second-brain.py" "$vault" "$state_fix_owner")
     state_repair_hint="$state_repair_hint (setup preview: \`$setup_cmd\`; apply only its reviewed plan hash)"
+    if [ "$state_fix_owner" = obsidian-git ]; then
+      state_repair_hint="$state_repair_hint. That preview completes the switch back to obsidian-git; to stay on the owner the marker records instead, preview with --sync-owner external or none"
+    fi
   else
     state_repair_hint="$state_repair_hint (inspect the state directory and marker the error names; nothing there is changed or deleted automatically)"
   fi

@@ -655,14 +655,14 @@ class SyncOwnerSetupTests(unittest.TestCase):
             self.bootstrap.apply_plan(plan)
         self.assertEqual(snapshot(self.root), before)
 
-    # -- rule 6: downgrade and external <-> none -------------------------------
-    def test_back_to_obsidian_git_is_refused(self):
+    # -- rule 6: back to obsidian-git (test_owner_switch.py) and external <-> none
+    def test_back_to_obsidian_git_needs_configure_and_a_git_worktree(self):
         self.apply("--configure", "--sync-owner", "external")
         before = snapshot(self.root)
-        for args in (("--configure", "--sync-owner", "obsidian-git"), ("--sync-owner", "obsidian-git")):
+        for args, code in ((("--configure", "--sync-owner", "obsidian-git"), "git-worktree-required"),
+                           (("--sync-owner", "obsidian-git"), "sync-owner-switch-requires-configure")):
             result, error = self.cli(*args)
-            self.assertEqual((result.returncode, error["code"]), (1, "sync-owner-downgrade-unsupported"))
-            self.assertIn("is not supported", error["error"])
+            self.assertEqual((result.returncode, error["code"]), (1, code))
         self.assertEqual(snapshot(self.root), before)
 
     def test_external_and_none_can_switch_and_the_marker_follows(self):
@@ -720,13 +720,13 @@ class SyncOwnerSetupTests(unittest.TestCase):
     def test_the_flag_is_not_checked_against_another_vaults_config_or_marker(self):
         other = self.other_vault_config()
         self.layout.create_external(other, "external")
-        plan = self.bootstrap._owner_plan(self.vault, self.config, False, "obsidian-git")  # no downgrade refusal: not this vault's
+        plan = self.bootstrap._owner_plan(self.vault, self.config, False, "obsidian-git")  # no switch: not this vault's
         self.assertEqual(plan["effective"], "obsidian-git")
         self.bootstrap.require_sync_owner(self.config, False, "none", self.vault)  # no mismatch against the other vault
         self.layout.create_external(self.vault, "external")
         with self.assertRaises(self.bootstrap.NamedError) as caught:
             self.bootstrap._owner_plan(self.vault, self.config, False, "obsidian-git")
-        self.assertEqual(caught.exception.code, "sync-owner-downgrade-unsupported")
+        self.assertEqual(caught.exception.code, "sync-owner-switch-requires-configure")
 
     def test_an_unsafe_state_root_refuses_obsidian_git_when_the_owner_is_unknown(self):
         self.vault.mkdir()

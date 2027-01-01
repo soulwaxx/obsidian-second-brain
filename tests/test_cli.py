@@ -604,13 +604,14 @@ OPTION_SAMPLES = {
     "root-id": ["--root-id", ""], "observation-id": ["--observation-id", ""], "allow-move": ["--allow-move"],
     "configure": ["--configure"], "apply": ["--apply"], "confirm": ["--confirm", ""],
     "sync-owner": ["--sync-owner", "none"], "python": ["--python", ""], "quick": ["--quick"],
-    "skip-okf-upgrade": ["--skip-okf-upgrade"],
+    "skip-okf-upgrade": ["--skip-okf-upgrade"], "moved-from": ["--moved-from", "/old"],
+    "replace-ownership-record": ["--replace-ownership-record"],
 }
 _FILTERS = "filter-type filter-path filter-status filter-project filter-date-from filter-date-to "
 _EMBEDDING = "ollama-url ollama-model timeout "
 # Invocation (command and the mode it is in) -> the options it accepts besides --json.
 ACCEPTED_OPTIONS = {
-    "setup --vault /v --apply": "vault configure apply confirm sync-owner python",
+    "setup --vault /v --apply": "vault configure apply confirm sync-owner python moved-from replace-ownership-record",
     "doctor": "vault config quick skip-okf-upgrade probe-semantic probe-filesystem",
     "doctor --probe-semantic": "vault config quick skip-okf-upgrade probe-semantic probe-filesystem " + _EMBEDDING,
     "search q": "vault config limit hybrid no-hybrid prompt-profile answer-window " + _FILTERS + _EMBEDDING,
@@ -636,7 +637,8 @@ ACCEPTED_OPTIONS = {
 }
 # These are refused by the command-line parser itself, with exit 2. The rest use the command's own error.
 PARSER_REFUSALS = set(("prefix expected-snapshot answer-window probe-semantic probe-filesystem batch-size batch-timeout "
-                       "adapter field show-text configure apply confirm sync-owner python " + _FILTERS).split())
+                       "adapter field show-text configure apply confirm sync-owner python "
+                       "moved-from replace-ownership-record " + _FILTERS).split())
 COMMAND_ERRORS = {"read": (1, "invalid-read"), "outline": (1, "invalid-read"), "catalog": (1, "invalid-catalog"),
                   "source-record": (1, "invalid-arguments"), "source-check": (1, "source-check-error")}
 
