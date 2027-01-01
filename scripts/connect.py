@@ -1101,7 +1101,7 @@ def plan_rules(adapter: Adapter, ctx: Context, planner: Planner, old: dict[str, 
 def pi_package_installed(home: Path) -> bool:
     """Whether Pi has this package: its npm install directory exists or `settings.json` lists a matching package source. Reads only."""
     agent_dir = (Path(os.environ["PI_CODING_AGENT_DIR"]).expanduser() if os.environ.get("PI_CODING_AGENT_DIR") else home / ".pi/agent")
-    if (agent_dir / "npm/node_modules/@soulwaxx" / PI_PACKAGE).is_dir():
+    if os.path.isdir(agent_dir / "npm/node_modules/@soulwaxx" / PI_PACKAGE):
         return True
     try:
         packages = json.loads((agent_dir / "settings.json").read_text(encoding="utf-8")).get("packages", [])
@@ -1116,7 +1116,7 @@ def skills_shadowed(home: Path) -> list[dict[str, str]]:
     if not pi_package_installed(home):
         return []
     directory = home / ".agents/skills"
-    return [{"name": name, "path": str(directory / name / "SKILL.md")} for name in SKILL_NAMES if (directory / name / "SKILL.md").is_file()]
+    return [{"name": name, "path": str(directory / name / "SKILL.md")} for name in SKILL_NAMES if os.path.isfile(directory / name / "SKILL.md")]
 
 
 def skill_present(planner: Planner, path: Path) -> bool:
@@ -1607,7 +1607,7 @@ def evaluate(record: dict[str, Any], probes: dict[str, str | None] | None = None
     """
     reasons: list[dict[str, str]] = []
     root = record["packageRoot"]
-    if not (Path(root) / LAUNCHER).is_file():
+    if not os.path.isfile(Path(root) / LAUNCHER):
         reasons.append({"code": "package-root-missing", "detail": f"{root} no longer contains {LAUNCHER}"})
     installed = package_version(Path(root))
     if installed is not None and record["version"] != installed:
@@ -1696,14 +1696,14 @@ def evaluate(record: dict[str, Any], probes: dict[str, str | None] | None = None
                     if directory != Path(item["root"])]
         except Refusal:
             also = []
-        twice = [f"{name} ({directory})" for name in SKILL_NAMES if f"{name}/SKILL.md" in item["files"] and (Path(item["root"]) / name / "SKILL.md").is_file()
-                 and (directory := next((d for d in also if (d / name / "SKILL.md").is_file()), None)) is not None]
+        twice = [f"{name} ({directory})" for name in SKILL_NAMES if f"{name}/SKILL.md" in item["files"] and os.path.isfile(Path(item["root"]) / name / "SKILL.md")
+                 and (directory := next((d for d in also if os.path.isfile(d / name / "SKILL.md")), None)) is not None]
         if twice:
             reasons.append({"code": "skill-duplicated-elsewhere", "detail": f"{', '.join(twice)}: connect's own copies in {item['root']} also exist in a directory the agent reads, "
                                                                              f"so it lists them twice; run connect {adapter.name} again to switch to the shared copies"})
     if item:
         gone = [f"{name} ({directory})" for name, directory in item.get("skillsElsewhere", {}).items()
-                if not (Path(directory) / name / "SKILL.md").is_file()]
+                if not os.path.isfile(Path(directory) / name / "SKILL.md")]
         if gone:
             reasons.append({"code": "skill-elsewhere-missing", "detail": f"{', '.join(gone)}: connect skipped these skills because another directory the agent reads "
                                                                           "provided them, and that copy is gone; run connect for this agent again to install its own"})
@@ -1784,7 +1784,7 @@ def status(config_file: Path, home: Path | None = None) -> dict[str, Any]:
     for name, record in records.items():
         if name not in agents:
             agents[name] = _agent_status(None, record, home, probes)
-    return {"manifest": {"path": str(manifest_path), "exists": manifest_path.is_file(), "error": error,
+    return {"manifest": {"path": str(manifest_path), "exists": os.path.isfile(manifest_path), "error": error,
                          "code": "manifest-invalid" if error else None},
             "agents": agents, "adapterErrors": adapter_errors, "skillsShadowed": skills_shadowed(home)}
 

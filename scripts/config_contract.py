@@ -306,9 +306,14 @@ def selected_state_agreement(vault: str | os.PathLike[str], config: str | os.Pat
     """
     explicit = config is not None
     path = Path(config).expanduser().absolute() if explicit else default_config_path()
-    if not explicit and not os.path.isfile(path):
-        return None
-    value, error = load_config(path)
+    if not explicit:
+        try:  # only these two mean "no config"; os.path.isfile also answers False for one it may not read
+            os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError as exc:
+            return f"cannot load {path}: {exc}"
+    value, error = load_config(path, for_guard=not explicit)  # for_guard: never open a pipe or a directory
     if not explicit and value is not None:
         selected = (os.environ.get("OBSIDIAN_VAULT_PATH") or "").strip() or with_expanded_vault(value).get("vaultPath")
         if not isinstance(selected, str) or not selected.strip() or \

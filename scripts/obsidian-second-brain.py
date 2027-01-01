@@ -160,7 +160,12 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
             raise ValueError("lifecycle state parent is symlinked")
         if os.path.islink(state_path):
             raise ValueError("lifecycle state is a symlink")
-        if os.path.exists(state_path):
+        try:
+            os.lstat(state_path)  # unlike os.path.exists, fails when the directory cannot be read
+            present = True
+        except FileNotFoundError:
+            present = False
+        if present:
             if not os.path.isfile(state_path):
                 raise ValueError("lifecycle state is not a regular file")
             state = json.loads(state_path.read_text(encoding="utf-8"))

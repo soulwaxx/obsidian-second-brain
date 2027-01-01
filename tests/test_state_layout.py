@@ -528,6 +528,30 @@ class ShellWritePathTests(Base):
         self.assertFalse((self.vault / ".vault-meta").exists())
         self.assertTrue((SL.external_root(self.vault) / "okf-index-ownership.json").is_file())
 
+    @unittest.skipIf(os.geteuid() == 0, "root can search every directory")
+    def test_a_config_directory_that_cannot_be_searched_is_not_a_missing_config(self):
+        private = self.root / "private"
+        private.mkdir()
+        self.config = private / "properties.json"
+        self.write_config("external")
+        SL.create_external(self.vault, "external")
+        standard = self.home / ".config/obsidian-second-brain"
+        standard.mkdir(parents=True)
+        shutil.copy(self.config, standard / "properties.json")
+        capture, *args = self.shell_commands()["capture"]
+        defaulted = {key: value for key, value in self.env.items() if key != "OBSIDIAN_AGENT_CONFIG"}
+        for directory, env in ((private, self.env), (standard, defaulted)):
+            with self.subTest(directory=directory.name):
+                directory.chmod(0)
+                try:
+                    result = self.run_script(capture, *args, env=env)
+                finally:
+                    directory.chmod(0o700)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("cannot load", result.stdout + result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertFalse((self.vault / ".vault-meta").exists())
+
     def test_discarding_a_stale_snapshot_needs_no_agreement(self):
         self.write_config("external")
         result = self.run_script(LIFECYCLE, "snapshot-discard", "--vault", str(self.vault), "--owner", "o")

@@ -65,6 +65,31 @@ class CliTests(unittest.TestCase):
                     else:
                         self.assertEqual(report["freshness"], "unavailable")
 
+    @unittest.skipIf(os.geteuid() == 0, "root can read every directory")
+    def test_doctor_reports_a_lifecycle_directory_it_may_not_read(self):
+        meta = self.vault / ".vault-meta"
+        (meta / "lifecycle").mkdir(parents=True)
+        meta.chmod(0)
+        try:
+            result = self.run_cli("doctor", "--vault", str(self.vault), "--json")
+        finally:
+            meta.chmod(0o700)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("lifecycle-state-unreadable", result.stdout)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read every directory")
+    def test_doctor_reports_a_connect_manifest_it_may_not_read(self):
+        private = self.root / "private"
+        private.mkdir()
+        self.env["OBSIDIAN_AGENT_CONFIG"] = str(private / "properties.json")
+        private.chmod(0)
+        try:
+            result = self.run_cli("doctor", "--vault", str(self.vault), "--json")
+        finally:
+            private.chmod(0o700)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("manifest-invalid", result.stdout)
+
     def test_help_names_every_command(self):
         tools = json.loads((ROOT / "scripts/wiki-tools.json").read_text(encoding="utf-8"))
         commands = [c for tool in tools["tools"] for c in tool["cli"]] + [c for entry in tools["cliOnly"] for c in entry["commands"]]
