@@ -201,8 +201,9 @@ The preview shows:
   caches, which `obsidian-git` mode does not read. Nothing there is deleted;
 - the command that rebuilds the search index afterwards (`build`). Caches are not
   copied;
-- a warning for the default config or another profile that also selects this vault
-  with `external` or `none`. Change its `sync.owner` too, or its writes are refused.
+- warnings. One names the default config or another profile that also selects this
+  vault with `external` or `none`: change its `sync.owner` too, or its writes are
+  refused. Others are described below.
 
 If the vault already holds a different ownership record, usually the one left
 from before you switched away, the preview refuses with
@@ -212,15 +213,36 @@ one is backed up in the state folder
 (`okf-index-ownership.replaced-<hash>.json`), and the preview prints that path.
 
 If you moved or renamed the vault while it was `external` or `none`, its state
-folder is still keyed by the old path. Setup takes the old path from the config's
-`vaultPath` when that path no longer exists, or from `--moved-from "$OLD_PATH"`
-(for example when you already updated the config). It never guesses from other
-state folders. The old record and marker are renamed aside in the old folder.
+folder is still keyed by the text of the old path. Setup takes the old path from
+the config's `vaultPath` when that path no longer exists, or from
+`--moved-from "$OLD_PATH"` (for example when you already updated the config). It
+never guesses from other state folders. The old record and marker are renamed aside
+in the old folder.
+
+- A missing `vaultPath` may only be an unmounted drive. Without `--moved-from`,
+  setup therefore takes over the old state only when at least one index that it
+  records is unchanged in this vault, and otherwise refuses with
+  `moved-from-unproven`. With `--moved-from` it continues and the preview warns if
+  no recorded index was found: check that this is really the same vault.
+- If the old path still leads to the vault (you left a symlink there, or only
+  changed the case of the name on a case-insensitive disk), give the old spelling
+  with `--moved-from`.
+- If the preview finds no ownership record although the wiki has index pages, it
+  warns. Applying it would leave those indexes unowned (see
+  [`index-adopt`](#recover-generated-index-ownership-on-a-second-device)); if the
+  vault was moved, preview again with `--moved-from`.
 
 The config is written first, so that it and the owner marker disagree and every
-writer refuses (`state-layout-unexpected`); the marker is renamed aside last. A
-failed apply is undone. If the process is killed, run the same preview again (with
-the same flags) and apply its new plan hash. Doctor and the hook name that command.
+writer refuses (`state-layout-unexpected`). The new config, record and backup are
+synced to disk before the old record is renamed aside, and the marker is renamed
+aside last. Retired files are named `*.retired-<hash>.json`; setup does not replace
+one that holds other content. A failed apply is undone. If the process is killed,
+run the same preview again (with the same flags) and apply its new plan hash.
+Doctor and the hook name that command.
+
+A write that was already waiting for a lock when the switch ran is refused once it
+gets the lock ("the vault's state layout or sync.owner changed while this command
+waited for its lock; nothing was written"). Run it again.
 
 Refusals, all before anything is written:
 
@@ -231,22 +253,26 @@ Refusals, all before anything is written:
 | `vault-in-cloud-folder` | The vault or its Git directory is under `~/Library/CloudStorage` or `~/Library/Mobile Documents` (also through a symlink), or the vault has online-only files. |
 | `derived-state-tracked` | Git tracks files under `.vault-meta/retrieval`, `.vault-meta/lifecycle` or the ownership record. Untrack them yourself. |
 | `cache-exclusions-ineffective` | An ignore rule re-includes one of those files, or they are still visible after `.gitignore` is written (the apply is then undone). |
-| `unfinished-work` | A page batch or lifecycle update is unfinished or unreadable, in the state folder or in `.vault-meta`. |
+| `unfinished-work` | A page batch or lifecycle update is unfinished or unreadable, or a search index retry is pending. The message says how to finish it. For work left at the old path of a moved vault: move the vault back, run the printed commands, move it here again and preview. |
 | `stale-vault-state` | Lifecycle state in `.vault-meta` was recorded for another vault path. Move `.vault-meta/lifecycle` aside. |
 | `ownership-journal-conflict` | The vault's record differs from the state folder's; see above. |
 | `ownership-replace-not-applicable` | `--replace-ownership-record` was given but there is nothing to replace. |
 | `ownership-record-invalid` | A record is not readable as an ownership journal. |
+| `ownership-record-interrupted` | A record is missing but its `.okf-index-ownership.json.*.old` backup exists: a save never finished. Run the printed `mv`, then preview again. |
 | `moved-from-still-exists` | The old path still holds a vault, so this is a copy, not a move. |
 | `moved-from-no-state` | Neither path has an owner marker. |
 | `moved-from-invalid` | `--moved-from` names the vault itself. |
-| `moved-state-conflict` | The old and new path each have state and the two disagree. |
+| `moved-from-unproven` | The configured path is gone and no recorded index was found unchanged here; see above. |
+| `moved-state-conflict` | The old and new path each have state and the two disagree. For two different records, the message prints the `mv` that sets the old path's record aside. |
 | `state-layout-mismatch` | A marker names another path. |
 | `stale-plan` | Something reviewed changed since the preview (`--apply` only). |
 
 Not every synced folder can be recognized. iCloud "Desktop & Documents", a Drive
 or Dropbox mirror folder, or another sync tool's folder looks like a local one, so
 check that yourself. A vault below the root of a repository can be switched as it
-can be set up, but doctor reports `vault-not-git-worktree` for it.
+can be set up, and the preview warns that doctor will report it as blocked with
+`vault-not-git-worktree`: doctor wants the repository at the vault root, although
+writes through the package keep working.
 
 ### Resolve an ownership journal conflict
 
