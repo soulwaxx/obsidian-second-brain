@@ -349,6 +349,24 @@ def _other_configs(vault: Path, selected: Path, old: str | None) -> list[str]:
     return warnings
 
 
+def _refuse_half_saved(directory: Path) -> None:
+    """Refuse a folder whose record was renamed to its backup name by a write that never finished."""
+    record = directory / JOURNAL_NAME
+    if os.path.lexists(record):
+        return
+    try:
+        names = os.listdir(directory)
+    except FileNotFoundError:
+        return
+    backups = sorted((directory / name for name in names
+                      if name.startswith(f".{JOURNAL_NAME}.") and name.endswith(".old")),
+                     key=lambda path: os.lstat(path).st_mtime_ns, reverse=True)
+    if backups:
+        raise NamedError("ownership-record-interrupted", f"{directory} has no {JOURNAL_NAME}, but holds a record that "
+                         f"was being saved: {', '.join(path.name for path in backups)}; nothing was changed. Restore "
+                         f"the newest with `{shlex.join(['mv', str(backups[0]), str(record)])}`, then preview again")
+
+
 def switch_plan(vault: Path, config: Path, *, stored: str | None, old: str | None, replace: bool,
                 interpreter: str) -> dict:
     """The checks of a switch and what it moves. Reads only; Git is only queried.
@@ -400,6 +418,10 @@ def switch_plan(vault: Path, config: Path, *, stored: str | None, old: str | Non
         action = "replace"
     # A rerun of an interrupted switch repeats its command, with the flag, after the record was already replaced.
     resumed = stored == "obsidian-git" and (new_marker or old_marker) is not None
+    # After an interruption the state record is retired, not lost, once the vault has its own.
+    states = [] if resumed and existing is not None else [root, *([old_root] if old else [])]
+    for directory in [*states, destination.parent]:
+        _refuse_half_saved(directory)
     if replace and action != "replace" and not resumed:
         raise NamedError("ownership-replace-not-applicable", "--replace-ownership-record was given, but the vault has "
                          "no ownership record that differs from the one to copy")

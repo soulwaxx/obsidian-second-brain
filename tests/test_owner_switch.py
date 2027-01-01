@@ -480,6 +480,36 @@ class ConcurrentWriteTests(Base):
 
 
 class RecordTests(Base):
+    def restore(self, error):
+        """Run the command the refusal prints."""
+        command = re.search(r"`(mv [^`]+)`", error).group(1)
+        subprocess.run(shlex.split(command), check=True)
+
+    def test_a_half_saved_record_is_not_taken_for_no_record(self):
+        saved = f".{JOURNAL}.0123.old"
+        (self.state() / JOURNAL).rename(self.state() / saved)
+        error = self.refused("ownership-record-interrupted", *SWITCH)
+        self.assertIn(str(self.state() / saved), error)
+        self.restore(error)
+        (self.vault / ".git" / saved).write_bytes(OTHER_RECORD)
+        error = self.refused("ownership-record-interrupted", *SWITCH)
+        self.assertIn(str(self.vault / ".git" / saved), error)
+        self.restore(error)
+        self.refused("ownership-journal-conflict", *SWITCH)
+        self.apply(*SWITCH, "--replace-ownership-record")
+        self.assertEqual(self.destination.read_bytes(), self.record)
+        self.assert_switched("first")
+
+    def test_a_half_saved_record_at_the_old_path_of_a_moved_vault_refuses(self):
+        old_state = self.state()
+        self.vault = self.root / "moved"
+        (self.root / "vault").rename(self.vault)
+        (old_state / JOURNAL).rename(old_state / f".{JOURNAL}.0123.old")
+        error = self.refused("ownership-record-interrupted", *SWITCH, "--moved-from", str(self.root / "vault"))
+        self.restore(error)
+        self.apply(*SWITCH, "--moved-from", str(self.root / "vault"))
+        self.assert_switched("first")
+
     def setUp(self):
         super().setUp()
         self.start_external()
@@ -623,6 +653,48 @@ class InterruptionTests(Base):
                 self.bootstrap.apply_plan(plan)
             self.assertEqual(self.contents(), before)
         self.assertIsNone(self.denial())
+
+    def retired_names(self):
+        """``{state file name: the name a switch renames it to}``."""
+        return {name: f"{Path(name).stem}.retired-{hashlib.sha256((self.state() / name).read_bytes()).hexdigest()[:12]}.json"
+                for name in (JOURNAL, "vault.json")}
+
+    def test_a_state_file_with_two_names_is_retired_completely(self):
+        """A rollback killed between its link and its unlink leaves this, and renaming one onto the other does nothing."""
+        self.start_external()
+        names = self.retired_names()
+        for name, retired in names.items():
+            os.link(self.state() / name, self.state() / retired)
+        self.apply(*SWITCH)
+        self.assertEqual([name for name in names if (self.state() / name).exists()], [])
+        self.assert_switched("first")
+
+    def test_a_retired_file_with_other_content_is_not_replaced(self):
+        self.start_external()
+        other = self.state() / self.retired_names()["vault.json"]
+        other.write_text("someone else's\n")
+        before = self.contents()
+        result, output = self.cli(*SWITCH, "--apply", "--confirm", self.preview(*SWITCH)["planHash"])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("holds other content", output["error"])
+        self.assertEqual(other.read_text(), "someone else's\n")
+        self.assertEqual(self.contents(), before)
+        self.assertIsNone(self.denial())
+
+    def test_rollback_accepts_a_state_file_that_is_already_back(self):
+        self.start_external()
+        plan = self.bootstrap.plan_for(self.vault, self.config, configure=True, sync_owner="obsidian-git")
+        names, before, real = self.retired_names(), self.contents(), os.rename
+
+        def put_back_then_fail(source, target, **kwargs):
+            if source == "vault.json":
+                os.link(self.state() / names[JOURNAL], self.state() / JOURNAL)
+                raise OSError("disk full")
+            return real(source, target, **kwargs)
+
+        with mock.patch.object(os, "rename", put_back_then_fail), self.assertRaisesRegex(OSError, "disk full"):
+            self.bootstrap.apply_plan(plan)
+        self.assertEqual(self.contents(), before)
 
     def test_rollback_never_undoes_a_concurrent_edit(self):
         self.start_external()

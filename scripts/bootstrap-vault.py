@@ -915,11 +915,28 @@ def _retire(path: Path, sha256: str, retired: list) -> None:
     """Rename a reviewed state file aside; nothing reads it under its new name, and rollback renames it back."""
     parent_fd = state_layout._open_chain(path.parent, False)
     try:
-        data = _read_at(parent_fd, path.name)[0]
+        data, identity, _ = _read_at(parent_fd, path.name)
         if hashlib.sha256(data).hexdigest() != sha256:
             raise ValueError(f"state file changed since the preview: {path}")
         target = f"{path.stem}.retired-{sha256[:12]}.json"
-        os.rename(path.name, target, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        try:
+            other, other_identity, _ = _read_at(parent_fd, target)
+        except FileNotFoundError:
+            other, other_identity = None, None
+        if other not in (None, data):
+            raise ValueError(f"{path.parent / target} holds other content and was not replaced; move it aside, then "
+                             "preview again")
+        if other_identity == identity:
+            # Two names of one file (a rollback killed between its link and unlink): rename would do nothing.
+            os.unlink(path.name, dir_fd=parent_fd)
+        else:
+            os.rename(path.name, target, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        try:
+            os.stat(path.name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise OSError(f"state file is still there after it was renamed aside: {path}")
     except BaseException:
         os.close(parent_fd)
         raise
@@ -1106,8 +1123,13 @@ def _apply_plan(plan: dict) -> dict:
         # First the retired state files, so the marker is back before the config is restored.
         for parent_fd, path, target, data in reversed(retired):
             try:
-                if _read_at(parent_fd, target)[0] == data:
-                    os.link(target, path.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd, follow_symlinks=False)
+                current, identity, _ = _read_at(parent_fd, target)
+                if current == data:
+                    try:
+                        os.link(target, path.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd, follow_symlinks=False)
+                    except FileExistsError:
+                        if _read_at(parent_fd, path.name)[1] != identity:
+                            raise
                     os.unlink(target, dir_fd=parent_fd)
                     continue
             except (OSError, ValueError):
