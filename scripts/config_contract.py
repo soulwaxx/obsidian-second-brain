@@ -50,7 +50,7 @@ def system_path_alias(path: Path) -> bool:
 
 def symlinked_config_component(config: Path) -> Path | None:
     """First symlinked component of the agent config path that reviewed setup refuses."""
-    return next((part for part in (config, *config.parents) if part.is_symlink() and not system_path_alias(part)), None)
+    return next((part for part in (config, *config.parents) if os.path.islink(part) and not system_path_alias(part)), None)
 
 
 def obsidian_git_diagnostics(vault: Path) -> list[tuple[str, str]]:
@@ -206,7 +206,7 @@ def load_state_layout():
             directories.append(Path(os.environ["WIKI_MIDDLEWARE_DIR"]))
         for directory in directories:
             source = directory / "state_layout.py"
-            if not source.is_file():
+            if not os.path.isfile(source):
                 continue
             spec = importlib.util.spec_from_file_location("state_layout", str(source))
             if spec is None or spec.loader is None:
@@ -284,7 +284,7 @@ def selected_state_agreement(vault: str | os.PathLike[str], config: str | os.Pat
     """
     explicit = config is not None
     path = Path(config).expanduser().absolute() if explicit else default_config_path()
-    if not explicit and not path.is_file():
+    if not explicit and not os.path.isfile(path):
         return None
     value, error = load_config(path)
     if not explicit and value is not None:
@@ -441,7 +441,7 @@ def _is_wiki_folder(folder: Path) -> bool:
 
 def _looks_like_vault(folder: Path) -> bool:
     """Whether ``folder`` has ``.obsidian/``, ``.vault-meta/`` or an external state marker."""
-    if (folder / ".obsidian").is_dir() or (folder / ".vault-meta").is_dir():
+    if os.path.isdir(folder / ".obsidian") or os.path.isdir(folder / ".vault-meta"):
         return True
     layout = load_state_layout()
     if layout is None:

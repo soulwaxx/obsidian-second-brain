@@ -44,6 +44,27 @@ class CliTests(unittest.TestCase):
             env=self.env, text=True, capture_output=True,
         )
 
+    @unittest.skipIf(os.geteuid() == 0, "root can read every directory")
+    def test_doctor_and_search_report_a_vault_they_may_not_read(self):
+        # Before Python 3.14, pathlib's is_dir() and similar checks raise PermissionError.
+        drive = self.root / "drive"
+        drive.mkdir()
+        vault = self.vault.rename(drive / "vault")
+        for locked in (drive, vault):
+            for args in (("doctor",), ("doctor", "--quick"), ("search", "coffee")):
+                with self.subTest(locked=locked.name, args=args):
+                    locked.chmod(0)
+                    try:
+                        result = self.run_cli(*args, "--vault", str(vault), "--json")
+                    finally:
+                        locked.chmod(0o700)
+                    self.assertNotIn("Traceback", result.stderr)
+                    report = json.loads(result.stdout)
+                    if args[0] == "doctor":
+                        self.assertEqual(report["readiness"]["reason"], "vault-missing" if locked == drive else "wiki-missing")
+                    else:
+                        self.assertEqual(report["freshness"], "unavailable")
+
     def test_help_names_every_command(self):
         tools = json.loads((ROOT / "scripts/wiki-tools.json").read_text(encoding="utf-8"))
         commands = [c for tool in tools["tools"] for c in tool["cli"]] + [c for entry in tools["cliOnly"] for c in entry["commands"]]

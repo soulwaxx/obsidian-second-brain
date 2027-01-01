@@ -79,7 +79,7 @@ def state_location(vault: Path, rel: Path | str, *subdirs: str) -> tuple[Path, s
         chain = INDEX_MODULE.state_chain(vault, *subdirs)
     except OSError as exc:
         return vault / rel, f"retrieval state unavailable: {exc}"
-    return path, ("retrieval cache path contains a symlink" if any(item.is_symlink() for item in chain) else None)
+    return path, ("retrieval cache path contains a symlink" if any(os.path.islink(item) for item in chain) else None)
 
 
 def configured_sync_owner(config: dict[str, Any] | None) -> str:
@@ -125,7 +125,7 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
         "depth": {"level": "quick" if quick else "full", "freshness": "file-fingerprint" if quick else "content-hash",
                   "skipped": [name for name, left_out in (("okfUpgrade", not okf_upgrade), ("retrievalPolicy", quick),
                                                           ("semanticCoverage", quick)) if left_out]},
-        "config": {"path": str(config_file), "valid": config_error is None, "exists": config_file.exists(), "error": config_error},
+        "config": {"path": str(config_file), "valid": config_error is None, "exists": os.path.exists(config_file), "error": config_error},
         "dependencies": {"python": sys.version.split()[0], "pythonMinimum": MIN_PYTHON_TEXT,
                          "pythonSupported": sys.version_info >= MIN_PYTHON,
                          "pythonError": None if sys.version_info >= MIN_PYTHON else f"Python {MIN_PYTHON_TEXT} or newer is required; select a supported Python environment for both clients.",
@@ -146,8 +146,8 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
                        "retrieval": {"ready": False, "indexExists": False, "reason": "no vault selected"}})
         return public_doctor(add_okf_upgrade(add_readiness(checks, config_file, config, config_error, vault), vault, okf_upgrade), client, config, config_error, vault)
     wiki = vault / "wiki"
-    checks["vaultExists"] = vault.is_dir() and not vault.is_symlink()
-    checks["wikiExists"] = wiki.is_dir() and not wiki.is_symlink()
+    checks["vaultExists"] = os.path.isdir(vault) and not os.path.islink(vault)
+    checks["wikiExists"] = os.path.isdir(wiki) and not os.path.islink(wiki)
     checks["cacheExclusions"] = exclusion_status(vault, configured_sync_owner(config))
     # The online-only scan only lstat()s pages, so it runs before the deep freshness check below, which opens (and on a
     # streaming drive may download) every page.
@@ -156,12 +156,12 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
     lifecycle: dict[str, Any] = {"pending": False, "count": 0, "state": "clean"}
     try:
         state_path = INDEX_MODULE.state_file(vault, ".vault-meta/lifecycle/state.json")
-        if any(item.is_symlink() for item in INDEX_MODULE.state_chain(vault, "lifecycle")):
+        if any(os.path.islink(item) for item in INDEX_MODULE.state_chain(vault, "lifecycle")):
             raise ValueError("lifecycle state parent is symlinked")
-        if state_path.is_symlink():
+        if os.path.islink(state_path):
             raise ValueError("lifecycle state is a symlink")
-        if state_path.exists():
-            if not state_path.is_file():
+        if os.path.exists(state_path):
+            if not os.path.isfile(state_path):
                 raise ValueError("lifecycle state is not a regular file")
             state = json.loads(state_path.read_text(encoding="utf-8"))
             if not isinstance(state, dict):
@@ -178,7 +178,7 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
     checks["batches"] = {"unfinished": [], "unfinishedCount": 0, "unreadable": 0}
     if checks["vaultExists"]:
         try:
-            if any(item.is_symlink() for item in INDEX_MODULE.state_chain(vault, "lifecycle", "batches")):
+            if any(os.path.islink(item) for item in INDEX_MODULE.state_chain(vault, "lifecycle", "batches")):
                 raise ValueError("batch journal parent is symlinked")
             checks["batches"] = load_source("wiki_cli_batch", str(Path(__file__).with_name("wiki_batch.py"))).batch_status(vault)
         except (ImportError, OSError, ValueError, TypeError, RuntimeError) as exc:
@@ -188,15 +188,15 @@ def doctor(config_file: Path, config: dict[str, Any] | None, config_error: str |
     reason = "index missing"
     if unsafe_state:
         reason = unsafe_state
-    elif index.is_symlink():
+    elif os.path.islink(index):
         reason = "index is a symlink"
-    elif index.is_file():
+    elif os.path.isfile(index):
         try:
             data = INDEX_MODULE.load_index(index)
             index_valid, reason = True, None
         except (OSError, ValueError, KeyError, TypeError, OverflowError, json.JSONDecodeError) as exc:
             reason = f"index invalid: {exc}"
-    retrieval = {"ready": index_valid, "indexExists": index.is_file() and not index.is_symlink(),
+    retrieval = {"ready": index_valid, "indexExists": os.path.isfile(index) and not os.path.islink(index),
                  "index": str(index), "reason": reason}
     if index_valid:
         retrieval["freshness"] = freshness(data, vault, deep=not quick)
@@ -279,9 +279,9 @@ def public_doctor(checks: dict[str, Any], client: str, config: dict[str, Any] | 
             # the write command does, independently of the doctor's read override.
             try:
                 write_vault = resolve_vault(None, config)
-                valid_target = (write_vault is not None and write_vault.is_dir()
-                                and not write_vault.is_symlink() and (write_vault / "wiki").is_dir()
-                                and not (write_vault / "wiki").is_symlink())
+                valid_target = (write_vault is not None and os.path.isdir(write_vault)
+                                and not os.path.islink(write_vault) and os.path.isdir(write_vault / "wiki")
+                                and not os.path.islink(write_vault / "wiki"))
             except (OSError, ValueError, RuntimeError):
                 write_vault, valid_target = None, False
             if not valid_target:
@@ -337,13 +337,13 @@ def semantic_report(config: dict[str, Any] | None, vault: Path | None) -> dict[s
         return report
     try:
         path, unsafe_state = state_location(vault, SEMANTIC_CACHE, "retrieval")
-        if not unsafe_state and not path.is_symlink() and path.is_file():
+        if not unsafe_state and not os.path.islink(path) and os.path.isfile(path):
             chunks = load_source("wiki_cli_semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
             held = chunks.read_identity(path)
             next_cache = state_location(vault, chunks.NEXT_CACHE)[0]
             report["cache"] = {"model": held["model"] if held else None,
                                "matchesConfig": (held["model"], held["scheme"]) == (options["model"], chunks.input_scheme(options["prompt"])) if held else None,
-                               "migrationPending": next_cache.is_file() and not next_cache.is_symlink()}
+                               "migrationPending": os.path.isfile(next_cache) and not os.path.islink(next_cache)}
     except OSError:
         pass
     return report
@@ -449,7 +449,7 @@ def _configured_vault(config: dict[str, Any] | None) -> Path | None:
 
 
 def _symlinked(*paths: Path) -> bool:
-    return any(path.is_symlink() for path in paths)
+    return any(os.path.islink(path) for path in paths)
 
 
 def _action(code: str, summary: str, anchor: str, argv: list[str] | None = None, *, doc: str = SETUP_DOC,
@@ -589,7 +589,7 @@ def _retrieval_code(retrieval: dict[str, Any], vault: Path) -> tuple[str, str | 
         return "ready", None
     reason = retrieval.get("reason") or ""
     index, unsafe_state = state_location(vault, DEFAULT_INDEX, "retrieval")
-    if unsafe_state or index.is_symlink() or "symlink" in reason or reason.startswith("retrieval state unavailable"):
+    if unsafe_state or os.path.islink(index) or "symlink" in reason or reason.startswith("retrieval state unavailable"):
         return "unavailable", "index-unsafe"
     if not retrieval.get("indexExists"):
         return "unavailable", "index-missing"
@@ -640,7 +640,7 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
     else:
         # Attribution only: an otherwise-invalid config can still select its vaultPath.
         source = "config" if _configured_vault(config) == vault else "override"
-        if not vault.exists():
+        if not os.path.exists(vault):
             stages.append(_stage("vaultSelected", "blocked", "vault-missing", "the selected vault path does not exist", source=source))
         elif not vault_ok:
             stages.append(_stage("vaultSelected", "blocked", "vault-not-directory", "the selected vault is not a directory", source=source))
@@ -653,11 +653,11 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
         wiki, root_index = vault / "wiki", vault / "wiki/index.md"
         if _symlinked(wiki, root_index):
             stages.append(_stage("scaffold", "blocked", "wiki-unsafe", "wiki/ or wiki/index.md is a symlink"))
-        elif wiki.exists() and not wiki.is_dir():
+        elif os.path.exists(wiki) and not os.path.isdir(wiki):
             stages.append(_stage("scaffold", "blocked", "wiki-not-directory", "wiki exists but is not a directory"))
-        elif not wiki.is_dir():
+        elif not os.path.isdir(wiki):
             stages.append(_stage("scaffold", "blocked", "wiki-missing", "wiki/ is missing"))
-        elif not root_index.is_file():
+        elif not os.path.isfile(root_index):
             stages.append(_stage("scaffold", "blocked", "wiki-index-missing", "wiki/index.md navigation is missing"))
         else:
             stages.append(_stage("scaffold", "ok"))
@@ -669,7 +669,7 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
     sync = ({"syncOwner": sync_owner, "appState": "not-applicable"} if external_owner
             else {"syncOwner": "obsidian-git", "appState": "not-probed"})
     obsidian_unsafe = (not external_owner and vault is not None
-                       and ((vault / ".obsidian").is_symlink() or ((vault / ".obsidian").exists() and not (vault / ".obsidian").is_dir())))
+                       and (os.path.islink(vault / ".obsidian") or (os.path.exists(vault / ".obsidian") and not os.path.isdir(vault / ".obsidian"))))
     if not vault_ok:
         stages.append(_stage("workflow", "skipped", "requires-vault", **sync))
     elif external_owner:
@@ -743,7 +743,7 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
     # instead of suggesting a preview that cannot run.
     preview_blocker = ("config-path-unsafe" if symlinked_config_component(config_file) is not None else
                        "obsidian-settings-unsafe" if obsidian_unsafe else
-                       "wiki-not-directory" if vault is not None and (vault / "wiki").exists() and not (vault / "wiki").is_dir() else
+                       "wiki-not-directory" if vault is not None and os.path.exists(vault / "wiki") and not os.path.isdir(vault / "wiki") else
                        "git-missing" if not deps["git"] and not external_owner else
                        "config-invalid" if config_error else
                        "config-selects-other-vault" if configured is not None and configured != vault else None)
@@ -770,10 +770,10 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
     elif vault is None:
         base = "no-vault"
     elif not vault_ok:
-        base = "vault-missing" if not vault.exists() else "vault-not-directory"
+        base = "vault-missing" if not os.path.exists(vault) else "vault-not-directory"
     elif not wiki_ok:
-        base = ("wiki-unsafe" if (vault / "wiki").is_symlink() else
-                "wiki-not-directory" if (vault / "wiki").exists() else "wiki-missing")
+        base = ("wiki-unsafe" if os.path.islink(vault / "wiki") else
+                "wiki-not-directory" if os.path.exists(vault / "wiki") else "wiki-missing")
     else:
         base = None
 
@@ -794,9 +794,9 @@ def add_readiness(checks: dict[str, Any], config_file: Path, config: dict[str, A
         semantic = _capability("unavailable", base, None, "semanticRerank")
     elif retrieval_state != "ready":
         semantic = _capability(retrieval_state, retrieval_reason, "hybrid search fuses with the BM25 index", "semanticRerank")
-    elif cache_unsafe or cache_path.is_symlink():
+    elif cache_unsafe or os.path.islink(cache_path):
         semantic = _capability("unavailable", "semantic-cache-unsafe", None, "semanticRerank")
-    elif not cache_path.is_file():
+    elif not os.path.isfile(cache_path):
         semantic = _capability("unavailable", "semantic-cache-missing", "optional; BM25 search is unaffected", "semanticRerank")
     else:
         measured = "semanticCoverage" not in checks["depth"]["skipped"]
@@ -1091,7 +1091,7 @@ def lifecycle_freshness(vault: Path, retry: dict[str, Any] | None = None) -> str
         if retry.get("pending"):
             return "pending-refresh"
         _, state_path, _ = LIFECYCLE_MODULE.layout(vault, False)
-        if state_path.exists() and LIFECYCLE_MODULE.load_state(state_path, vault)["pending"]:
+        if os.path.exists(state_path) and LIFECYCLE_MODULE.load_state(state_path, vault)["pending"]:
             return "pending-content"
         return None
     except (OSError, ValueError, KeyError, TypeError, LIFECYCLE_MODULE.LifecycleError):
@@ -1219,7 +1219,7 @@ def search(vault: Path | None, query: str, limit: int, hybrid: bool | None = Non
         response["freshness"] = lifecycle_state
         return response
     try:
-        if unsafe_state or index.is_symlink():
+        if unsafe_state or os.path.islink(index):
             raise ValueError(unsafe_state or "retrieval cache path contains a symlink")
         index_identity = _search_index_identity(index)
         date_match = INDEX_MODULE.projection.date_match(query)

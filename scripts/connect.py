@@ -1736,7 +1736,7 @@ def _agent_status(adapter: Adapter | None, record: dict[str, Any] | None, home: 
     detected = None
     if adapter is not None:
         try:
-            detected = any(literal_location(location, home).is_dir() for location in adapter.detect)
+            detected = any(os.path.isdir(literal_location(location, home)) for location in adapter.detect)
         except Refusal:
             detected = False
     reasons: list[dict[str, str]] = []
