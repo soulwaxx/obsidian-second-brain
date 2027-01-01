@@ -160,11 +160,18 @@ def moved_source(vault: Path, configured: str | None, moved_from: str | None) ->
 
 
 def _cloud_root(path: str) -> str | None:
-    real = os.path.realpath(path).casefold()
+    real = os.path.realpath(path)
     for name in CLOUD_ROOTS:
         root = os.path.realpath(os.path.join(os.path.expanduser("~"), name))
-        if real == root.casefold() or real.startswith(root.casefold() + os.sep):
+        if real.casefold() == root.casefold() or real.casefold().startswith(root.casefold() + os.sep):
             return root
+        # The same folder may have a second path that is no symlink (a macOS firmlink), so compare folders too.
+        for folder in (Path(real), *Path(real).parents):
+            try:
+                if os.path.samefile(folder, root):
+                    return root
+            except OSError:
+                pass
     return None
 
 

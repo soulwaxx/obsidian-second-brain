@@ -898,6 +898,20 @@ class RefusalTests(Base):
                 self.refused("vault-in-cloud-folder")
                 self.config.unlink()
 
+    def test_a_cloud_folder_reached_by_a_path_that_does_not_resolve_to_it(self):
+        """macOS firmlinks are not symlinks: realpath keeps /System/Volumes/Data/... as it is."""
+        cloud = self.home / "Library/CloudStorage"
+        (cloud / "Drive/vault").mkdir(parents=True)
+        (self.root / "alias").symlink_to(self.home / "Library")
+        cloud_root = self.bootstrap.owner_switch._cloud_root
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+            with mock.patch.object(os.path, "realpath", os.path.abspath):  # stands in for the firmlink
+                self.assertEqual(cloud_root(str(self.root / "alias/CloudStorage/Drive/vault")), str(cloud))
+            self.assertIsNone(cloud_root(str(self.root)))  # Mobile Documents does not exist
+            firmlink = Path("/System/Volumes/Data") / (cloud / "Drive/vault").relative_to("/")
+            if firmlink.exists():
+                self.assertEqual(cloud_root(str(firmlink)), str(cloud))
+
     def test_a_repository_kept_in_a_cloud_folder(self):
         self.vault.mkdir()
         cloud = self.home / "Library/CloudStorage/Dropbox"
