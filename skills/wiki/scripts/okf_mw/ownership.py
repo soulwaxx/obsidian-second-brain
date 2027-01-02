@@ -143,10 +143,11 @@ def state_layout_refusal(vault):
 
     The journal falls back to ``<vault>/.vault-meta`` when no external marker exists, which must never happen in a
     vault configured ``external`` or ``none``. The config is selected as the hook selects it
-    (``OBSIDIAN_AGENT_CONFIG``, else the standard user config) and read by ``scripts/config_contract.py``, the one
-    reader of ``sync.owner``. With no config file nothing is compared. When this copy of the middleware sits outside
-    the package (no ``scripts/config_contract.py`` to read it with) an existing selected config fails closed
-    (``state-layout-unavailable``), because its owner cannot be read.
+    (a selected profile, else ``OBSIDIAN_AGENT_CONFIG``, else the standard user config) and read by
+    ``scripts/config_contract.py``, the one reader of ``sync.owner``. With no config file nothing is compared. When
+    this copy of the middleware sits outside the package (no ``scripts/config_contract.py`` to read it with) a
+    selected profile or an existing selected config fails closed (``state-layout-unavailable``), because its owner
+    cannot be read.
     """
     scripts = Path(__file__).resolve().parents[4] / 'scripts'
     if not (scripts / 'config_contract.py').is_file():

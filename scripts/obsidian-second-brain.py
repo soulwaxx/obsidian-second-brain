@@ -1783,7 +1783,7 @@ def run_command() -> int:
     if args.command == "setup":
         # Config selection mirrors bootstrap-vault.py exactly; no other selector applies.
         if args.config is not None:
-            parser.error("setup does not accept --config; select the config with OBSIDIAN_AGENT_CONFIG")
+            parser.error("setup does not accept --config; select the config with --profile or OBSIDIAN_AGENT_CONFIG")
         if args.query is not None:
             parser.error("setup does not accept query terms")
         if unsupported:
