@@ -12,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -386,6 +387,179 @@ class Apply(Fixture):
             BATCH.batch_for_plan(vault, plan["planHash"])  # wiki-page authority only: the MCP recovery path
         self.assertEqual(BATCH.batch_for_plan(vault, plan["planHash"], field="cliPlanHash", authority="okf-upgrade"),
                          BATCH.batch_status(vault)["unfinished"][0]["batchId"])
+
+
+class PrintedCommands(Fixture):
+    """The printed Apply and recover lines, split as a shell would and run elsewhere with another config selected."""
+
+    OPTIONS = ("--mapping", "my mapping's.json", "--steps", "status,sources,timestamps", "--assume-offset=-05:00")
+
+    def setUp(self):
+        super().setUp()
+        self.base = self.base / "it's my work"
+        self.base.mkdir()
+        self.config = self.base / "custom config's.json"
+        self.write_mapping(name="my mapping's.json")
+        self.elsewhere = self.base / "elsewhere"
+        self.elsewhere.mkdir()
+        decoy = self.elsewhere / "other.json"
+        decoy.write_text("{}", encoding="utf-8")
+        shim = self.base / "bin/obsidian-second-brain"
+        shim.parent.mkdir()
+        shim.write_text(f'#!/bin/sh\nexec {shlex.join([sys.executable, str(CLI)])} "$@"\n', encoding="utf-8")
+        shim.chmod(0o755)
+        self.shell = {**self.env, "OBSIDIAN_AGENT_CONFIG": str(decoy),
+                      "PATH": str(shim.parent) + os.pathsep + os.environ["PATH"]}
+
+    def preview(self, vault, selection="flag"):
+        """Plan with every path relative to the current directory and the config chosen by flag or environment."""
+        env = {key: value for key, value in self.env.items() if key != "OBSIDIAN_AGENT_CONFIG"}
+        flag = ["--config", self.config.name] if selection == "flag" else []
+        if selection == "environment":
+            env["OBSIDIAN_AGENT_CONFIG"] = self.config.name
+        result = subprocess.run([sys.executable, str(CLI), "okf-upgrade", "--vault", vault.name, "--to", "0.3", *flag,
+                                 "--plan", *self.OPTIONS], cwd=self.base, env=env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        line = next(line for line in result.stdout.splitlines() if line.startswith("Apply: "))
+        return shlex.split(line.removeprefix("Apply: "))
+
+    def execute(self, argv):
+        return subprocess.run(argv, cwd=self.elsewhere, env=self.shell, text=True, capture_output=True)
+
+    def hint(self, message):
+        return shlex.split(message.split(" with: ", 1)[1])
+
+    def kill_after_first_page(self, argv):
+        """Stop the printed apply between two pages, as a kill would: no hint is printed."""
+        real = BATCH._save_journal
+
+        def save(vault, journal):
+            real(vault, journal)
+            if any(entry["state"] == "published" for entry in journal["entries"]):
+                raise KeyboardInterrupt
+
+        with mock.patch.dict(os.environ, self.shell), mock.patch.object(BATCH, "_save_journal", save), \
+                self.assertRaises(KeyboardInterrupt):
+            MODULE.main(argv[2:], config_path=CLI_MODULE.config_path, resolve_vault=CLI_MODULE.resolve_vault,
+                        load_config=CLI_MODULE.load_config)
+
+    def test_a_repeated_apply_names_recovery_even_when_the_plan_cannot_be_rebuilt(self):
+        mapping = self.base / "my mapping's.json"
+        saved = mapping.read_bytes()
+        for change in ("unmapped status", "missing mapping"):
+            with self.subTest(change=change):
+                mapping.write_bytes(saved)
+                vault = self.make_vault()
+                argv = self.preview(vault)
+                self.kill_after_first_page(argv)
+                if change == "missing mapping":
+                    mapping.unlink()
+                else:
+                    (vault / "wiki/concepts/new.md").write_text("---\ntype: concept\nstatus: weird\n---\n\n# New\n", encoding="utf-8")
+                retry = self.execute(argv)
+                self.assertEqual(retry.returncode, 1, retry.stdout + retry.stderr)
+                self.assertIn("was interrupted", retry.stderr)
+                result = self.execute(self.hint(retry.stderr))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(BATCH.batch_status(vault)["unfinishedCount"], 0)
+
+    def test_the_hint_names_rollback_once_a_rollback_has_started(self):
+        vault = self.make_vault()
+        argv = self.preview(vault)
+        self.kill_after_first_page(argv)
+        item = BATCH.batch_status(vault)["unfinished"][0]
+        entry = next(e for e in BATCH._load_journal(vault, item["batchId"])["entries"] if e["state"] == "published")
+        page = vault / entry["path"]
+        published = page.read_bytes()
+        page.write_bytes(published + b"edited\n")
+        rollback = self.execute(["obsidian-second-brain", "batch-rollback", "--vault", str(vault), "--config", str(self.config),
+                                 "--batch-id", item["batchId"]])
+        self.assertEqual(BATCH._load_journal(vault, item["batchId"])["phase"], "rollback-conflict", rollback.stdout + rollback.stderr)
+
+        retry = self.execute(argv)
+        hint = self.hint(retry.stderr)
+        self.assertEqual(hint[1], "batch-rollback", retry.stderr)
+        recover = self.execute([*argv[:argv.index("--steps")], "--recover", "--confirm", argv[-1]])
+        self.assertEqual(self.hint(recover.stderr), hint)
+        page.write_bytes(published)
+        result = self.execute(hint)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(BATCH._load_journal(vault, item["batchId"])["phase"], "rolled-back")
+
+    def test_the_printed_apply_command_applies_exactly_the_reviewed_plan(self):
+        for selection in ("flag", "environment"):
+            with self.subTest(selection=selection):
+                vault = self.make_vault()
+                argv = self.preview(vault, selection)
+                self.assertEqual(argv[argv.index("--config") + 1], str(self.config))
+                result = self.execute(argv)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"complete; plan hash {argv[-1]}", result.stdout)
+                self.assertIn(b"status: stable", self.page(vault, "concepts/rich.md"))
+                self.assertIn(b"at: 2026-01-02T10:00:00-05:00 }", self.page(vault, "concepts/rich.md"))
+
+    def test_the_printed_apply_command_refuses_a_stale_plan(self):
+        vault = self.make_vault()
+        argv = self.preview(vault)
+        (vault / "wiki/concepts/clean.md").write_bytes(CLEAN + b"edited\n")
+        before = self.wiki_bytes(vault)
+        result = self.execute(argv)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("stale or unconfirmed plan", result.stderr)
+        self.assertEqual(self.wiki_bytes(vault), before)
+
+    def test_the_printed_recover_command_finishes_an_interrupted_apply(self):
+        vault = self.make_vault()
+        argv = self.preview(vault)
+        real = BATCH._call_lifecycle
+
+        def interrupt(vault_path, path, batch_id, action, *rest, **more):
+            if action == "finalize":
+                raise BATCH.BatchError("simulated interruption before finalize")
+            return real(vault_path, path, batch_id, action, *rest, **more)
+
+        errors = io.StringIO()
+        with mock.patch.dict(os.environ, self.shell), mock.patch.object(BATCH, "_call_lifecycle", interrupt), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
+            code = MODULE.main(argv[2:], config_path=CLI_MODULE.config_path, resolve_vault=CLI_MODULE.resolve_vault,
+                               load_config=CLI_MODULE.load_config)
+        self.assertEqual(code, 1, errors.getvalue())
+        self.assertIn("apply stopped after its journal was saved", errors.getvalue())
+        recover = self.hint(errors.getvalue())
+
+        retry = self.execute(argv)
+        self.assertIn("was interrupted", retry.stderr)
+        self.assertEqual(self.hint(retry.stderr), recover)
+        # Another plan under another config still names the batch's approved hash and config.
+        other = list(argv)
+        other[other.index("--config") + 1] = self.shell["OBSIDIAN_AGENT_CONFIG"]
+        other[-1] = "2" * 64
+        blocked = self.execute(other)
+        self.assertIn("an earlier okf-upgrade batch is unfinished", blocked.stderr)
+        self.assertEqual(self.hint(blocked.stderr), recover)
+
+        result = self.execute(recover)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"complete; plan hash {argv[-1]}", result.stdout)
+        self.assertEqual(BATCH.batch_status(vault)["unfinishedCount"], 0)
+        self.assertTrue((vault / "wiki/log.md").is_file())
+
+    def test_every_handled_failure_after_the_journal_was_saved_names_the_recover_command(self):
+        vault = self.make_vault()
+        argv = self.preview(vault)
+        for error in (BATCH.LIFECYCLE.LifecycleError("stopped"), ValueError("stopped"), OSError("stopped"),
+                      subprocess.TimeoutExpired("git", 5)):
+            def stop(*_args, on_persisted, **_more):
+                on_persisted()
+                raise error
+
+            errors = io.StringIO()
+            with self.subTest(error=type(error).__name__), mock.patch.object(BATCH, "apply", stop), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
+                code = MODULE.main(argv[2:], config_path=CLI_MODULE.config_path, resolve_vault=CLI_MODULE.resolve_vault,
+                                   load_config=CLI_MODULE.load_config)
+                self.assertEqual(code, 1)
+                self.assertEqual(self.hint(errors.getvalue())[-3:], ["--recover", "--confirm", argv[-1]])
 
 
 class ManualEdits(Fixture):

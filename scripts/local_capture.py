@@ -8,6 +8,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
+import unicodedata
 from module_loading import load_source
 from typing import Any
 from urllib.parse import quote
@@ -85,13 +86,18 @@ def _page_evidence(vault: Path, raw: str) -> tuple[str, str]:
         raise CaptureError("wiki directory is missing or symlinked")
     cursor = vault
     for part in rel.parts:
+        names = os.listdir(cursor) if cursor.is_dir() else []
+        matches = [name for name in names if BATCH.PATHS.path_identity(name) == BATCH.PATHS.path_identity(part)]
+        same = all(unicodedata.normalize("NFC", name) == unicodedata.normalize("NFC", part) for name in matches)
+        # Entries differing only in Unicode normalization: an exact spelling names its own page, and a single
+        # entry is this page under its stored spelling, which is used and recorded.
+        if same and len(matches) == 1:
+            part = matches[0]
+        elif not (same and part in matches) and (matches or (cursor / part).exists()):
+            raise CaptureError(f"linked page has a case-insensitive path collision: {raw}")
         cursor = cursor / part
         if cursor.is_symlink():
             raise CaptureError(f"linked page traverses a symlink: {raw}")
-        if cursor.exists() and cursor.parent.is_dir():
-            names = [name for name in os.listdir(cursor.parent) if name.casefold() == part.casefold()]
-            if len(names) != 1 or names[0] != part:
-                raise CaptureError(f"linked page has a case-insensitive path collision: {raw}")
     try:
         fd = os.open(cursor, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         try:
@@ -115,7 +121,7 @@ def _page_evidence(vault: Path, raw: str) -> tuple[str, str]:
         raise CaptureError(f"linked page is unavailable: {raw}") from exc
     if BATCH._withdrawn(data):
         raise CaptureError(f"linked page is withdrawn from retrieval: {raw}")
-    return raw, sha(data)
+    return cursor.relative_to(vault).as_posix(), sha(data)
 
 
 def _page_link(page: str) -> str:
@@ -188,7 +194,8 @@ def prepare(vault: Path, sources: list[Path], pages: list[str] | None = None,
     selected_pages = sorted(set(pages or []))
     if len(selected_pages) > MAX_LINKED_PAGES:
         raise CaptureError(f"select no more than {MAX_LINKED_PAGES} linked wiki pages")
-    page_hashes = [_page_evidence(vault, page) for page in selected_pages]
+    # Keyed and sorted by stored spelling: two requested spellings of one page are one entry.
+    page_hashes = sorted(dict(_page_evidence(vault, page) for page in selected_pages).items())
     operations = []
     identities = []
     pairs = []

@@ -143,15 +143,19 @@ def state_layout_refusal(vault):
 
     The journal falls back to ``<vault>/.vault-meta`` when no external marker exists, which must never happen in a
     vault configured ``external`` or ``none``. The config is selected as the hook selects it
-    (``OBSIDIAN_AGENT_CONFIG``, else the standard user config) and read by ``scripts/config_contract.py``, the one
-    reader of ``sync.owner``. With no config file nothing is compared. When this copy of the middleware sits outside
-    the package (no ``scripts/config_contract.py`` to read it with) an existing selected config fails closed
-    (``state-layout-unavailable``), because its owner cannot be read.
+    (a selected profile, else ``OBSIDIAN_AGENT_CONFIG``, else the standard user config) and read by
+    ``scripts/config_contract.py``, the one reader of ``sync.owner``. With no config file nothing is compared. When
+    this copy of the middleware sits outside the package (no ``scripts/config_contract.py`` to read it with) a
+    selected profile or an existing selected config fails closed (``state-layout-unavailable``), because its owner
+    cannot be read.
     """
     scripts = Path(__file__).resolve().parents[4] / 'scripts'
     if not (scripts / 'config_contract.py').is_file():
         selected = Path(os.environ.get('OBSIDIAN_AGENT_CONFIG')
                         or Path.home() / '.config/obsidian-second-brain/properties.json').expanduser()
+        if os.environ.get('OBSIDIAN_AGENT_PROFILE', '').strip():
+            return ('state-layout-unavailable: a profile is selected but scripts/config_contract.py is not next to this '
+                    'middleware copy, so its config cannot be read; refusing to write state')
         if not selected.is_file():
             return None
         return (f'state-layout-unavailable: {selected} exists but scripts/config_contract.py is not next to this '
@@ -170,6 +174,9 @@ def ensure_git_metadata_safe(root):
 @contextlib.contextmanager
 def locked(root):
     """Serialize journal operations using a no-follow lock in Git metadata."""
+    external = _external(root)
+    # A disagreement of the default selection that exists already is the caller's to judge: it may use --config.
+    refusal = state_layout_refusal(root) if external else None
     context = _git_context(root)
     if context is None:
         yield None
@@ -191,6 +198,10 @@ def locked(root):
             if not stat.S_ISREG(opened_lock.st_mode):
                 raise OSError('ownership lock is not a regular file')
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            # A sync.owner switch holds this lock while it moves the journal out of the state directory.
+            if _external(root) != external or external and state_layout_refusal(root) not in (None, refusal):
+                raise OSError("the vault's state layout or sync.owner changed while this command waited for its "
+                              "lock; nothing was written, run it again")
             public_lock = os.stat(LOCK_NAME, dir_fd=dir_fd, follow_symlinks=False)
             if (public_lock.st_dev, public_lock.st_ino) != (opened_lock.st_dev, opened_lock.st_ino):
                 raise OSError('ownership lock path changed while being acquired')

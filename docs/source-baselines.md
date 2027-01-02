@@ -180,6 +180,27 @@ recorded by `observe-inspect`/`observe-apply` use the portable locator
 `local:<root-id>/<percent-encoded relative path>`; prefer those commands for
 local roots because they also create the asset and observation records.
 
+## Ambiguous records
+
+A record file is UTF-8 JSON without a byte-order mark, and every object in it, at
+any depth, names each key once. A repeated key, even with an equal value, makes
+the record ambiguous, so no command accepts it as evidence. `evidence-report` and
+`source-check` report that record and still read the others. The other commands
+that read the ledger, including `wiki-ledger` batch inspection and publication,
+refuse until it is repaired.
+
+Nothing rewrites such a record, and a batch cannot replace it. Repair it by hand:
+first roll back any unfinished batch that targets it, then edit the file so each
+key appears once with the value you intend. A revision that names the file's old
+bytes, such as a trace step or a saved plan, no longer matches.
+
+An older release may have left an unfinished batch whose draft, original bytes,
+or neighbouring record is ambiguous. `batch-recover` refuses it and publishes
+nothing. `batch-rollback` does not decode records: it restores the original bytes
+exactly, which may bring back the ambiguous record for you to repair as above. To
+recover instead, repair a neighbouring record the batch does not target, then run
+`batch-recover` again.
+
 ## Reports, lint, and adoption candidates
 
 The separate read-only [`source-check`](source-drift.md) compares a user-selected

@@ -48,11 +48,23 @@ function selectedPath(value: string | undefined): string {
 	return path.resolve(text === "~" || text.startsWith("~/") ? os.homedir() + text.slice(1) : text);
 }
 
-const configFile = () =>
-	selectedPath(process.env.OBSIDIAN_AGENT_CONFIG) || path.join(os.homedir(), ".config/obsidian-second-brain/properties.json");
+/** The selected profile; blank is unset. The hook and the launcher apply the rule of scripts/config_contract.py. */
+const profileName = () => (process.env.OBSIDIAN_AGENT_PROFILE?.trim() ? process.env.OBSIDIAN_AGENT_PROFILE : undefined);
 
-/** Run a program with `input` on stdin, bounded in time and output; its process group ends with it. */
-function run(command: string, args: string[], input: string, seconds: number, cwd: string, signal?: AbortSignal) {
+/** The config file whose changes matter here; a value that is not a profile name names no file. */
+function configFile(): string {
+	const directory = path.join(os.homedir(), ".config/obsidian-second-brain");
+	const profile = profileName();
+	if (profile === undefined) return selectedPath(process.env.OBSIDIAN_AGENT_CONFIG) || path.join(directory, "properties.json");
+	if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(profile)) return os.devNull;
+	return path.join(directory, profile === "default" ? "properties.json" : `profiles/${profile}.json`);
+}
+
+/**
+ * Run a program with `input` on stdin, bounded in time and output; its process group ends with it. `grace` is for the
+ * launcher of the read tools: it runs Python in another process group, which it can end after SIGTERM, not SIGKILL.
+ */
+function run(command: string, args: string[], input: string, seconds: number, cwd: string, signal?: AbortSignal, grace = false) {
 	return new Promise<{ output: string; error?: string }>((resolve) => {
 		let output = "";
 		let errors = "";
@@ -64,23 +76,32 @@ function run(command: string, args: string[], input: string, seconds: number, cw
 			env: {
 				...process.env,
 				PYTHONDONTWRITEBYTECODE: "1",
-				OBSIDIAN_AGENT_CONFIG: configFile(),
+				// With a profile, only the user's own value: the rule refuses one that names another file.
+				OBSIDIAN_AGENT_CONFIG: profileName() === undefined ? configFile() : selectedPath(process.env.OBSIDIAN_AGENT_CONFIG),
 				OBSIDIAN_VAULT_PATH: selectedPath(process.env.OBSIDIAN_VAULT_PATH),
 			},
 		});
-		const stop = (reason: string) => {
-			failure ||= reason;
+		let escalation: NodeJS.Timeout | undefined;
+		const end = (name: NodeJS.Signals) => {
 			try {
-				if (child.pid) process.kill(-child.pid, "SIGKILL");
+				if (child.pid) process.kill(-child.pid, name);
 			} catch {
 				// already exited
 			}
+		};
+		const stop = (reason: string) => {
+			failure ||= reason;
+			if (!grace) return end("SIGKILL");
+			if (escalation) return;
+			end("SIGTERM");
+			escalation = setTimeout(() => end("SIGKILL"), 1500); // as long as extensions/wiki.ts waits
 		};
 		const cancel = () => stop("cancelled");
 		const timer = setTimeout(() => stop(`timed out after ${seconds} seconds`), seconds * 1000);
 		if (signal?.aborted) cancel();
 		signal?.addEventListener("abort", cancel, { once: true });
 		child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+			if (escalation) return; // what a stopped launcher still writes is no result
 			output += chunk;
 			if (output.length > MAX_OUTPUT) stop("too much output");
 		});
@@ -93,6 +114,10 @@ function run(command: string, args: string[], input: string, seconds: number, cw
 		});
 		child.on("close", (code) => {
 			clearTimeout(timer);
+			if (escalation) {
+				clearTimeout(escalation);
+				end("SIGKILL"); // whatever of its group outlived it
+			}
 			signal?.removeEventListener("abort", cancel);
 			if (!failure && code !== 0) failure = errors.trim() || output.trim() || `exit code ${code}`;
 			resolve(failure ? { output, error: failure } : { output });
@@ -124,7 +149,8 @@ function configStamp(): string | undefined {
 	} catch (error) {
 		// Only an absent file is "not configured": the hook judges one that cannot be reached.
 		const { code } = error as NodeJS.ErrnoException;
-		return code === "ENOENT" ? override || undefined : `${override}:${code}`;
+		// A selected profile is configured even without its file: the hook refuses writes until it exists.
+		return code === "ENOENT" && profileName() === undefined ? override || undefined : `${override}:${code}`;
 	}
 }
 
@@ -166,6 +192,7 @@ const tools = surface.tools
 					32,
 					os.homedir(),
 					context.abortSignal,
+					true,
 				);
 				let result: Json;
 				try {

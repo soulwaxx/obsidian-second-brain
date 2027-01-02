@@ -219,7 +219,7 @@ def _parse_frontmatter_yaml(content: str) -> tuple[dict | None, str | None]:
     yaml_str = content[span[0]:span[1]]
 
     if yaml is None:
-        return None, "yaml library not available (install PyYAML)"
+        return None, "Python environment problem: yaml library not available (install PyYAML)"
 
     try:
         if re.search(r"(?m)^\.\.\.[ \t]*(?:\r?\n|$)", yaml_str):
@@ -800,7 +800,7 @@ def _detect_frontmatter_no_yaml(content: str) -> list[dict[str, str]]:
         errors.append(
             {
                 "field": "yaml",
-                "message": "yaml library not available — "
+                "message": "Python environment problem: yaml library not available — "
                 "cannot validate frontmatter content (install PyYAML)",
             }
         )

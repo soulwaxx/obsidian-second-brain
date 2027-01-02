@@ -38,12 +38,18 @@ and prompt profile. At most one previous cache exists; the switch consumes it.
 Retrieval policy (``retrieval_policy.py``): a page that is not discoverable is never sent for embedding or
 cached, and is not counted as a page to index. ``purge_excluded`` removes it offline from the served and work
 caches (the served cache of a pending migration included); ``excluded_in_cache`` counts what is still held.
+
+Concurrent writers (manual build, background refresh, purge): ``publish_cache`` checks and replaces under an
+exclusive lock on the pinned cache directory, so a writer that finishes late is refused instead of overwriting a
+newer replacement. Embedding runs outside the lock.
 """
+import fcntl
 import hashlib
 import json
 import math
 import os
 import re
+import stat
 import time
 import urllib.error
 from pathlib import Path
@@ -71,6 +77,7 @@ MAX_DETAIL_CHARS = 300
 PROBE_INPUT = "obsidian-second-brain model probe"
 DEFAULT_CACHE = Path(".vault-meta/retrieval/chunks.json")
 NEXT_CACHE = Path(".vault-meta/retrieval/chunks.next.json")
+LOCK_TIMEOUT = 30.0  # seconds a publication waits for another one
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 FENCE = re.compile(r"^\s{0,3}(```+|~~~+)")
 SENTENCE = re.compile(r"(?<=[.!?])\s+")
@@ -571,7 +578,27 @@ def _load_cache(path):
     return data
 
 
-def publish_cache(vault, data, output=DEFAULT_CACHE, *, expected_identity=_UNSET, verify_sources=False):
+def _lock_publication(parent_fd):
+    """Take the exclusive publication lock on the pinned cache directory, waiting at most ``LOCK_TIMEOUT``.
+
+    The directory itself is locked, as for BM25 publication, so there is no replaceable lock file. Closing the
+    descriptor releases the lock, and so does the death of its holder. Never nest: a second descriptor conflicts."""
+    deadline = time.monotonic() + LOCK_TIMEOUT
+    while True:
+        try:
+            fcntl.flock(parent_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("semantic cache is locked by another publication; retry later") from None
+            time.sleep(0.05)
+
+
+def publish_cache(vault, data, output=DEFAULT_CACHE, *, expected_identity=_UNSET, verify_sources=False,
+                  discard_work=None):
+    """Replace ``output`` atomically, unless it is no longer the file with ``expected_identity``.
+
+    ``discard_work`` is the identity of a migration work file that this publication makes obsolete."""
     vault = Path(vault).resolve()
     output = _INDEX.safe_output(vault, output)
     if expected_identity is _UNSET:
@@ -594,6 +621,15 @@ def publish_cache(vault, data, output=DEFAULT_CACHE, *, expected_identity=_UNSET
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
+        _lock_publication(parent_fd)
+        # Under the lock, so what is checked here is still true at the rename below. The sources are read
+        # here too: waiting for the lock must not age their verification.
+        if verify_sources:
+            for relative, entry in data["pages"].items():
+                source = vault / relative
+                if (not _INDEX.eligible(source, vault)
+                        or sha256(projection.read_source(source)) != entry["contentHash"]):
+                    raise ValueError("semantic source changed before publication")
         actual = os.stat(parent_path, follow_symlinks=False)
         opened = os.fstat(parent_fd)
         if (actual.st_dev, actual.st_ino) != (opened.st_dev, opened.st_ino):
@@ -605,13 +641,9 @@ def publish_cache(vault, data, output=DEFAULT_CACHE, *, expected_identity=_UNSET
             current_identity = None
         if current_identity != expected_identity:
             raise ValueError("semantic cache changed during build; refusing concurrent replacement")
-        if verify_sources:
-            for relative, entry in data["pages"].items():
-                source = vault / relative
-                if (not _INDEX.eligible(source, vault)
-                        or sha256(projection.read_source(source)) != entry["contentHash"]):
-                    raise ValueError("semantic source changed before publication")
         os.replace(temp_name, output.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        if discard_work is not None:
+            _remove_leftover(parent_fd, discard_work)
         os.fsync(parent_fd)
     except BaseException:
         if made_temp:
@@ -696,24 +728,43 @@ def read_identity(path):
     return cache_identity({"identity": value}) if isinstance(value, dict) else None
 
 
-def _remove_leftover(path):
-    """Delete a work cache that is no longer needed (never the served one); a missing file is fine.
+def work_identity(vault):
+    """The identity of the migration work file (``chunks.next.json``), or None without one."""
+    return _INDEX.output_identity(_INDEX.safe_output(Path(vault).resolve(), NEXT_CACHE))
 
-    Returns whether a file was removed."""
+
+def _remove_leftover(parent_fd, identity):
+    """Delete the work file (never the served cache) if it is still the one with ``identity``.
+
+    Call under the publication lock. Returns whether a file was removed."""
     try:
-        if not path.is_symlink():
-            path.unlink()
+        info = os.stat(NEXT_CACHE.name, dir_fd=parent_fd, follow_symlinks=False)
+        if stat.S_ISREG(info.st_mode) and identity == (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns):
+            os.unlink(NEXT_CACHE.name, dir_fd=parent_fd)
             return True
     except OSError:
         pass
     return False
 
 
-def discard_migration(vault):
-    """Delete the half-finished migration cache (``chunks.next.json``) of a served cache that is current again.
+def discard_migration(vault, seen):
+    """Delete the half-finished migration cache of a served cache that is current again.
 
-    Returns whether a file was removed."""
-    return _remove_leftover(_INDEX.safe_output(Path(vault).resolve(), NEXT_CACHE))
+    ``seen`` is the ``work_identity`` taken before deciding that it is current: progress published since then
+    is kept. Best effort; returns whether a file was removed."""
+    if seen is None:
+        return False
+    vault = Path(vault).resolve()
+    path = _INDEX.safe_output(vault, NEXT_CACHE)
+    try:
+        parent_fd, _ = _INDEX.open_output_parent(vault, path, create=False)
+        try:
+            _lock_publication(parent_fd)
+            return _remove_leftover(parent_fd, seen)
+        finally:
+            os.close(parent_fd)
+    except OSError:
+        return False
 
 
 def _excluded_among(vault, names, known=None):
@@ -881,6 +932,8 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
         purge_excluded(vault, excluded, output)
     served = output
     served_identity = _INDEX.output_identity(served)
+    # The work file as this build found it: only that one is removed if this build makes it obsolete.
+    seen_work = work_identity(vault) if served == _INDEX.safe_output(vault, DEFAULT_CACHE) else None
     work, migrating, initial_identity = served, False, served_identity
     held = read_identity(served)
     empty = {"version": CACHE_VERSION, "pages": {}}
@@ -895,7 +948,7 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
     if (served == _INDEX.safe_output(vault, DEFAULT_CACHE) and held
             and (held["model"], held["scheme"]) != (model, scheme)):
         work, migrating = _INDEX.safe_output(vault, NEXT_CACHE), True
-        initial_identity = _INDEX.output_identity(work)
+        initial_identity = seen_work
         try:
             old = _load_cache(work)
             if cache_identity(old) is None:
@@ -1041,19 +1094,19 @@ def build(vault, endpoint, model, timeout=8.0, max_chars=1800, target_chars=1000
     if migrating and not deferred:
         # Every eligible page is indexed for the new identity: one atomic replace of the served cache, which
         # consumes the only previous cache; the work file is a leftover to delete.
-        publish_cache(vault, result, served, expected_identity=served_identity, verify_sources=True)
+        publish_cache(vault, result, served, expected_identity=served_identity, verify_sources=True,
+                      discard_work=seen_work)
         migration, output = "complete", served
-        _remove_leftover(work)
     else:
-        publish_cache(vault, result, work, expected_identity=initial_identity, verify_sources=True)
+        # Publishing the served cache also means that it matches the requested identity again, so a
+        # half-finished migration to another one is moot.
+        publish_cache(vault, result, work, expected_identity=initial_identity, verify_sources=True,
+                      discard_work=None if migrating else seen_work)
         output = work
         if migrating:
             migration = "in-progress"
             if excluded_late:
                 purge_excluded(vault, excluded_late)  # the served cache was not rewritten
-        elif work == _INDEX.safe_output(vault, DEFAULT_CACHE):
-            # The served cache matches the requested identity again: a half-finished migration to another is moot.
-            discard_migration(vault)
     surviving_pages = set(pages)
     return {"indexed": len(indexed_pages & surviving_pages), "reused": len(reused_pages & surviving_pages),
             "deferred": list(deferred), "deferredReasons": deferred, "embedRequests": embed_requests,

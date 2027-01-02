@@ -249,6 +249,8 @@ def run_recall(vault: Path, prompt: str, config: dict[str, Any] | None) -> dict[
 
 
 def run(operation: str, params: dict[str, Any], client: str = "pi") -> dict[str, Any]:
+    if cli.profile_name():
+        cli.config_path(None)  # a refused profile selection fails every tool, also one that names its vault
     explicit_read_vault = operation in {"read", "outline", "catalog"} and params.get("vault") is not None
     if explicit_read_vault:
         config_file, config, config_error = None, None, None
@@ -390,8 +392,9 @@ def main() -> int:
         # CLI-owned diagnostics are concise; never serialize a traceback or stderr.
         code = {"SourceChanged": "source-changed", "PageWithdrawn": "page-withdrawn"}.get(type(exc).__name__, "invalid-request")
         result = fail(operation, code, str(exc))
-    except Exception:
-        result = fail(operation, "internal-error", "Wiki operation failed without a safe diagnostic")
+    except Exception as exc:
+        result = (fail(operation, exc.code, str(exc)) if isinstance(exc, cli.ProfileError)
+                  else fail(operation, "internal-error", "Wiki operation failed without a safe diagnostic"))
     if not valid_envelope(operation, result):
         result = fail(operation, "invalid-result", "Wiki operation returned an invalid structured result")
     try:

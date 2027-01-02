@@ -9,9 +9,24 @@ const script = fileURLToPath(new URL("./obsidian-second-brain.py", import.meta.u
 const bridge = fileURLToPath(new URL("./pi_wiki_tools.py", import.meta.url));
 const args = process.argv.slice(2);
 const native = args[0] === "--pi-tool" || args[0] === "--mcp-tool-read" || args[0] === "--mcp-tool-all";
-const mcp = args[0] === "mcp";
+const { names: profileOptions, rest: commandArgs } = splitProfile(args);
+const mcp = commandArgs[0] === "mcp";
 const target = native ? bridge : script;
-const python = process.env.PYTHON || "python3";
+const home = (value) => (value === "~" ? os.homedir() : value?.startsWith("~/") ? path.join(os.homedir(), value.slice(2)) : value);
+const selectedConfig = (given) => path.resolve(home(given?.trim()) || path.join(os.homedir(), ".config/obsidian-second-brain/properties.json"));
+// The profile a --profile option or OBSIDIAN_AGENT_PROFILE names (blank is unset), its file, and the config this
+// process reads. config_contract.py owns the rule and refuses every contradiction; no file for a name that is not one.
+const PROFILE_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const selectedProfile = () => profileOptions[0] ?? (process.env.OBSIDIAN_AGENT_PROFILE?.trim() ? process.env.OBSIDIAN_AGENT_PROFILE : undefined);
+const profileFile = (name) => (name === "default" ? selectedConfig("")
+  : PROFILE_NAME.test(name) ? path.join(os.homedir(), ".config/obsidian-second-brain/profiles", `${name}.json`) : os.devNull);
+const activeConfig = (given) => (selectedProfile() === undefined ? selectedConfig(given) : profileFile(selectedProfile()));
+if (mcp) selectProfileForServer();
+const explicit = explicitPython();
+const { python, refusal } = await selectPython();
+// Children get the choice in PYTHON; the marker keeps one that runs this launcher from reading it as the user's own.
+if (explicit) delete process.env.OSB_CHOSEN_PYTHON;
+else Object.assign(process.env, { PYTHON: python, OSB_CHOSEN_PYTHON: python });
 const childArgs = native ? ["-B", target, ...args.slice(1)] : ["-B", target, ...args];
 const MAX_STDOUT = 256 * 1024;
 const MAX_STDERR = 8 * 1024;
@@ -24,6 +39,102 @@ const JOURNAL_PERSISTED = "osb-journal-persisted";
 const requestedDeadline = Number(process.env.OSB_PI_TOOL_DEADLINE_MS);
 const DEADLINE = Number.isFinite(requestedDeadline) && requestedDeadline > 0 ? Math.min(requestedDeadline, 30_000) : 30_000;
 
+// The PYTHON the user set, else "": a launcher or the hook passes its own choice on and names it in OSB_CHOSEN_PYTHON.
+function explicitPython() {
+  const { PYTHON: value, OSB_CHOSEN_PYTHON: chosen } = process.env;
+  return value?.trim() && value !== chosen ? value : "";
+}
+
+function splitProfile(argv) {
+  const names = [];
+  const rest = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    const argument = argv[index];
+    if (argument === "--") { rest.push(...argv.slice(index)); break; }
+    if (argument === "--profile") names.push(argv[index += 1] ?? "");
+    else if (argument.startsWith("--profile=")) names.push(argument.slice("--profile=".length));
+    else rest.push(argument);
+  }
+  return { names, rest };
+}
+
+// `mcp --profile NAME` selects the profile for the server and every tool process it starts, as the CLI does.
+function selectProfileForServer() {
+  if (!profileOptions.length) return;
+  const [name] = profileOptions;
+  const current = process.env.OBSIDIAN_AGENT_PROFILE;
+  const other = profileOptions.find((value) => value !== name) ?? (current?.trim() && current !== name ? current : undefined);
+  const refusal = !PROFILE_NAME.test(name) ? `profile-invalid: ${JSON.stringify(name)} is not a profile name`
+    : other === undefined ? "" : `profile-conflict: --profile names ${JSON.stringify(name)}, but ${JSON.stringify(other)} is also selected`;
+  if (refusal) {
+    console.error(`obsidian-second-brain mcp: ${refusal}`);
+    process.exit(1);
+  }
+  process.env.OBSIDIAN_AGENT_PROFILE = name;
+  process.env.OSB_PROFILE_OPTION = name;
+}
+
+// An explicit PYTHON, then the integration config's `python` (read as config_contract.py's saved_python does), then
+// python3 from PATH. A saved interpreter that cannot do the work is never silently replaced: `refusal` names it, and
+// python3 from PATH runs only what reports or repairs it (doctor, setup, and the MCP server that offers doctor).
+async function selectPython() {
+  if (explicit) return { python: explicit };
+  let command = 0;
+  // The options of setup and doctor that take a value: only those commands run with a broken interpreter.
+  const valued = ["--config", "--vault", "--profile", "--python", "--sync-owner", "--confirm", "--moved-from", "--probe-filesystem"];
+  while (!native && args[command]?.startsWith("--")) command += valued.includes(args[command]) ? 2 : 1;
+  const named = native ? -1 : args.findIndex((arg) => arg === "--config" || arg.startsWith("--config="));
+  const file = activeConfig(named < 0 ? process.env.OBSIDIAN_AGENT_CONFIG : args[named].includes("=") ? args[named].slice(9) : args[named + 1]);
+  let config;
+  try {
+    if (statSync(file).isFile()) config = JSON.parse(readFileSync(file, "utf8")); // a FIFO would block
+  } catch { /* the Python side reports an unreadable or invalid config */ }
+  const saved = config?.python;
+  if (typeof saved !== "string" || !path.isAbsolute(saved) || /[\0\ud800-\udfff]/u.test(saved)) return { python: "python3" };
+  const result = await probePython(saved);
+  if (result.status === 0) return { python: saved };
+  const end = args.indexOf("--");
+  const help = !native && args.slice(0, end < 0 ? args.length : end).some((arg) => arg === "--help" || arg === "-h");
+  if (help || ["doctor", "setup", "mcp"].includes(args[native ? 1 : command])) return { python: "python3" };
+  const problem = ["ENOENT", "EACCES"].includes(result.error?.code) ? "is missing or is not executable" : result.stdout.trim() || "could not be run";
+  const quote = (text) => `'${String(text).replaceAll("'", "'\\''")}'`;
+  return { python: "python3", refusal: `Saved Python ${saved} ${problem}; wiki work is refused. Preview the repair, then run the command it prints: `
+    + `${selectedProfile() === undefined ? "" : `OBSIDIAN_AGENT_PROFILE=${quote(selectedProfile())} `}OBSIDIAN_AGENT_CONFIG=${quote(file)} node ${quote(fileURLToPath(import.meta.url))} setup --vault ${quote(typeof config.vaultPath === "string" ? config.vaultPath : "<vault>")} `
+    + '--configure --python "$(command -v python3)"' };
+}
+
+// Runs the check in its own process group, so that the time limit or a signal to this process also stops what a
+// wrapper script started.
+async function probePython(saved) {
+  const probe = fileURLToPath(new URL("./python_probe.py", import.meta.url));
+  let stdout = "";
+  let child;
+  const interrupted = (signal) => {
+    if (child) terminate(child);
+    process.removeListener("SIGINT", interrupted);
+    process.removeListener("SIGTERM", interrupted);
+    process.kill(process.pid, signal);
+  };
+  process.on("SIGINT", interrupted);
+  process.on("SIGTERM", interrupted);
+  let timer;
+  try {
+    return await new Promise((resolve, reject) => {
+      child = spawn(saved, ["-B", probe], { stdio: ["ignore", "pipe", "ignore"], detached: process.platform !== "win32" });
+      timer = setTimeout(() => terminate(child), 10_000);
+      child.stdout?.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+      child.on("error", reject);
+      child.on("close", (status) => resolve({ status, stdout }));
+    });
+  } catch (error) {
+    return { status: null, stdout, error };
+  } finally {
+    clearTimeout(timer);
+    process.removeListener("SIGINT", interrupted);
+    process.removeListener("SIGTERM", interrupted);
+  }
+}
+
 function terminate(child) {
   if (!child.pid) return;
   try {
@@ -32,9 +143,12 @@ function terminate(child) {
   } catch { /* already exited */ }
 }
 
-if (!native && !mcp) {
+if (!native && !mcp && refusal) {
+  console.error(`obsidian-second-brain: ${refusal}`);
+  process.exitCode = 1;
+} else if (!native && !mcp) {
   // OSB_NODE lets `connect` pin this exact node executable in the MCP entries it writes.
-  const child = spawn(python, childArgs, { stdio: "inherit", detached: process.platform !== "win32", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", OSB_NODE: process.execPath } });
+  const child = spawn(python, childArgs, { stdio: "inherit", detached: process.platform !== "win32", env: { ...process.env, PYTHON: python, PYTHONDONTWRITEBYTECODE: "1", OSB_NODE: process.execPath } });
   let stopping = false;
   const stop = () => { if (!stopping) { stopping = true; terminate(child); } };
   process.on("SIGINT", stop);
@@ -44,8 +158,8 @@ if (!native && !mcp) {
     if (child.pid === undefined) {
       startFailed = true;
       console.error(`obsidian-second-brain: cannot start Python interpreter ${JSON.stringify(python)} (${error.code ?? error.message}). `
-        + "Python 3.14+ with the package requirements is required: activate that environment so python3 resolves to it, "
-        + "or set PYTHON=/path/to/python3.14. See docs/setup.md (Prepare tools and select paths).");
+        + "Python 3.12+ with the package requirements is required: activate that environment so python3 resolves to it, "
+        + "or set PYTHON=/path/to/python3.12. See docs/setup.md (Prepare tools and select paths).");
     } else {
       console.error(`obsidian-second-brain: ${error.message}`);
     }
@@ -72,7 +186,8 @@ if (!native && !mcp) {
   process.on("SIGINT", abort);
   process.on("SIGTERM", abort);
   try {
-    child = spawn(python, childArgs, { stdio: [STDIN_OPERATIONS.has(args[1]) ? "inherit" : "ignore", "pipe", "pipe"], detached: process.platform !== "win32", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", OSB_TOOL_CLIENT: args[0] === "--mcp-tool-all" ? "mcp-all" : args[0] === "--mcp-tool-read" ? "mcp-read" : "pi" } });
+    if (refusal) finish(failure("process-start", refusal, null));
+    else child = spawn(python, childArgs, { stdio: [STDIN_OPERATIONS.has(args[1]) ? "inherit" : "ignore", "pipe", "pipe"], detached: process.platform !== "win32", env: { ...process.env, PYTHON: python, PYTHONDONTWRITEBYTECODE: "1", OSB_TOOL_CLIENT: args[0] === "--mcp-tool-all" ? "mcp-all" : args[0] === "--mcp-tool-read" ? "mcp-read" : "pi" } });
   } catch (error) {
     finish(failure("process-start", "Unable to start the Python tool process", null));
   }
@@ -198,10 +313,10 @@ function profileOf(value) {
 
 
 function serveMcp() {
-  const flags = args.slice(1);
-  const usage = (message) => { console.error(`obsidian-second-brain mcp: ${message}\nUsage: obsidian-second-brain mcp [--tools ${PROFILE_HELP}]`); process.exitCode = 2; };
+  const flags = commandArgs.slice(1);
+  const usage = (message) => { console.error(`obsidian-second-brain mcp: ${message}\nUsage: obsidian-second-brain mcp [--profile NAME] [--tools ${PROFILE_HELP}]`); process.exitCode = 2; };
   if (flags.length === 1 && (flags[0] === "--help" || flags[0] === "-h")) {
-    console.log(`Usage: obsidian-second-brain mcp [--tools ${PROFILE_HELP}]`);
+    console.log(`Usage: obsidian-second-brain mcp [--profile NAME] [--tools ${PROFILE_HELP}]`);
     return;
   }
   let profileName = "read";
@@ -257,13 +372,12 @@ function serveMcp() {
   let locator;
   let locatorChild;
   const resolveLocator = () => locator ??= new Promise((resolve) => {
-    const home = (value) => (value === "~" ? os.homedir() : value?.startsWith("~/") ? path.join(os.homedir(), value.slice(2)) : value);
-    const configPath = path.resolve(home(process.env.OBSIDIAN_AGENT_CONFIG?.trim()) || path.join(os.homedir(), ".config/obsidian-second-brain/properties.json"));
+    const configPath = activeConfig(process.env.OBSIDIAN_AGENT_CONFIG);
     let output = "";
     const done = (value) => { clearTimeout(timer); resolve(value); };
     const timer = setTimeout(() => { locatorChild?.kill("SIGKILL"); done(null); }, MCP_LOCATOR_DEADLINE);
     try {
-      locatorChild = spawn(python, ["-B", MCP_CONFIG_HELPER, configPath], { stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
+      locatorChild = spawn(python, ["-B", MCP_CONFIG_HELPER, configPath], { stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, PYTHON: python, PYTHONDONTWRITEBYTECODE: "1" } });
     } catch { return done(null); }
     locatorChild.stdout.on("data", (chunk) => { if (output.length < MAX_RESULT) output += chunk; });
     locatorChild.on("error", () => done(null));

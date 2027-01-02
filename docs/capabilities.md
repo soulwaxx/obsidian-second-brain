@@ -40,6 +40,14 @@ These commands are not tools in any client.
 | `okf-upgrade` | Migrates many pages at once under its own plan. |
 | `export` | Writes files outside the vault. |
 
+## Vault selection
+
+Every client selects one config with the same rule: a
+[named profile](setup.md#named-vault-profiles) (`--profile` in the CLI and
+`obsidian-second-brain mcp`, `OBSIDIAN_AGENT_PROFILE` everywhere), else
+`OBSIDIAN_AGENT_CONFIG`, else the default config. Contradictory or unusable
+selections are refused, and there is one active vault per session.
+
 ## What the client has to provide
 
 An MCP server only answers calls. It cannot see a prompt, a file write or the end

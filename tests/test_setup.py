@@ -4,10 +4,12 @@
 Plans and hashes must agree with a direct bootstrap invocation for the same
 inputs; refusals, stale approvals, and owner data handling are unchanged.
 """
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -23,6 +25,18 @@ BOOTSTRAP = SCRIPTS / "bootstrap-vault.py"
 LAUNCHER = SCRIPTS / "obsidian-second-brain.mjs"
 sys.path.insert(0, str(SCRIPTS))
 from module_loading import load_source  # noqa: E402
+import config_contract  # noqa: E402
+
+PAGE = "---\ntype: note\n---\n\n# Alpha\n"
+
+
+def is_locked(path: Path) -> bool:
+    with path.open("rb") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
 
 
 def tree_snapshot(*roots: Path) -> dict[str, tuple[str, int]]:
@@ -425,13 +439,346 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, "")
         self.assertIn("cannot start Python interpreter", result.stderr)
-        self.assertIn("Python 3.14+", result.stderr)
+        self.assertIn("Python 3.12+", result.stderr)
         self.assertIn("PYTHON=", result.stderr)
         self.assertFalse(self.vault.exists())
         routed = subprocess.run([node, str(LAUNCHER), "setup", "--vault", str(self.vault), "--json"], cwd=self.outside,
                                 env=self.env, text=True, capture_output=True)
         self.assertEqual(routed.returncode, 0, routed.stderr)
         self.assertEqual(json.loads(routed.stdout)["planHash"], json.loads(self.direct().stdout)["planHash"])
+
+    # -- removal of the 3.x keys -------------------------------------------
+    def old_config(self, **overrides):
+        """A ready obsidian-git vault whose config still holds both removed keys among unrelated settings."""
+        (self.vault / "wiki").mkdir(parents=True, exist_ok=True)
+        self.install_plugin({})
+        value = {"zeta": {"b": 1, "a": [2]}, "vaultPath": str(self.vault),
+                 "features": {"autoCommit": True, "guard": False, "toc": None, "custom": "kept"},
+                 "pi": {"toolExposure": "codemode"}, "python": sys.executable, **overrides}
+        self.write_config(value)
+        return value
+
+    def refused(self, *args):
+        """Setup refuses and writes nothing."""
+        before = tree_snapshot(self.vault, self.config.parent)
+        result = self.setup_cli(*args)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(tree_snapshot(self.vault, self.config.parent), before)
+        return json.loads(result.stdout)
+
+    def start_unfinished_batch(self, vault=None):
+        vault = vault or self.vault
+        batch = load_source("setup_test_batch", str(SCRIPTS / "wiki_batch.py"))
+        bundle = {"version": 1, "operations": [{"path": "wiki/alpha.md", "expectedHash": None, "content": PAGE}]}
+        plan = batch.inspect(vault, bundle, self.config)
+        with mock.patch.object(batch, "_publish", side_effect=OSError("interrupted")), self.assertRaises(OSError):
+            batch.apply(vault, bundle, self.config, plan["planHash"])
+        return next((vault / ".vault-meta/lifecycle/batches").glob("*.json"))
+
+    def start_lifecycle_update(self):
+        (self.vault / "wiki").mkdir(parents=True, exist_ok=True)
+        (self.vault / "wiki/beta.md").write_text(PAGE, encoding="utf-8")
+        result = self.call([sys.executable, str(SCRIPTS / "wiki_lifecycle.py"), "capture", "--vault", str(self.vault),
+                            "--cwd", str(self.vault), "--path", "wiki/beta.md"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_configure_removes_retired_keys_after_review_and_repeats_as_noop(self):
+        value = self.old_config()
+        original = self.config.read_bytes()
+        preview = self.assert_parity("--configure")
+        self.assertEqual(preview["plan"]["configDifferences"], {
+            "features.autoCommit": {"from": True, "to": "<removed>"}, "features.toc": {"from": None, "to": "<removed>"}})
+        human = self.setup_cli("--configure", json_output=False)
+        self.assertIn('Config features.autoCommit: true -> "<removed>"', human.stdout)
+        self.assertIn('Config features.toc: null -> "<removed>"', human.stdout)
+        self.assertEqual(self.setup_cli("--configure", "--apply", "--confirm", "0" * 64).returncode, 1)
+        self.assertEqual(self.config.read_bytes(), original)
+        self.apply(preview, "--configure")
+        del value["features"]["autoCommit"], value["features"]["toc"]
+        self.assertEqual(self.config.read_text(encoding="utf-8"), json.dumps(value, indent=2) + "\n")
+        repeat = self.assert_parity("--configure")
+        self.assertEqual((repeat["plan"]["configDifferences"], repeat["plan"]["writes"]), ({}, []))
+
+    def test_one_retired_key_of_any_json_value_may_leave_features_empty(self):
+        for name, removed in (("toc", {"nested": [1, "two"]}), ("autoCommit", "\u00fc"), ("autoCommit", 0), ("toc", [])):
+            with self.subTest(name=name, removed=removed):
+                self.old_config(features={name: removed})
+                preview = self.assert_parity("--configure")
+                self.assertEqual(preview["plan"]["configDifferences"], {f"features.{name}": {"from": removed, "to": "<removed>"}})
+                self.apply(preview, "--configure")
+                self.assertEqual(json.loads(self.config.read_text(encoding="utf-8"))["features"], {})
+
+    def test_config_edit_after_the_preview_is_preserved(self):
+        value = self.old_config()
+        preview = self.assert_parity("--configure")
+        value["features"]["autoCommit"] = False
+        self.write_config(value)
+        self.assertEqual(self.refused("--configure", "--apply", "--confirm", preview["planHash"])["code"], "stale-plan")
+
+    def test_invalid_values_beside_retired_keys_are_still_refused(self):
+        cases = (("features.guard", {"features": {"toc": True, "guard": "no"}}),
+                 ("features.retrievalRefresh", {"features": {"autoCommit": 1, "retrievalRefresh": 1}}),
+                 ("python must be", {"python": "relative"}),
+                 ("sync-owner-invalid", {"sync": {"owner": "bogus"}}),
+                 ("vaultPath must be", {"vaultPath": 5}),
+                 ("features must be", {"features": ["toc"]}))
+        for expected, overrides in cases:
+            with self.subTest(expected=expected):
+                self.old_config(**overrides)
+                for args in (("--configure",), ()):
+                    error = self.refused(*args)["error"]
+                    self.assertIn(expected, error)
+                    self.assertNotIn("has been removed", error)
+
+    def test_only_reviewed_configure_reads_past_retired_keys(self):
+        self.old_config()
+        self.assertIn("has been removed", self.refused()["error"])
+        before = self.config.read_bytes()
+        self.call([sys.executable, str(CLI), "doctor", "--vault", str(self.vault), "--json"])
+        self.assertEqual(self.config.read_bytes(), before)
+
+    def test_unfinished_batch_refuses_the_removal(self):
+        value = self.old_config()
+        del value["features"]["autoCommit"], value["features"]["toc"]
+        self.write_config(value)
+        journal = self.start_unfinished_batch()
+        self.old_config()
+        error = self.refused("--configure")
+        self.assertEqual(error["code"], "unfinished-work")
+        self.assertIn("1 unfinished page batch", error["error"])
+        self.assertIn("restoring the exact config it was started with lets it finish", error["error"])
+        removed = self.config.read_bytes()
+        self.write_config(value)  # that restore: the bytes the batch's approval is bound to
+        load_source("setup_test_batch", str(SCRIPTS / "wiki_batch.py")).recover(self.vault, journal.stem, self.config)
+        self.config.write_bytes(removed)
+        self.assert_parity("--configure")
+        journal.write_text("{", encoding="utf-8")
+        self.assertIn("1 unreadable batch journal", self.refused("--configure")["error"])
+
+    def test_unfinished_lifecycle_update_refuses_the_removal(self):
+        """In the vault, and in the external state of sync.owner external, where the locks then go too."""
+        for owner in ("obsidian-git", "external"):
+            with self.subTest(owner=owner):
+                self.vault, self.config = self.root / owner / "vault", self.root / owner / "properties.json"
+                self.env.update({"OBSIDIAN_AGENT_CONFIG": str(self.config), "XDG_STATE_HOME": str(self.root / "state")})
+                value = self.old_config(**({} if owner == "obsidian-git" else {"sync": {"owner": owner}}))
+                self.write_config({**value, "features": {}})
+                self.apply(self.assert_parity("--configure"), "--configure")
+                self.start_lifecycle_update()
+                self.write_config(value)
+                error = self.refused("--configure")
+                self.assertEqual(error["code"], "unfinished-work")
+                self.assertIn("unfinished lifecycle update", error["error"])
+                next(self.root.rglob("state.json")).unlink()
+                self.apply(self.assert_parity("--configure"), "--configure")
+                self.assertNotIn("toc", json.loads(self.config.read_text(encoding="utf-8"))["features"])
+
+    def test_apply_rechecks_unfinished_work_under_the_writer_locks(self):
+        self.old_config()
+        (self.vault / ".vault-meta/lifecycle/batches").mkdir(parents=True)
+        bootstrap = load_source("setup_test_bootstrap", str(BOOTSTRAP))
+        plan = bootstrap.plan_for(self.vault, self.config, configure=True)
+        original = self.config.read_bytes()
+        life = self.vault.resolve() / ".vault-meta/lifecycle"
+        real, held = bootstrap._refuse_unfinished_work, []
+
+        def recheck(vault):
+            if (life / "batches/writer.lock").exists():  # the second check, about to write
+                held.append((is_locked(life / "batches/writer.lock"), is_locked(life / "finalize.lock")))
+                (life / "state.json").write_text(json.dumps({"version": 1, "vault": str(self.vault.resolve()),
+                                                             "pending": {"wiki/beta.md": {"captures": {}}}}),
+                                                 encoding="utf-8")
+            real(vault)
+
+        with mock.patch.object(bootstrap, "_refuse_unfinished_work", recheck), \
+                self.assertRaisesRegex(ValueError, "unfinished"):
+            bootstrap.apply_plan(plan)
+        self.assertEqual(held, [(True, True)])
+        self.assertEqual(self.config.read_bytes(), original)
+        self.assertFalse(is_locked(life / "batches/writer.lock") or is_locked(life / "finalize.lock"))
+
+    def test_apply_takes_locks_only_in_lifecycle_directories_that_exist(self):
+        """The ignore rules are not written or checked yet, so no directory is created for a lock."""
+        for existing, expected in ((".vault-meta", []),
+                                   (".vault-meta/lifecycle", ["lifecycle", "lifecycle/finalize.lock"])):
+            with self.subTest(existing=existing):
+                self.vault, self.config = self.root / existing / "vault", self.root / existing / "properties.json"
+                self.env["OBSIDIAN_AGENT_CONFIG"] = str(self.config)
+                self.old_config()
+                (self.vault / existing).mkdir(parents=True)
+                self.apply(self.assert_parity("--configure"), "--configure")
+                meta = self.vault / ".vault-meta"
+                self.assertEqual(sorted(path.relative_to(meta).as_posix() for path in meta.rglob("*")), expected)
+
+    def test_a_pending_retrieval_retry_names_the_build_that_clears_it(self):
+        self.old_config()
+        state = self.vault / ".vault-meta/lifecycle/state.json"
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps({"version": 1, "vault": str(self.vault), "pending": {},
+                                     "retrieval": {"owner": "o", "token": "t", "lastError": "interrupted"}}),
+                         encoding="utf-8")
+        error = self.refused("--configure")["error"]
+        self.assertIn("pending retrieval retry", error)
+        self.assertNotIn("lifecycle update", error)
+        command = re.search(r"Clear it with `(.*?)`, then preview again", error).group(1)
+        self.env.pop("OBSIDIAN_AGENT_CONFIG")  # the pasted command selects the config itself
+        built = self.call(["sh", "-c", command])
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        self.env["OBSIDIAN_AGENT_CONFIG"] = str(self.config)
+        self.apply(self.assert_parity("--configure"), "--configure")
+
+    def test_unfinished_work_in_the_override_vault_refuses_the_removal(self):
+        """Its batches are bound to the same config, so the removal would leave them unrecoverable."""
+        value = self.old_config()
+        other = self.root / "other vault"
+        (other / "wiki").mkdir(parents=True)
+        self.write_config({**value, "features": {}})
+        preview = self.assert_parity("--configure")  # saved before the batch, applied after it
+        self.write_config({**value, "features": {}})
+        self.start_unfinished_batch(other)
+        self.write_config(value)
+        preview = self.assert_parity("--configure")
+        self.env["OBSIDIAN_VAULT_PATH"] = str(other)
+        for args in (("--configure",), ("--configure", "--apply", "--confirm", preview["planHash"])):
+            with self.subTest(args=args):
+                self.assertIn(f"{other} has 1 unfinished page batch", self.refused(*args)["error"])
+        self.env["OBSIDIAN_VAULT_PATH"] = str(self.root / "unmounted")
+        self.apply(self.assert_parity("--configure"), "--configure")
+
+    def test_apply_locks_and_checks_the_override_vault_once(self):
+        other = self.root / "other vault"
+        lives = [vault.resolve() / ".vault-meta/lifecycle" for vault in (self.vault, other)]
+        for life in lives:
+            (life / "batches").mkdir(parents=True)
+        bootstrap = load_source("setup_test_bootstrap", str(BOOTSTRAP))
+        alias = self.root / "alias"
+        alias.symlink_to(self.vault)
+        real = bootstrap._refuse_unfinished_work
+        # The same vault under another name is locked once: twice would deadlock the second flock.
+        for override, expected in ((other, [True, True]), (alias, [True])):
+            with self.subTest(override=override.name):
+                self.old_config()
+                held = []
+
+                def recheck(vault):
+                    held[:] = [is_locked(life / "batches/writer.lock") and is_locked(life / "finalize.lock")
+                               for life in lives if (life / "finalize.lock").exists()]
+                    real(vault)
+
+                with mock.patch.dict(os.environ, {"OBSIDIAN_VAULT_PATH": str(override)}), \
+                        mock.patch.object(bootstrap, "_refuse_unfinished_work", recheck):
+                    bootstrap.apply_plan(bootstrap.plan_for(self.vault, self.config, configure=True))
+                self.assertEqual(held, expected)
+                for life in lives:
+                    (life / "batches/writer.lock").unlink(missing_ok=True)
+                    (life / "finalize.lock").unlink(missing_ok=True)
+
+    def test_configure_adds_ignore_rules_to_a_crlf_gitignore(self):
+        for name, original in (("ended", b"*.tmp\r\nprivate/\r\n"), ("unended", b"*.tmp\r\nprivate/")):
+            with self.subTest(name=name):
+                self.vault, self.config = self.root / name / "vault", self.root / name / "properties.json"
+                self.env["OBSIDIAN_AGENT_CONFIG"] = str(self.config)
+                value = self.old_config()
+                self.write_config({**value, "features": {}})
+                subprocess.run(["git", "init", "-q", str(self.vault)], check=True, env=self.env)
+                ignore = self.vault / ".gitignore"
+                ignore.write_bytes(original)
+                self.apply(self.assert_parity("--configure"), "--configure")
+                content = ignore.read_bytes()
+                self.assertTrue(content.startswith(original + (b"" if original.endswith(b"\n") else b"\r\n")))
+                self.assertNotIn(b"\n", content.replace(b"\r\n", b""))
+                for probe in ("a.tmp", "private/x", ".vault-meta/lifecycle/state.json", ".vault-meta/retrieval/x",
+                              ".vault-meta/okf-index-ownership.json", ".obsidian/workspace.json"):
+                    self.assertEqual(self.call(["git", "-C", str(self.vault), "check-ignore", "-q", probe]).returncode, 0,
+                                     probe)
+                self.assertEqual(self.assert_parity("--configure")["plan"]["writes"], [])
+
+    def test_failed_removal_restores_the_original_config_bytes(self):
+        self.old_config()
+        original = ('{"vaultPath":   ' + json.dumps(str(self.vault)) + ',\r\n\t"features": {"toc": 1}}\r\n').encode()
+        self.config.write_bytes(original)
+        preview = self.assert_parity("--configure")
+        self.vault.chmod(0o500)  # the .gitignore write, which follows the config's, fails
+        try:
+            result = self.setup_cli("--configure", "--apply", "--confirm", preview["planHash"])
+        finally:
+            self.vault.chmod(0o700)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Permission denied", json.loads(result.stdout)["error"])
+        self.assertEqual(self.config.read_bytes(), original)
+        self.apply(preview, "--configure")
+        self.assertNotIn("toc", self.config.read_text(encoding="utf-8"))
+
+    def test_rollback_never_overwrites_a_foreign_config_edit(self):
+        self.old_config()
+        bootstrap = load_source("setup_test_bootstrap", str(BOOTSTRAP))
+        plan = bootstrap.plan_for(self.vault, self.config, configure=True)
+        real = bootstrap._directory_fd
+
+        def foreign_edit_then_fail(path, created):
+            if path == self.vault and "autoCommit" not in self.config.read_text(encoding="utf-8"):
+                self.config.write_text('{"foreign": true}', encoding="utf-8")
+                raise OSError("later write failed")
+            return real(path, created)
+
+        with mock.patch.object(bootstrap, "_directory_fd", foreign_edit_then_fail), \
+                self.assertRaisesRegex(ValueError, "rollback left these paths"):
+            bootstrap.apply_plan(plan)
+        self.assertEqual(self.config.read_text(encoding="utf-8"), '{"foreign": true}')
+
+    def test_rejection_names_a_command_that_works_when_pasted(self):
+        """Through a real shell, with spaces and quotes in both paths, for every sync.owner."""
+        for index, owner in enumerate(("obsidian-git", "external", "none")):
+            with self.subTest(owner=owner):
+                root = self.root / f"{index} it's \"q\" $HOME `x`"
+                self.vault, self.config = root / "vault dir", root / "cfg dir" / "properties.json"
+                self.old_config(**({} if owner == "obsidian-git" else {"sync": {"owner": owner}}))
+                self.env["XDG_STATE_HOME"] = str(root / "state")
+                _value, message = config_contract.load_config(self.config)
+                command = re.search(r"features\.autoCommit has been removed; preview its removal with: `(.*)`$",
+                                    message).group(1)
+                env = {k: v for k, v in self.env.items() if k != "OBSIDIAN_AGENT_CONFIG"}
+
+                def shell(text):
+                    return subprocess.run(["sh", "-c", text], cwd=self.outside, env=env, text=True, capture_output=True)
+
+                preview = shell(command)
+                self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+                self.assertIn('Config features.toc: null -> "<removed>"', preview.stdout)
+                self.assertNotIn("Config sync.owner", preview.stdout)
+                confirm = re.search(r"--apply --confirm ([0-9a-f]{64})", preview.stdout).group(1)
+                applied = shell(f"{command} --apply --confirm {confirm}")
+                self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+                value, message = config_contract.load_config(self.config)
+                self.assertIsNone(message)
+                self.assertEqual(value["features"], {"guard": False, "custom": "kept"})
+                self.assertEqual(value.get("sync"), None if owner == "obsidian-git" else {"owner": owner})
+
+    def test_symlinked_config_command_names_its_target(self):
+        value = self.old_config()
+        target = self.root.resolve() / "dotfiles" / "properties.json"
+        target.parent.mkdir()
+        self.config.replace(target)
+        self.config.symlink_to(target)
+        self.assertIn("symlinked agent config path", self.refused("--configure")["error"])
+        _value, message = config_contract.load_config(self.config)
+        self.assertIn(f"OBSIDIAN_AGENT_CONFIG={shlex.quote(str(target))} ", message)
+        self.env["OBSIDIAN_AGENT_CONFIG"] = str(target)
+        self.apply(self.assert_parity("--configure"), "--configure")
+        self.assertTrue(self.config.is_symlink())
+        written = json.loads(target.read_text(encoding="utf-8"))
+        self.assertNotIn("autoCommit", written["features"])
+        self.assertEqual(written["zeta"], value["zeta"])
+
+    def test_command_takes_the_vault_from_the_override_only_without_vaultpath(self):
+        config = {"features": {"toc": True}}
+        with mock.patch.dict(os.environ, {"OBSIDIAN_VAULT_PATH": str(self.vault)}):
+            message = config_contract.validate_config(config, self.config)[1]
+            self.assertIn(f"--vault {shlex.quote(str(self.vault))} ", message)
+            message = config_contract.validate_config({**config, "vaultPath": "/other"}, self.config)[1]
+            self.assertIn("--vault /other ", message)
+        with mock.patch.dict(os.environ, {"OBSIDIAN_VAULT_PATH": ""}):
+            self.assertIn("--vault '<absolute-vault-path>' ", config_contract.validate_config(config, self.config)[1])
 
 
 if __name__ == "__main__":

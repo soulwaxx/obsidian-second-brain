@@ -24,12 +24,19 @@ import stat
 import sys
 
 import bm25_sources
+from module_loading import load_source
 
 LIMIT = 200  # entries listed per scan; the rest is only counted and reported as truncated
 SF_DATALESS = getattr(stat, "SF_DATALESS", 0x40000000)
 # Same reserved names as the BM25 source scan (scripts/bm25-index.py RESERVED).
 _RESERVED = {"index.md", "log.md", "_plan.md"}
 _CONFLICT_NAME = re.compile(r"(?P<base>.+) \((?P<n>[0-9]+)\)\.md", re.IGNORECASE)
+
+
+def _path_identity():
+    """The middleware's name comparison, loaded on use: wiki_lifecycle.py imports this module and runs without okf_mw."""
+    return load_source("drive_hygiene_paths",
+                       str(Path(__file__).resolve().parents[1] / "skills/wiki/scripts/okf_mw/okf_paths.py")).path_identity
 
 
 def conflict_base(name: str) -> str | None:
@@ -55,13 +62,14 @@ def conflict_copies(vault: str | os.PathLike[str]) -> dict:
 
     ``{"entries": sorted vault-relative paths (first 200), "count": all matches, "truncated": bool}``.
     """
+    path_identity = _path_identity()
     pages = _pages(vault)
-    present = {page.casefold() for page in pages}
+    present = {path_identity(page) for page in pages}
     found = []
     for page in sorted(pages):
         directory, name = posixpath.split(page)
         base = conflict_base(name)
-        if base and posixpath.join(directory, base).casefold() in present:
+        if base and path_identity(posixpath.join(directory, base)) in present:
             found.append(page)
     return _result(found)
 
@@ -69,7 +77,7 @@ def conflict_copies(vault: str | os.PathLike[str]) -> dict:
 def conflict_copy_pages(vault: str | os.PathLike[str], pages: list[str]) -> list[str]:
     """The given vault-relative pages that look like conflict copies (name pattern and an existing base page).
 
-    Checks only these pages and their bases with ``os.lstat``; no directory walk, so finalize can call it per run.
+    Lists only the folders of the pages whose name matches; no directory walk, so finalize can call it per run.
     """
     found = []
     for page in sorted(set(pages)):
@@ -77,9 +85,12 @@ def conflict_copy_pages(vault: str | os.PathLike[str], pages: list[str]) -> list
         base = conflict_base(name)
         if not base:
             continue
+        path_identity = _path_identity()
         try:
-            if stat.S_ISREG(os.lstat(Path(vault) / directory / base).st_mode):
-                found.append(page)
+            with os.scandir(Path(vault) / directory) as entries:
+                if any(path_identity(entry.name) == path_identity(base) and entry.is_file(follow_symlinks=False)
+                       for entry in entries):
+                    found.append(page)
         except OSError:
             continue
     return found

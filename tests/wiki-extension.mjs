@@ -18,7 +18,7 @@ try {
   fs.mkdirSync(path.join(tmp, "hooks"), { recursive: true });
   fs.mkdirSync(path.join(tmp, "scripts"), { recursive: true });
   fs.copyFileSync(hook, path.join(tmp, "hooks", "wiki-session.sh"));
-  for (const script of ["config_contract.py", "hook_json.py", "module_loading.py", "retrieval_projection.py", "retrieval_policy.py", "retrieval_tokenizer.py", "semantic_profiles.py", "loopback_url.py", "wiki_lifecycle.py", "bm25-index.py", "bm25_history.py", "bm25_postings.py", "bm25_sources.py", "drive_hygiene.py", "auto_recall.py", "obsidian-second-brain.py", "retrieval.py", "retrieval_reads.py", "retrieval_filters.py", "search_lifecycle.py", "declared_freshness.py", "bash_wiki_warning.py", "connect.py", "save_handoff.py"]) {
+  for (const script of ["config_contract.py", "hook_json.py", "module_loading.py", "retrieval_projection.py", "retrieval_policy.py", "retrieval_tokenizer.py", "semantic_profiles.py", "loopback_url.py", "wiki_lifecycle.py", "bm25-index.py", "bm25_history.py", "bm25_postings.py", "bm25_sources.py", "drive_hygiene.py", "auto_recall.py", "obsidian-second-brain.py", "retrieval.py", "retrieval_reads.py", "retrieval_filters.py", "search_lifecycle.py", "declared_freshness.py", "bash_wiki_warning.py", "connect.py", "save_handoff.py", "python_probe.py"]) {
     fs.copyFileSync(path.resolve(path.dirname(source), `../scripts/${script}`), path.join(tmp, "scripts", script));
   }
   // Search loads the validator from the package-relative middleware layout.
@@ -322,6 +322,12 @@ try {
   process.env.OBSIDIAN_VAULT_PATH = vault;
   assert.match((await repairHandlers.get("before_agent_start")({}, ctx)).message.content, /exact minimal changes/,
     "returning to the original vault must not reuse another vault's proposal");
+  fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, JSON.stringify({ vaultPath: vault, features: { toc: false } }));
+  const removedKeyDiagnostic = (await repairHandlers.get("before_agent_start")({}, ctx)).message.content;
+  assert.match(removedKeyDiagnostic, /features\.toc has been removed.* setup --vault .* --configure`.*Do not edit .* by hand/,
+    "a removed 3.x key must lead to the reviewed setup, not to a manual edit");
+  assert.doesNotMatch(removedKeyDiagnostic, /exact minimal changes/);
+  fs.writeFileSync(process.env.OBSIDIAN_AGENT_CONFIG, JSON.stringify(changedInvalidConfig));
   assert.equal((await repairHandlers.get("tool_call")({ toolName: "write", input: { path: "wiki/topic/page.md" } }, ctx))?.block, true,
     "wiki writes remain blocked while config is invalid");
   const invalidConfigPage = path.join(vault, "wiki/topic/config-result.md");

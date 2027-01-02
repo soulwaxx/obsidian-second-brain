@@ -48,15 +48,16 @@ def lifecycle_dir(vault):
         return ""
 
 
-def state_fix_owner(state, configured_owner):
+def state_fix_owner(state, configured_owner, explicit_owner=None):
     """The ``--sync-owner`` value of the reviewed setup that clears a missing/unexpected state layout, else "".
 
-    ``state-layout-missing``: the configured owner needs its marker. ``state-layout-unexpected``: the marker's owner
-    is the one to adopt. The other state-layout codes have no setup fix (doctor names an inspection instead).
+    ``state-layout-missing``: the configured owner needs its marker. ``state-layout-unexpected``: a config that says
+    ``obsidian-git`` in so many words is switching back (an interrupted switch is completed by it); otherwise the
+    marker's owner is the one to adopt. The other state-layout codes have no setup fix (doctor names an inspection).
     """
     agreement = string(state.get("agreement"))
     if agreement.startswith("state-layout-unexpected"):
-        return string(state.get("markerOwner"))
+        return "obsidian-git" if explicit_owner == "obsidian-git" else string(state.get("markerOwner"))
     return string(configured_owner) if agreement.startswith("state-layout-missing") else ""
 
 
@@ -66,11 +67,17 @@ def config_file(path):
 
 
 def config(path):
-    from config_contract import (auto_recall_settings, load_config, semantic_settings, state_report,
-                                 sync_settings, with_expanded_vault)
+    from config_contract import (ProfileError, auto_recall_settings, default_config_path, load_config, profile_name,
+                                 saved_python, semantic_settings, state_report, sync_settings, with_expanded_vault)
 
     path = config_file(path).absolute()
-    value, error = load_config(path, for_guard=True)
+    refused, retained = None, None
+    try:
+        if profile_name() is not None:
+            default_config_path()
+    except ProfileError as exc:  # every write path treats it as a broken config; most refusals name no vault
+        refused, retained = str(exc), exc.retained
+    value, error = (retained, refused) if refused else load_config(path, for_guard=True)
     usable = value if not error else None
     flags = obj(obj(usable).get("features"))
     recall = auto_recall_settings(usable)
@@ -79,14 +86,24 @@ def config(path):
     # sync.owner is reported like a config error, so every write path the hook already refuses refuses it too.
     # The state view reads the config even when it is invalid (only its vaultPath and sync matter here), so a
     # run's stale snapshot can still be found and discarded at session start.
-    override = os.environ.get("OBSIDIAN_VAULT_PATH", "").strip()
+    override = "" if refused and not retained else os.environ.get("OBSIDIAN_VAULT_PATH", "").strip()
     state = state_report(value, override)
+    saved = saved_python(value)
     fields(path, override or string(obj(with_expanded_vault(value)).get("vaultPath")), error or state["agreement"] or "",
            flags.get("guard") is not False, flags.get("retrievalRefresh") is not False,
            recall["enabled"], recall["maxResults"], recall["tokenBudget"],
            all(semantic[key] is True for key in ("valid", "enabled", "refresh")),
            string(state["lifecycleDir"]), string(sync_settings(value)["owner"]),
-           state_fix_owner(state, sync_settings(value)["owner"]))
+           state_fix_owner(state, sync_settings(value)["owner"], obj(obj(value).get("sync")).get("owner")),
+           # Only for a config that names an interpreter: the one it really names (the hook started from the
+           # config's text), and whether the one running this can validate pages.
+           *((saved, interpreter_gap()) if saved else ()))
+
+
+def interpreter_gap():
+    from python_probe import gap
+
+    return gap()
 
 
 def early(event, path, override):

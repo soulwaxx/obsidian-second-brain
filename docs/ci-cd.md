@@ -200,8 +200,11 @@ longer requires the previous `esbuild` postinstall. A transitive
 `node-domexception` deprecation can still appear during CLI installation; keep
 it visible until the upstream dependency is replaced.
 
-CI tests Node 26 with both Python 3.14 (the supported minimum) and Python 3.15
-on Linux. Release uses the newest Python version in that tested matrix.
+CI tests two pairs on Linux: Python 3.12 (the supported minimum) with Node 22, and
+Python 3.15 with Node 26. Release uses the newest pair of that tested matrix.
+Node 22 in CI means the latest 22.x; the declared minimum is 22.19. Renovate updates
+the release workflow's Node.js but not the test matrix: raise the newest matrix entry
+in the same PR, because the workflow guards require them to match.
 
 Before marking a PR ready, run the [local checks](../README.md#verify-the-package)
 and report the OS, versions, results and any untested checks in the PR. For
@@ -214,7 +217,7 @@ Revisit required macOS CI when hosted capacity is reliable.
 
 The workflow guards preserve minimum-version coverage and require the release
 runtime to match the newest matrix entry, rather than rejecting every Python
-upgrade. Renovate preserves the 3.14 minimum entry while updating newer runtimes.
+upgrade. Renovate preserves the 3.12 minimum entry while updating newer runtimes.
 Setup checks for the latest matching patch rather than using an older
 runner-cached version. This can add a download to the job. Release also disables
 pip's version-update notice, matching PR CI.

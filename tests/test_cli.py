@@ -1,5 +1,7 @@
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -10,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "scripts/obsidian-second-brain.py"
@@ -40,6 +43,52 @@ class CliTests(unittest.TestCase):
             [sys.executable, str(CLI), *args], cwd=cwd or self.root,
             env=self.env, text=True, capture_output=True,
         )
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read every directory")
+    def test_doctor_and_search_report_a_vault_they_may_not_read(self):
+        # Before Python 3.14, pathlib's is_dir() and similar checks raise PermissionError.
+        drive = self.root / "drive"
+        drive.mkdir()
+        vault = self.vault.rename(drive / "vault")
+        for locked in (drive, vault):
+            for args in (("doctor",), ("doctor", "--quick"), ("search", "coffee")):
+                with self.subTest(locked=locked.name, args=args):
+                    locked.chmod(0)
+                    try:
+                        result = self.run_cli(*args, "--vault", str(vault), "--json")
+                    finally:
+                        locked.chmod(0o700)
+                    self.assertNotIn("Traceback", result.stderr)
+                    report = json.loads(result.stdout)
+                    if args[0] == "doctor":
+                        self.assertEqual(report["readiness"]["reason"], "vault-missing" if locked == drive else "wiki-missing")
+                    else:
+                        self.assertEqual(report["freshness"], "unavailable")
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read every directory")
+    def test_doctor_reports_a_lifecycle_directory_it_may_not_read(self):
+        meta = self.vault / ".vault-meta"
+        (meta / "lifecycle").mkdir(parents=True)
+        meta.chmod(0)
+        try:
+            result = self.run_cli("doctor", "--vault", str(self.vault), "--json")
+        finally:
+            meta.chmod(0o700)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("lifecycle-state-unreadable", result.stdout)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read every directory")
+    def test_doctor_reports_a_connect_manifest_it_may_not_read(self):
+        private = self.root / "private"
+        private.mkdir()
+        self.env["OBSIDIAN_AGENT_CONFIG"] = str(private / "properties.json")
+        private.chmod(0)
+        try:
+            result = self.run_cli("doctor", "--vault", str(self.vault), "--json")
+        finally:
+            private.chmod(0o700)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("manifest-invalid", result.stdout)
 
     def test_help_names_every_command(self):
         tools = json.loads((ROOT / "scripts/wiki-tools.json").read_text(encoding="utf-8"))
@@ -86,8 +135,8 @@ class CliTests(unittest.TestCase):
             "sys.version = '.'.join(map(str, sys.version_info)); "
             "raise SystemExit(namespace['main']())"
         )
-        for version, supported in (("3.9.6", False), ("3.13.7", False),
-                                   ("3.14.0", True), ("3.15.0", True)):
+        for version, supported in (("3.9.6", False), ("3.11.14", False),
+                                   ("3.12.0", True), ("3.15.0", True)):
             with self.subTest(version=version):
                 result = subprocess.run(
                     [sys.executable, "-c", launcher, str(CLI), version, "doctor", "--json"],
@@ -96,18 +145,18 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0 if supported else 1, result.stderr)
                 dependencies = json.loads(result.stdout)["dependencies"]
                 self.assertEqual(dependencies["python"], version)
-                self.assertEqual(dependencies["pythonMinimum"], "3.14")
+                self.assertEqual(dependencies["pythonMinimum"], "3.12")
                 self.assertIs(dependencies["pythonSupported"], supported)
                 if supported:
                     self.assertIsNone(dependencies["pythonError"])
                 else:
-                    self.assertIn("Python 3.14 or newer", dependencies["pythonError"])
+                    self.assertIn("Python 3.12 or newer", dependencies["pythonError"])
         text = subprocess.run(
-            [sys.executable, "-c", launcher, str(CLI), "3.13.7", "doctor"],
+            [sys.executable, "-c", launcher, str(CLI), "3.11.14", "doctor"],
             cwd=self.root, env=self.env, text=True, capture_output=True,
         )
         self.assertEqual(text.returncode, 1, text.stderr)
-        self.assertIn("Python 3.14 or newer", text.stderr)
+        self.assertIn("Python 3.12 or newer", text.stderr)
         self.assertFalse((self.vault / ".vault-meta").exists())
 
     def test_vault_override_selection_matches_hook_despite_conflicting_default(self):
@@ -533,6 +582,159 @@ class CliTests(unittest.TestCase):
         data = json.loads(report.stdout)
         self.assertEqual(data["vault"], str(alternate.resolve()))
         self.assertFalse(data["config"]["valid"])
+
+
+# One sample per option. A sample repeats the default, or is the false value, wherever the option has one.
+OPTION_SAMPLES = {
+    "vault": ["--vault", "/v"], "config": ["--config", "/c"], "limit": ["--limit", "10"], "offset": ["--offset", "0"],
+    "prefix": ["--prefix", "wiki"], "expected-snapshot": ["--expected-snapshot", "s"], "start": ["--start", "0"],
+    "end": ["--end", "0"], "section": ["--section", ""], "expected-hash": ["--expected-hash", ""], "view": ["--view", "raw"],
+    "max-chars": ["--max-chars", "12000"], "cursor": ["--cursor", "0"], "filter-type": ["--filter-type", "Concept"],
+    "filter-path": ["--filter-path", "wiki"], "filter-status": ["--filter-status", "stable"],
+    "filter-project": ["--filter-project", "p"], "filter-date-from": ["--filter-date-from", "2026-01-01"],
+    "filter-date-to": ["--filter-date-to", "2026-01-01"], "answer-window": ["--answer-window"], "hybrid": ["--hybrid"],
+    "no-hybrid": ["--no-hybrid"], "semantic-chunks": ["--semantic-chunks"], "ollama-url": ["--ollama-url", ""],
+    "ollama-model": ["--ollama-model", ""], "prompt-profile": ["--prompt-profile", "auto"], "timeout": ["--timeout", "0"],
+    "batch-size": ["--batch-size", "0"], "batch-timeout": ["--batch-timeout", "0"], "probe-semantic": ["--probe-semantic"],
+    "probe-filesystem": ["--probe-filesystem", ""], "as-of": ["--as-of", ""], "bundle": ["--bundle", ""],
+    "plan-hash": ["--plan-hash", ""], "batch-id": ["--batch-id", ""], "authority": ["--authority", "wiki-page"],
+    "source": ["--source", "a"], "page": ["--page", "wiki/a.md"], "adapter": ["--adapter", "eml"],
+    "field": ["--field", "a"], "show-text": ["--show-text"], "selection": ["--selection", ""],
+    "source-root": ["--source-root", ""], "locator": ["--locator", ""], "content-hash": ["--content-hash", ""],
+    "root-id": ["--root-id", ""], "observation-id": ["--observation-id", ""], "allow-move": ["--allow-move"],
+    "configure": ["--configure"], "apply": ["--apply"], "confirm": ["--confirm", ""],
+    "sync-owner": ["--sync-owner", "none"], "python": ["--python", ""], "quick": ["--quick"],
+    "skip-okf-upgrade": ["--skip-okf-upgrade"], "moved-from": ["--moved-from", "/old"],
+    "replace-ownership-record": ["--replace-ownership-record"],
+}
+_FILTERS = "filter-type filter-path filter-status filter-project filter-date-from filter-date-to "
+_EMBEDDING = "ollama-url ollama-model timeout "
+# Invocation (command and the mode it is in) -> the options it accepts besides --json.
+ACCEPTED_OPTIONS = {
+    "setup --vault /v --apply": "vault configure apply confirm sync-owner python moved-from replace-ownership-record",
+    "doctor": "vault config quick skip-okf-upgrade probe-semantic probe-filesystem",
+    "doctor --probe-semantic": "vault config quick skip-okf-upgrade probe-semantic probe-filesystem " + _EMBEDDING,
+    "search q": "vault config limit hybrid no-hybrid prompt-profile answer-window " + _FILTERS + _EMBEDDING,
+    "read --vault /v --page wiki/a.md": "vault page expected-hash section start end view max-chars cursor",
+    "outline --vault /v --page wiki/a.md": "vault page expected-hash limit offset",
+    "catalog --vault /v": "vault prefix limit offset expected-snapshot",
+    "build": "vault config semantic-chunks",
+    "build --semantic-chunks": "vault config semantic-chunks prompt-profile batch-size batch-timeout " + _EMBEDDING,
+    "evidence-report": "vault config as-of",
+    "batch-inspect": "vault config bundle authority",
+    "batch-apply": "vault config bundle authority plan-hash",
+    "batch-recover": "vault config batch-id",
+    "batch-rollback": "vault config batch-id",
+    "capture-inspect --adapter eml": "vault config source page adapter field show-text",
+    "capture-apply": "vault config source page adapter field plan-hash",
+    "observe-inspect": "vault config selection source-root allow-move",
+    "observe-apply": "vault config selection source-root allow-move plan-hash",
+    "baseline-inspect": "vault config selection",
+    "baseline-apply": "vault config selection plan-hash",
+    "source-history": "vault config observation-id source-root",
+    "source-check": "vault config root-id source-root",
+    "source-record": "locator source content-hash",
+}
+# These are refused by the command-line parser itself, with exit 2. The rest use the command's own error.
+PARSER_REFUSALS = set(("prefix expected-snapshot answer-window probe-semantic probe-filesystem batch-size batch-timeout "
+                       "adapter field show-text configure apply confirm sync-owner python "
+                       "moved-from replace-ownership-record " + _FILTERS).split())
+COMMAND_ERRORS = {"read": (1, "invalid-read"), "outline": (1, "invalid-read"), "catalog": (1, "invalid-catalog"),
+                  "source-record": (1, "invalid-arguments"), "source-check": (1, "source-check-error")}
+
+
+class ReachedIO(BaseException):
+    """Not an Exception, so no command handler can turn it into an error report."""
+
+
+class OptionScopeTests(unittest.TestCase):
+    """main() runs in-process with every way to config, vault, state and network replaced by a tripwire."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("option_scope_cli", CLI)
+        cls.cli = importlib.util.module_from_spec(spec)
+        with mock.patch.object(sys, "path", [str(CLI.parent), *sys.path]):
+            spec.loader.exec_module(cls.cli)
+
+    def run_main(self, argv):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.ExitStack() as patches:
+            for name in ("config_path", "load_config", "resolve_vault", "load_source", "setup"):
+                patches.enter_context(mock.patch.object(self.cli, name, side_effect=ReachedIO))
+            for target in ("builtins.open", "io.open", "os.open", "socket.socket"):
+                patches.enter_context(mock.patch(target, side_effect=ReachedIO))
+            patches.enter_context(mock.patch.object(sys, "argv", ["obsidian-second-brain", *argv]))
+            patches.enter_context(contextlib.redirect_stdout(stdout))
+            patches.enter_context(contextlib.redirect_stderr(stderr))
+            try:
+                status = self.cli.main()
+            except SystemExit as exc:
+                status = exc.code
+            except ReachedIO:
+                status = "reached I/O"
+        return status, stdout.getvalue(), stderr.getvalue()
+
+    def assert_refused(self, argv, expected_status, expected_code):
+        status, stdout, stderr = self.run_main([*argv, "--json"])
+        self.assertEqual(status, expected_status, (stdout, stderr))
+        payload = json.loads(stdout)
+        self.assertEqual((payload["code"], sorted(payload), stderr), (expected_code, ["code", "error"], ""))
+        return payload["error"]
+
+    def test_every_option_is_accepted_or_refused_before_io(self):
+        for invocation, accepted in ACCEPTED_OPTIONS.items():
+            argv = invocation.split()
+            command, accepted = argv[0], set(accepted.split())
+            self.assertLessEqual(accepted, set(OPTION_SAMPLES))
+            for option, sample in OPTION_SAMPLES.items():
+                with self.subTest(invocation=invocation, option=option):
+                    if option in accepted:
+                        repeated = sample[0] in argv  # --page twice, for one, is a different refusal
+                        status, stdout, stderr = self.run_main(argv if repeated else [*argv, *sample])
+                        if command == "source-record":  # needs two of its options at once, so one alone stops short
+                            self.assertNotIn("unsupported", stderr)
+                        else:
+                            self.assertEqual(status, "reached I/O", (stdout, stderr))
+                    elif command != "setup" and option in PARSER_REFUSALS:
+                        self.assert_refused([*argv, *sample], 2, "invalid-read" if command in {"read", "outline"} else "invalid-arguments")
+                    else:
+                        self.assert_refused([*argv, *sample], *COMMAND_ERRORS.get(command, (2, "invalid-arguments")))
+
+    def test_table_covers_every_command_and_option(self):
+        status, stdout, _ = self.run_main(["--help"])
+        self.assertEqual(status, 0)
+        options = set(re.findall(r"^  (?:-h, )?--([a-z-]+)", stdout, re.M)) | {"no-hybrid"}
+        self.assertEqual(options - {"help", "json"}, set(OPTION_SAMPLES))
+        commands = set(re.search(r"positional arguments:\s+\{([^}]+)\}", stdout)[1].replace("\n", "").replace(" ", "").split(","))
+        # connect and index-adopt have their own parsers and are only dispatched as the first argument.
+        self.assertEqual(commands - {"connect", "index-adopt"}, {invocation.split()[0] for invocation in ACCEPTED_OPTIONS})
+
+    def test_position_spelling_and_query_terms(self):
+        outline = ["outline", "--vault", "/v", "--page", "wiki/a.md"]
+        accepted = (
+            ["--limit", "10", "--offset=0", *outline], ["--json", "--no-hybrid", "search", "q"],
+            ["search", "--lim", "10", "q"], ["search", "--", "--quick"], ["--ollama-model", "m", "build", "--semantic-chunks"],
+        )
+        for argv in accepted:
+            with self.subTest(argv=argv):
+                self.assertEqual(self.run_main(argv)[0], "reached I/O")
+        refused = (
+            (["--no-hybrid", *outline], (1, "invalid-read")), (["--quick", *outline], (1, "invalid-read")),
+            (["--lim=10", "source-record"], (1, "invalid-arguments")), (["--qui", "batch-apply"], (2, "invalid-arguments")),
+            (["--limit=10", "setup", "--vault", "/v"], (2, "invalid-arguments")),
+            (["--json", "index-adopt"], (2, "invalid-arguments")),
+        )
+        for argv, expected in refused:
+            with self.subTest(argv=argv):
+                self.assert_refused(argv, *expected)
+        for invocation in ACCEPTED_OPTIONS:
+            command = invocation.split()[0]
+            if command != "search":
+                with self.subTest(invocation=invocation, query="stray"):
+                    argv = invocation.split()
+                    argv.insert(1, "stray")
+                    self.assert_refused(argv, *COMMAND_ERRORS.get(command, (2, "invalid-arguments")))
 
 
 if __name__ == "__main__":

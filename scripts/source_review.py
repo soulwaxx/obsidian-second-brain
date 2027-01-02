@@ -120,9 +120,7 @@ def guide(vault: Path, config: Path, root_id: str, root: Path, asset_id: str, lo
     if unfinished := [item for item in journals if item["phase"] not in {"complete", "rolled-back"}]:
         steps.append(_step("recover", "blocked", "unfinished-batch", batches=[
             {"batchId": item["batchId"], "authority": item["authority"], "phase": item["phase"],
-             # Recovery refuses a batch whose rollback has started; that one can only be rolled back.
-             "argv": command("batch-rollback" if item["phase"] == "rollback-conflict"
-                             or any(entry["state"] == "rolled-back" for entry in item["entries"]) else "batch-recover",
+             "argv": command("batch-rollback" if BATCH.rollback_started(item) else "batch-recover",
                              "--batch-id", item["batchId"])}
             for item in unfinished[:MAX_LISTED]]))
         return {**result, "next": "recover"}

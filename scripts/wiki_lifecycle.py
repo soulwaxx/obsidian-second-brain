@@ -115,6 +115,28 @@ def locked(lock_path: Path):
     return Lock()
 
 
+SWITCHED = ("the vault's state layout or sync.owner changed while this command waited for its lock; nothing was "
+            "written, run it again")
+
+
+@contextlib.contextmanager
+def writer_lock(vault: Path, lock_path: Path, args: argparse.Namespace | None = None):
+    """``locked`` for a writer that chose ``lock_path`` before it could wait.
+
+    A ``sync.owner`` switch holds this lock while it publishes the config and retires the state folder, so the
+    layout, and the owner check of a command line (``args`` with ``config``), are repeated once the lock is held.
+    """
+    with locked(lock_path):
+        if layout(vault, False)[2] != lock_path:
+            raise LifecycleError(SWITCHED)
+        if hasattr(args, "config"):
+            try:
+                refuse_state_disagreement(Path(args.config) if args.config else None, vault)
+            except LifecycleError as exc:
+                raise LifecycleError(f"{SWITCHED}: {exc}") from exc
+        yield
+
+
 def load_state(path: Path, vault: Path) -> dict:
     if path.is_symlink():
         raise LifecycleError("lifecycle state is not a regular file")
@@ -218,7 +240,7 @@ def capture(args: argparse.Namespace) -> None:
     if args.owner and not args.tool:
         raise LifecycleError("owned capture requires a tool identity")
     life, state_path, lock_path = layout(vault, True)
-    with locked(lock_path):
+    with writer_lock(vault, lock_path, args):
         capture_locked(vault, page, owner, tool, state_path)
 
 
@@ -260,6 +282,10 @@ def validator_module(validator: Path):
             _VALIDATORS[real] = load_source("lifecycle_validate", str(real))
         finally:
             sys.path.remove(str(real.parent))
+    # Without PyYAML the validator calls every page invalid; that is the interpreter's fault, not the page's.
+    if getattr(_VALIDATORS[real], "yaml", True) is None:
+        raise LifecycleError(f"Python environment problem: {sys.executable} cannot import yaml (PyYAML), so the page was not "
+                             "checked. Choose an interpreter that has it with PYTHON or `setup --configure --python`")
     return _VALIDATORS[real]
 
 
@@ -271,6 +297,8 @@ def validate(path: Path, validator: Path, vault: Path) -> str | None:
     # The vault names the bundle whose okf_version selects the rules; a nested folder called wiki is not one.
     try:
         result = validator_module(validator).validate_file(str(path), str(vault / "wiki"))
+    except LifecycleError:
+        raise
     except Exception as exc:  # a validator crash invalidates that page, not the whole batch
         return f"validator failed: {exc}"
     return None if result["valid"] else json.dumps(result)
@@ -287,7 +315,7 @@ def record(args: argparse.Namespace) -> None:
         raise LifecycleError("owned record requires a tool identity")
     life, state_path, lock_path = layout(vault, True)
     validator = Path(args.validator).resolve(strict=True)
-    with locked(lock_path):
+    with writer_lock(vault, lock_path, args):
         state = load_state(state_path, vault)
         key = str(page)
         entry = state["pending"].get(key)
@@ -502,6 +530,8 @@ def acknowledge_retrieval(vault: Path, token: str) -> bool:
     if not state_path.exists():
         return False
     with locked(lock_path):
+        if layout(vault, False)[2] != lock_path:
+            return False  # a sync.owner switch: caches are not carried over, and the new index is built afresh
         state = load_state(state_path, vault)
         if state["pending"] or state.get("retrieval", {}).get("token") != token:
             return False
@@ -535,6 +565,8 @@ def refresh_retrieval(vault: Path, script: str, token: str) -> bool:
         error = str(exc)
     _, state_path, lock_path = layout(vault, False)
     with locked(lock_path):
+        if layout(vault, False)[2] != lock_path:
+            return False
         state = load_state(state_path, vault)
         obligation = state.get("retrieval")
         if obligation:
@@ -654,7 +686,7 @@ def discard_snapshot(vault: Path, owner: str) -> None:
             os.close(parent)
 
 
-def take_snapshot(vault: Path, owner: str) -> str:
+def take_snapshot(vault: Path, owner: str, args: argparse.Namespace | None = None) -> str:
     """Store the pre-run page hashes unless this run already has them. Returns 'taken', 'exists', 'no-wiki' or 'not-ignored'.
 
     Nothing is written, not even the lock file, while the existing exclusion diagnostic reports
@@ -668,7 +700,7 @@ def take_snapshot(vault: Path, owner: str) -> str:
         return "not-ignored"
     indexer = load_indexer()
     life, _, lock_path = layout(vault, True)
-    with locked(lock_path):
+    with writer_lock(vault, lock_path, args):
         parent = secure_dir(life)
         try:
             if read_snapshot(parent, snapshot_name(owner), vault, owner) is not None:
@@ -714,7 +746,8 @@ def account_published(life: Path, vault: Path, keys) -> None:
         os.close(parent)
 
 
-def merge_out_of_band(vault: Path, middleware: Path, owner: str, in_group, report: dict) -> dict[str, str]:
+def merge_out_of_band(vault: Path, middleware: Path, owner: str, in_group, report: dict,
+                      args: argparse.Namespace | None = None) -> dict[str, str]:
     """Add this run's out-of-band page changes to the pending batch, inside the lifecycle lock.
 
     Pages that differ from the run's snapshot and are not already pending (captured) become
@@ -734,7 +767,7 @@ def merge_out_of_band(vault: Path, middleware: Path, owner: str, in_group, repor
     from module_loading import load_source
     indexer = load_indexer()
     secrets = load_source("lifecycle_secret_scan", str(middleware / "secret_scan.py"))
-    with locked(lock_path):
+    with writer_lock(vault, lock_path, args):
         parent = secure_dir(life)
         try:
             snapshot = read_snapshot(parent, name, vault, owner)
@@ -833,7 +866,8 @@ def detect(args: argparse.Namespace) -> dict:
     with contextlib.redirect_stdout(status):
         finalize(argparse.Namespace(vault=args.vault, middleware=args.middleware, retrieval_script=args.retrieval_script,
                                     owner=None, recover_owner=args.owner, recover_children=args.recover_children,
-                                    detect_owner=args.owner, oob_report=found))
+                                    detect_owner=args.owner, oob_report=found,
+                                    config=getattr(args, "config", None)))
     return out_of_band_report(status.getvalue().strip(), found)
 
 
@@ -861,12 +895,12 @@ def finalize(args: argparse.Namespace) -> None:
     # locked finalize covers them and the captured pages, ahead of the BM25 rebuild below.
     validated: dict[str, str] = {}
     if detect_owner:
-        validated = merge_out_of_band(vault, middleware, detect_owner, in_group, args.oob_report)
+        validated = merge_out_of_band(vault, middleware, detect_owner, in_group, args.oob_report, args)
         life, state_path, lock_path = layout(vault, False)
         if not state_path.exists():
             print("clean")
             return
-    with locked(lock_path):
+    with writer_lock(vault, lock_path, args):
         state = load_state(state_path, vault)
         all_pending = state["pending"]
         if not all_pending:
@@ -882,7 +916,7 @@ def finalize(args: argparse.Namespace) -> None:
     if retry_token:
         print("synced" if refresh_retrieval(vault, args.retrieval_script, retry_token) else "synced-retrieval-pending")
         return
-    with locked(lock_path):
+    with writer_lock(vault, lock_path, args):
         state = load_state(state_path, vault)
         all_pending = state["pending"]
 
@@ -1186,7 +1220,7 @@ def main() -> int:
         elif args.command == "finalize": finalize(args)
         elif args.command == "pending": print(pending_status(Path(args.vault)))
         elif args.command == "detect": print(json.dumps(detect(args), ensure_ascii=False, sort_keys=True))
-        elif args.command == "snapshot": print(take_snapshot(Path(args.vault).resolve(strict=True), args.owner))
+        elif args.command == "snapshot": print(take_snapshot(Path(args.vault).resolve(strict=True), args.owner, args))
         elif args.command == "snapshot-discard": discard_snapshot(Path(args.vault).resolve(strict=True), args.owner)
         elif args.command == "heal": print(heal_retrieval(Path(args.vault).resolve(strict=True), args.retrieval_script, args.timeout))
         else:

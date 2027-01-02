@@ -10,8 +10,10 @@ needs that version or a newer 1.x.
 ## Install
 
 1. Set up a vault first ([setup](setup.md)). The plugin has no setup of its own.
-2. Make sure that `python3` on the Pi Roam server's `PATH` is Python 3.14 or newer
-   with the packages of `requirements.txt`, or set `PYTHON` for the server.
+2. Make sure that `python3` on the Pi Roam server's `PATH` is Python 3.12 or newer
+   with the packages of `requirements.txt`, or set `PYTHON` for the server, or
+   save an interpreter in the integration config
+   ([which Python runs](setup.md#which-python-runs)).
 3. Install the plugin:
 
    ```sh
@@ -22,7 +24,10 @@ needs that version or a newer 1.x.
 
 A server that starts with a clean environment does not see your shell's
 `OBSIDIAN_AGENT_CONFIG` or `OBSIDIAN_VAULT_PATH`. It then uses
-`~/.config/obsidian-second-brain/properties.json`. A relative value of either
+`~/.config/obsidian-second-brain/properties.json`. To use a
+[profile](setup.md#named-vault-profiles), set `OBSIDIAN_AGENT_PROFILE` for the
+server; the plugin has no option for it. A missing or unusable profile, or a
+contradiction with one of those two variables, refuses wiki writes. A relative value of either
 variable means a path under the directory the server started in, not under a
 conversation's directory, and a leading `~/` means the server's home.
 

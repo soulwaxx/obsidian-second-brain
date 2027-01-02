@@ -697,11 +697,11 @@ def main():
     print(f"Indexed {count} Markdown pages")
     if args.semantic_chunks:
         try:
-            from config_contract import load_config, semantic_settings
+            from config_contract import default_config_path, load_config, semantic_settings
             from module_loading import load_source
             import semantic_profiles
             module = load_source("semantic_chunks", str(Path(__file__).with_name("semantic-chunks.py")))
-            config_file = (args.config or Path(os.environ.get("OBSIDIAN_AGENT_CONFIG") or Path.home() / ".config/obsidian-second-brain/properties.json")).expanduser().absolute()
+            config_file = default_config_path(args.config).expanduser().absolute()
             config, config_error = load_config(config_file)
             profile = args.prompt_profile
             if profile is not None and profile not in semantic_profiles.PROFILE_NAMES:

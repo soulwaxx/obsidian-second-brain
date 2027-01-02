@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import shlex
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -367,7 +368,7 @@ def print_plan(output: dict[str, Any], argv: list[str]) -> None:
         print(f"STOPPED: {stop['message']}", file=sys.stderr)
     if output["planHash"]:
         print(f"\nPlan hash: {output['planHash']}")
-        print("Apply: " + " ".join(argv) + f" --apply --confirm {output['planHash']}")
+        print("Apply: " + shlex.join([*argv, "--apply", "--confirm", output["planHash"]]))
     elif not output["stopped"]:
         print("\nNothing to upgrade with these steps.")
 
@@ -382,8 +383,23 @@ def journal_for(vault: Path, plan_hash: str) -> dict[str, Any] | None:
         return None
 
 
-def recover_hint(plan: Plan, plan_hash: str) -> str:
-    return f"recover with: obsidian-second-brain okf-upgrade --vault {plan.vault} --to {plan.target} --recover --confirm {plan_hash}"
+def command_for(vault: Path, config: Path | str, target: str) -> list[str]:
+    """The start of every printed command. Approval binds the config's absolute path, so it is always named:
+    another shell's OBSIDIAN_AGENT_CONFIG, default config or working directory must not change the selection."""
+    return ["obsidian-second-brain", "okf-upgrade", "--vault", str(vault), "--config", str(config), "--to", target]
+
+
+def recover_hint(vault: Path, config: Path | str, target: str, plan_hash: str) -> str:
+    return "recover with: " + shlex.join([*command_for(vault, config, target), "--recover", "--confirm", plan_hash])
+
+
+def unfinished_hint(vault: Path, target: str, journal: dict[str, Any]) -> str:
+    """The command that finishes this batch, under the config it was approved with, which may not be this run's."""
+    config = journal["config"]["path"]
+    if BATCH.rollback_started(journal):  # recovery refuses it
+        return "finish the rollback with: " + shlex.join([
+            "obsidian-second-brain", "batch-rollback", "--vault", str(vault), "--config", config, "--batch-id", journal["batchId"]])
+    return recover_hint(vault, config, target, journal["cliPlanHash"])
 
 
 def result_of(mode: str, plan_hash: str, batch: dict[str, Any], pages: int | None = None) -> dict[str, Any]:
@@ -391,17 +407,24 @@ def result_of(mode: str, plan_hash: str, batch: dict[str, Any], pages: int | Non
             "phase": batch["phase"], "noop": bool(batch.get("noop")), **({"pages": pages} if pages is not None else {})}
 
 
-def apply_plan(plan: Plan, config: Path, confirm: str) -> dict[str, Any]:
-    existing = journal_for(plan.vault, confirm)
+def earlier_batch(vault: Path, target: str, confirm: str) -> dict[str, Any] | None:
+    """The result of this plan's completed batch, or None; an unfinished okf-upgrade batch is refused by name.
+
+    Runs before the plan is rebuilt: an interrupted apply changed pages, and the mapping file may be gone."""
+    existing = journal_for(vault, confirm)
     if existing is not None:
         if existing["phase"] == "complete":
             return result_of("apply", confirm, {**existing, "noop": True})
         raise UpgradeError("batch-unfinished", f"this plan's batch {existing['batchId']} was interrupted ({existing['phase']}); "
-                           + recover_hint(plan, confirm))
-    pending = [item for item in BATCH.batch_status(plan.vault)["unfinished"] if item["authority"] == "okf-upgrade"]
+                           + unfinished_hint(vault, target, existing))
+    pending = [item for item in BATCH.batch_status(vault)["unfinished"] if item["authority"] == "okf-upgrade"]
     if pending:
-        earlier = BATCH._load_journal(plan.vault, pending[0]["batchId"]).get("cliPlanHash")
-        raise UpgradeError("batch-unfinished", "an earlier okf-upgrade batch is unfinished; " + recover_hint(plan, earlier))
+        raise UpgradeError("batch-unfinished", "an earlier okf-upgrade batch is unfinished; "
+                           + unfinished_hint(vault, target, BATCH._load_journal(vault, pending[0]["batchId"])))
+    return None
+
+
+def apply_plan(plan: Plan, config: Path, confirm: str) -> dict[str, Any]:
     seal(plan, config)
     if plan.plan_hash != confirm:
         raise UpgradeError("stale-plan", "stale or unconfirmed plan: the vault, mapping or options changed since --plan; "
@@ -410,17 +433,19 @@ def apply_plan(plan: Plan, config: Path, confirm: str) -> dict[str, Any]:
     try:
         batch = BATCH.apply(plan.vault, plan.bundle, config, plan.binding["ledgerPlanHash"], "okf-upgrade",
                             cli_binding=plan.binding, cli_plan_hash=plan.plan_hash, on_persisted=lambda: persisted.append(True))
-    except (BATCH.BatchError, OSError) as exc:
+    except (BATCH.BatchError, BATCH.LIFECYCLE.LifecycleError, OSError, ValueError, subprocess.SubprocessError) as exc:
         if persisted:
-            raise UpgradeError("batch-interrupted", f"apply stopped after its journal was saved ({exc}); " + recover_hint(plan, confirm)) from exc
+            raise UpgradeError("batch-interrupted", f"apply stopped after its journal was saved ({exc}); " + recover_hint(plan.vault, config, plan.target, confirm)) from exc
         raise
     return result_of("apply", confirm, batch, len(plan.operations))
 
 
-def recover(vault: Path, config: Path, confirm: str) -> dict[str, Any]:
+def recover(vault: Path, config: Path, target: str, confirm: str) -> dict[str, Any]:
     journal = journal_for(vault, confirm)
     if journal is None:
         raise UpgradeError("no-batch", "no okf-upgrade batch was approved under this plan hash")
+    if BATCH.rollback_started(journal):
+        raise UpgradeError("batch-unfinished", f"batch {journal['batchId']} is being rolled back; " + unfinished_hint(vault, target, journal))
     batch = BATCH.recover(vault, journal["batchId"], config)
     return result_of("recover", confirm, batch)
 
@@ -485,12 +510,14 @@ def main(argv: list[str], *, config_path: Callable[[str | None], Path], resolve_
                 print_report(report)
             return 0
         if args.recover:
-            output = recover(vault, config_file, args.confirm)
+            output = recover(vault, config_file, args.to, args.confirm)
+        elif args.apply and (earlier := earlier_batch(vault, args.to, args.confirm)):
+            output = earlier
         else:
             plan = build_plan(vault, args.to, parse_steps(args.to, args.steps), load_mapping(args.mapping), args.assume_offset)
-            command = ["obsidian-second-brain", "okf-upgrade", "--vault", str(vault), "--to", args.to]
+            command = command_for(vault, config_file, args.to)
             command += ["--steps", ",".join(plan.steps)] + (["--mapping", str(Path(args.mapping).resolve())] if args.mapping else []) + (
-                ["--assume-offset", args.assume_offset] if args.assume_offset else [])
+                [f"--assume-offset={args.assume_offset}"] if args.assume_offset else [])
             if args.apply:
                 if plan.stopped:
                     raise UpgradeError("plan-stopped", "; ".join(stop["message"] for stop in plan.stopped))

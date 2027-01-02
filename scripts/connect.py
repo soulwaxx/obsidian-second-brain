@@ -19,7 +19,6 @@ import argparse
 import copy
 import hashlib
 import importlib
-import importlib.util
 import json
 import os
 import re
@@ -38,8 +37,10 @@ SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
-from config_contract import load_config  # noqa: E402
+from config_contract import (PROFILE_ENV, PROFILE_NAME, ProfileError, env_prefix, load_config, saved_python, selection_env,  # noqa: E402
+                             user_config_dir)
 from module_loading import load_source  # noqa: E402
+from python_probe import MIN_PYTHON_TEXT, Refusal, explicit_python, probe_flags, probe_interpreter  # noqa: E402
 import connect_adapters  # noqa: E402
 from connect_adapters.spec import Adapter, ExtraEntry, Location  # noqa: E402
 
@@ -55,7 +56,6 @@ RULES_END = "<!-- obsidian-second-brain:end -->"
 TOML_START = "# obsidian-second-brain:start"
 TOML_END = "# obsidian-second-brain:end"
 SKILL_NAMES = ("wiki", "wiki-query", "wiki-save", "wiki-ingest", "wiki-research", "wiki-health")
-MIN_PYTHON = (3, 14)
 GENERIC_PROFILES = ("read", "all")
 PI_PACKAGE = "obsidian-second-brain"  # substring of the Pi package source (`npm:@soulwaxx/obsidian-second-brain`, a git URL or a checkout path)
 
@@ -65,17 +65,6 @@ class ConnectError(Exception):
         super().__init__(message)
         self.code = code
         self.extra = extra
-
-
-class Refusal(Exception):
-    """A file or selection that cannot be changed safely; carries the manual snippet."""
-
-    def __init__(self, code: str, message: str, path: Path | None = None) -> None:
-        super().__init__(message)
-        self.code = code
-        self.path = path
-        self.snippet: str | None = None
-        self.agent: str | None = None
 
 
 def sha256(data: bytes | str) -> str:
@@ -781,6 +770,9 @@ def manifest_problem(manifest: Any) -> str | None:
             return f"agent {name!r} has a malformed 'createdDirs'"
         if "pinnedConfig" in record and not _absolute(record["pinnedConfig"]):  # optional: only when the entry pins OBSIDIAN_AGENT_CONFIG
             return f"agent {name!r} has a malformed 'pinnedConfig'"
+        pinned_profile = record.get("pinnedProfile", "default")  # optional: only when the entry pins a profile
+        if not isinstance(pinned_profile, str) or not PROFILE_NAME.fullmatch(pinned_profile):
+            return f"agent {name!r} has a malformed 'pinnedProfile'"
     return None
 
 
@@ -803,8 +795,41 @@ def load_manifest(path: Path) -> tuple[dict[str, Any], str | None]:
     return manifest, None
 
 
+def manifest_dir(config_file: Path) -> Path:
+    """The directory, as configured, of the install manifest that goes with this config.
+
+    The agents' files are shared by every profile, so all profiles use the manifest of the standard user config;
+    no new one is written into ``profiles/``. One that an ``OBSIDIAN_AGENT_CONFIG`` file there left before profiles
+    stays in use while no profile is selected (``connect-manifest`` is not a profile name).
+    """
+    parent = config_file.parent.absolute()
+    if os.environ.get(PROFILE_ENV, "").strip():
+        return user_config_dir()
+    if os.path.realpath(parent) == os.path.realpath(user_config_dir() / "profiles") and not os.path.lexists(parent / MANIFEST_NAME):
+        return user_config_dir()
+    return parent
+
+
+def legacy_records(config_file: Path) -> dict[str, Any]:
+    """With a profile selected, the connections recorded in ``profiles/``: they are invisible and their entries look foreign."""
+    path = user_config_dir() / "profiles" / MANIFEST_NAME
+    if not os.environ.get(PROFILE_ENV, "").strip() or not os.path.lexists(path):
+        return {}
+    return load_manifest(Path(os.path.realpath(path.parent)) / MANIFEST_NAME)[0]["agents"]
+
+
+def legacy_detail(names: list[str], records: dict[str, Any], config_file: Path) -> str:
+    profiles = user_config_dir() / "profiles"
+    pinned = records[names[0]].get("pinnedConfig")
+    if not pinned or os.path.realpath(os.path.dirname(pinned)) != os.path.realpath(profiles):
+        pinned = str(profiles / config_file.name)
+    command = env_prefix({PROFILE_ENV: "", "OBSIDIAN_AGENT_CONFIG": pinned}) + shlex.join(["obsidian-second-brain", "connect", *names, "--remove"])
+    return (f"{', '.join(names)}: connected before profiles, recorded in {profiles / MANIFEST_NAME}; "
+            f"remove that connection first, then connect again: {command}")
+
+
 def manifest_path_for(config_file: Path) -> Path:
-    return Path(os.path.realpath(config_file.parent)) / MANIFEST_NAME
+    return Path(os.path.realpath(manifest_dir(config_file))) / MANIFEST_NAME
 
 
 # -- adapters -------------------------------------------------------------------------------------
@@ -836,51 +861,10 @@ def mcp_command(package_root: Path, node: str = "node", profile: str = "all") ->
 
 def mcp_env(interpreter: str, config_file: Path) -> dict[str, str]:
     env = {"PYTHON": interpreter}
-    if os.environ.get("OBSIDIAN_AGENT_CONFIG"):
-        env["OBSIDIAN_AGENT_CONFIG"] = str(config_file)
+    # A selected profile is pinned with its file, so a variable the agent's shell inherits cannot redirect the entry.
+    if os.environ.get(PROFILE_ENV, "").strip() or os.environ.get("OBSIDIAN_AGENT_CONFIG"):
+        env.update(selection_env(config_file))
     return env
-
-
-PROBE_CODE = """import sys, importlib.util as u
-try:
-    import yaml
-    has_yaml = 1
-except Exception:
-    has_yaml = 0
-print(int(sys.version_info >= %r), has_yaml, int(u.find_spec('markdown_it') is not None))
-""" % (MIN_PYTHON,)
-
-
-def probe_flags(path: Path, timeout: int) -> tuple[bool, bool, bool]:
-    """(Python version is new enough, yaml imports, markdown_it is installed) for an interpreter; read-only."""
-    if path == Path(os.path.abspath(sys.executable)):
-        try:
-            import yaml  # noqa: F401
-            has_yaml = True
-        except ImportError:
-            has_yaml = False
-        return sys.version_info >= MIN_PYTHON, has_yaml, importlib.util.find_spec("markdown_it") is not None
-    result = subprocess.run([str(path), "-B", "-c", PROBE_CODE], capture_output=True, text=True, timeout=timeout,
-                            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-    python_ok, yaml_ok, markdown_ok = (bool(int(value)) for value in result.stdout.split())
-    return python_ok, yaml_ok, markdown_ok
-
-
-def probe_interpreter(selected: str | None) -> tuple[str, list[str]]:
-    """Absolute interpreter path (symlinks kept, so venvs stay pinned) and advisory notes; refuses unusable ones."""
-    path = Path(os.path.abspath(os.path.expanduser(selected or sys.executable)))
-    if not path.is_file() or not os.access(path, os.X_OK):
-        raise Refusal("interpreter-invalid", f"interpreter {path} is not an executable file")
-    try:
-        python_ok, yaml_ok, markdown_ok = probe_flags(path, 30)
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        raise Refusal("interpreter-invalid", f"interpreter {path} could not be probed: {exc}") from exc
-    if not python_ok:
-        raise Refusal("interpreter-unsuitable", f"interpreter {path} is older than Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]}; select one with --python")
-    if not yaml_ok:
-        raise Refusal("interpreter-unsuitable", f"interpreter {path} cannot import yaml; install requirements.txt there or select another with --python")
-    notes = [] if markdown_ok else [f"interpreter {path} lacks markdown-it-py; wiki_outline and wiki_read need requirements.txt installed there"]
-    return str(path), notes
 
 
 def resolve_node(selected: str | None) -> str:
@@ -1155,7 +1139,7 @@ def plan_rules(adapter: Adapter, ctx: Context, planner: Planner, old: dict[str, 
 def pi_package_installed(home: Path) -> bool:
     """Whether Pi has this package: its npm install directory exists or `settings.json` lists a matching package source. Reads only."""
     agent_dir = (Path(os.environ["PI_CODING_AGENT_DIR"]).expanduser() if os.environ.get("PI_CODING_AGENT_DIR") else home / ".pi/agent")
-    if (agent_dir / "npm/node_modules/@soulwaxx" / PI_PACKAGE).is_dir():
+    if os.path.isdir(agent_dir / "npm/node_modules/@soulwaxx" / PI_PACKAGE):
         return True
     try:
         packages = json.loads((agent_dir / "settings.json").read_text(encoding="utf-8")).get("packages", [])
@@ -1170,7 +1154,7 @@ def skills_shadowed(home: Path) -> list[dict[str, str]]:
     if not pi_package_installed(home):
         return []
     directory = home / ".agents/skills"
-    return [{"name": name, "path": str(directory / name / "SKILL.md")} for name in SKILL_NAMES if (directory / name / "SKILL.md").is_file()]
+    return [{"name": name, "path": str(directory / name / "SKILL.md")} for name in SKILL_NAMES if os.path.isfile(directory / name / "SKILL.md")]
 
 
 def skill_present(planner: Planner, path: Path) -> bool:
@@ -1317,7 +1301,8 @@ def plan_agent(adapter: Adapter, ctx: Context, planner: Planner, others: dict[st
         return None
     record: dict[str, Any] = {"version": ctx.version, "packageRoot": str(ctx.package_root), "interpreter": ctx.interpreter,
                               "node": ctx.node, "profile": "all", "mcp": None, "rules": None, "skills": None,
-                              **({"pinnedConfig": ctx.env["OBSIDIAN_AGENT_CONFIG"]} if "OBSIDIAN_AGENT_CONFIG" in ctx.env else {})}
+                              **({"pinnedConfig": ctx.env["OBSIDIAN_AGENT_CONFIG"]} if "OBSIDIAN_AGENT_CONFIG" in ctx.env else {}),
+                              **({"pinnedProfile": ctx.env[PROFILE_ENV]} if ctx.env.get(PROFILE_ENV) else {})}
     for section, plan, present in (("mcp", plan_mcp, adapter.mcp), ("rules", plan_rules, adapter.rules), ("skills", plan_skills, adapter.skills)):
         if ctx.remove or present is not None:
             record[section] = plan(adapter, ctx, planner, (old or {}).get(section), others[section])
@@ -1367,6 +1352,9 @@ def build_plan(names: list[str], *, remove: bool, force: bool, python: str | Non
     unknown = [name for name in names if name not in by_name]
     if unknown:
         raise ConnectError("unknown-agent", f"unknown agent {', '.join(unknown)}; registered agents: {', '.join(by_name) or 'none'}. See docs/agents.md for generic MCP snippets.")
+    legacy = legacy_records(config_file)
+    if recorded := [name for name in names if name in legacy]:
+        raise ConnectError("legacy-connection", legacy_detail(recorded, legacy, config_file))
     manifest_path = manifest_path_for(config_file)
     manifest, manifest_error = load_manifest(manifest_path)
     if manifest_error:
@@ -1383,7 +1371,17 @@ def build_plan(names: list[str], *, remove: bool, force: bool, python: str | Non
     interpreter = node_path = None
     try:
         if not remove:
-            interpreter, interpreter_notes = probe_interpreter(python)
+            # --python, then the user's PYTHON (a bare name is looked up as a launcher would), then the saved path.
+            given, saved = explicit_python(), saved_python(config)
+            try:
+                interpreter, interpreter_notes = probe_interpreter(python or (shutil.which(given) or given) or saved)
+            except Refusal as refusal:
+                if python or given or not saved:
+                    raise
+                repair = shlex.join([sys.executable, str(PACKAGE_ROOT / "scripts/obsidian-second-brain.py"), "setup",
+                                     "--vault", str(vault or "<vault>"), "--configure", "--python"])
+                raise Refusal(refusal.code, f"{refusal} (the saved Python); repair it with: "
+                              f"{env_prefix(selection_env(config_file))}{repair} \"$(command -v python3)\"") from refusal
             node_path = resolve_node(node)
             notes.extend(interpreter_notes)
             if not (PACKAGE_ROOT / LAUNCHER).is_file():
@@ -1395,8 +1393,8 @@ def build_plan(names: list[str], *, remove: bool, force: bool, python: str | Non
                   env=mcp_env(interpreter, config_file) if interpreter else {}, manifest=manifest,
                   remove=remove, force=force, sources={} if remove else skill_sources(), notes=notes,
                   adapters=by_name, selected=frozenset(names))
-    if manifest_path.parent != config_file.parent.absolute():
-        ctx.aliases[str(manifest_path)] = str(config_file.parent.absolute() / MANIFEST_NAME)
+    if manifest_path.parent != manifest_dir(config_file):
+        ctx.aliases[str(manifest_path)] = str(manifest_dir(config_file) / MANIFEST_NAME)
     planner = Planner(ctx)
     selected = set(names)
     others = {section: _owners(ctx, selected, section) for section in ("mcp", "rules", "skills")}
@@ -1623,7 +1621,7 @@ def _entry_state(record: dict[str, Any]) -> list[dict[str, str]]:
 
 
 def interpreter_problem(interpreter: str, probes: dict[str, str | None]) -> str | None:
-    """Why the pinned interpreter cannot run the server (Python < 3.14 or no yaml), else None.
+    """Why the pinned interpreter cannot run the server (too old a Python or no yaml), else None.
 
     The check runs the interpreter read-only with a 5 s timeout, once per interpreter in a doctor run
     (`probes` is that run's cache). It never compares against the interpreter that runs doctor.
@@ -1632,7 +1630,7 @@ def interpreter_problem(interpreter: str, probes: dict[str, str | None]) -> str 
         try:
             python_ok, yaml_ok, _ = probe_flags(Path(interpreter), 5)
             probes[interpreter] = (None if python_ok and yaml_ok else
-                                   f"{interpreter} is older than Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]}" if not python_ok else
+                                   f"{interpreter} is older than Python {MIN_PYTHON_TEXT}" if not python_ok else
                                    f"{interpreter} cannot import yaml")
         except subprocess.TimeoutExpired:
             probes[interpreter] = f"{interpreter} did not answer within 5 s"
@@ -1651,7 +1649,7 @@ def evaluate(record: dict[str, Any], probes: dict[str, str | None] | None = None
     """
     reasons: list[dict[str, str]] = []
     root = record["packageRoot"]
-    if not (Path(root) / LAUNCHER).is_file():
+    if not os.path.isfile(Path(root) / LAUNCHER):
         reasons.append({"code": "package-root-missing", "detail": f"{root} no longer contains {LAUNCHER}"})
     installed = package_version(Path(root))
     if installed is not None and record["version"] != installed:
@@ -1664,7 +1662,9 @@ def evaluate(record: dict[str, Any], probes: dict[str, str | None] | None = None
     if not os.access(record["node"], os.X_OK):
         reasons.append({"code": "node-missing", "detail": record["node"]})
     if "pinnedConfig" in record and not os.path.isfile(record["pinnedConfig"]):
-        reasons.append({"code": "pinned-config-missing", "detail": f"the entry pins OBSIDIAN_AGENT_CONFIG={record['pinnedConfig']}, which no longer exists"})
+        pinned = f"profile {record['pinnedProfile']} (" if "pinnedProfile" in record else ""
+        reasons.append({"code": "pinned-config-missing", "detail": f"the entry pins {pinned}OBSIDIAN_AGENT_CONFIG={record['pinnedConfig']}"
+                        f"{')' if pinned else ''}, which no longer exists"})
     reasons += _entry_state(record)
     if adapter is not None and adapter.mcp and adapter.mcp.extra and record.get("mcp"):
         item = record["mcp"]
@@ -1740,14 +1740,14 @@ def evaluate(record: dict[str, Any], probes: dict[str, str | None] | None = None
                     if directory != Path(item["root"])]
         except Refusal:
             also = []
-        twice = [f"{name} ({directory})" for name in SKILL_NAMES if f"{name}/SKILL.md" in item["files"] and (Path(item["root"]) / name / "SKILL.md").is_file()
-                 and (directory := next((d for d in also if (d / name / "SKILL.md").is_file()), None)) is not None]
+        twice = [f"{name} ({directory})" for name in SKILL_NAMES if f"{name}/SKILL.md" in item["files"] and os.path.isfile(Path(item["root"]) / name / "SKILL.md")
+                 and (directory := next((d for d in also if os.path.isfile(d / name / "SKILL.md")), None)) is not None]
         if twice:
             reasons.append({"code": "skill-duplicated-elsewhere", "detail": f"{', '.join(twice)}: connect's own copies in {item['root']} also exist in a directory the agent reads, "
                                                                              f"so it lists them twice; run connect {adapter.name} again to switch to the shared copies"})
     if item:
         gone = [f"{name} ({directory})" for name, directory in item.get("skillsElsewhere", {}).items()
-                if not (Path(directory) / name / "SKILL.md").is_file()]
+                if not os.path.isfile(Path(directory) / name / "SKILL.md")]
         if gone:
             reasons.append({"code": "skill-elsewhere-missing", "detail": f"{', '.join(gone)}: connect skipped these skills because another directory the agent reads "
                                                                           "provided them, and that copy is gone; run connect for this agent again to install its own"})
@@ -1780,7 +1780,7 @@ def _agent_status(adapter: Adapter | None, record: dict[str, Any] | None, home: 
     detected = None
     if adapter is not None:
         try:
-            detected = any(literal_location(location, home).is_dir() for location in adapter.detect)
+            detected = any(os.path.isdir(literal_location(location, home)) for location in adapter.detect)
         except Refusal:
             detected = False
     reasons: list[dict[str, str]] = []
@@ -1813,7 +1813,7 @@ def _agent_status(adapter: Adapter | None, record: dict[str, Any] | None, home: 
     return {"title": adapter.title if adapter else None, "state": state, "detected": detected,
             "verification": adapter.verification if adapter else None, "adapterRegistered": adapter is not None,
             "version": (record or {}).get("version"), "interpreter": (record or {}).get("interpreter"), "node": (record or {}).get("node"),
-            **({"pinnedConfig": record["pinnedConfig"]} if record and "pinnedConfig" in record else {}), "reasons": reasons}
+            **{key: record[key] for key in ("pinnedConfig", "pinnedProfile") if record and key in record}, "reasons": reasons}
 
 
 def status(config_file: Path, home: Path | None = None) -> dict[str, Any]:
@@ -1828,7 +1828,11 @@ def status(config_file: Path, home: Path | None = None) -> dict[str, Any]:
     for name, record in records.items():
         if name not in agents:
             agents[name] = _agent_status(None, record, home, probes)
-    return {"manifest": {"path": str(manifest_path), "exists": manifest_path.is_file(), "error": error,
+    legacy = legacy_records(config_file)
+    for name in agents.keys() & legacy.keys() - records.keys():
+        agents[name].update(state="manual-only",
+                            reasons=[{"code": "legacy-connection", "detail": legacy_detail([name], legacy, config_file)}])
+    return {"manifest": {"path": str(manifest_path), "exists": os.path.isfile(manifest_path), "error": error,
                          "code": "manifest-invalid" if error else None},
             "agents": agents, "adapterErrors": adapter_errors, "skillsShadowed": skills_shadowed(home)}
 
@@ -1937,8 +1941,10 @@ def _print_plan(output: dict[str, Any], names: list[str], args: argparse.Namespa
     elif any(item["op"] != "unchanged" for item in plan["files"]):
         selected = os.environ.get("OBSIDIAN_AGENT_CONFIG")
         prefix = f"OBSIDIAN_AGENT_CONFIG={shlex.quote(str(Path(selected).expanduser().absolute()))} " if selected else ""
+        if os.environ.get(PROFILE_ENV, "").strip():
+            prefix = env_prefix(selection_env(plan["config"]))
         argv = ["obsidian-second-brain", "connect", *names] + (["--remove"] if args.remove else []) + (["--force"] if args.force else []) \
-            + (["--python", plan["interpreter"]] if args.python else []) + (["--node", plan["node"]] if args.node else []) + ["--apply", "--confirm", output["planHash"]]
+            + (["--python", plan["interpreter"]] if args.python or (explicit_python() and not args.remove) else []) + (["--node", plan["node"]] if args.node else []) + ["--apply", "--confirm", output["planHash"]]
         print(f"Review, then apply exactly this plan: {prefix}{shlex.join(argv)}")
 
 
@@ -1970,7 +1976,6 @@ def main(argv: list[str]) -> int:
         parser.error("--python and --node do not apply to --remove")
     names = sorted(set(args.agents))
     home = Path.home()
-    config_file = config_file_path()
 
     def fail(code: str, message: str, **extra: Any) -> int:
         if args.json:
@@ -1984,6 +1989,7 @@ def main(argv: list[str]) -> int:
         return 1
 
     try:
+        config_file = config_file_path()
         if not names:
             output = list_agents(config_file, home)
             if args.json:
@@ -2011,6 +2017,8 @@ def main(argv: list[str]) -> int:
     except ConnectError as exc:
         return fail(exc.code, str(exc), **exc.extra)
     except Refusal as exc:
+        return fail(exc.code, str(exc))
+    except ProfileError as exc:
         return fail(exc.code, str(exc))
 
 

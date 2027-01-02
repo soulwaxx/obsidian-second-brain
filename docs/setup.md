@@ -26,9 +26,9 @@ sync anything.
 Choose before the first setup: a `--configure` that would create a new config
 refuses with `sync-owner-required` unless `--sync-owner` is given. An existing
 config keeps its stored value when the flag is absent; an absent key stays absent
-and means `obsidian-git`. Use one config per vault and select it with
-`OBSIDIAN_AGENT_CONFIG` (for example per shell, with direnv, or an alias); a
-session works with one active vault.
+and means `obsidian-git`. Use one config per vault and select it with a
+[profile](#named-vault-profiles) or `OBSIDIAN_AGENT_CONFIG` (for example per
+shell, with direnv, or an alias); a session works with one active vault.
 
 ### State outside the vault (`external` and `none`)
 
@@ -57,7 +57,7 @@ working. Doctor and the write commands name the refusal:
 | Code | Meaning |
 | --- | --- |
 | `state-layout-missing` | `sync.owner` is `external` or `none` but the vault has no marker. Preview and apply `setup --vault "$VAULT" --configure --sync-owner <owner>` to create it. |
-| `state-layout-unexpected` | `sync.owner` is `obsidian-git` but a marker exists. Preview and apply `setup --vault "$VAULT" --configure --sync-owner <owner the marker records>`; do not edit the config by hand or remove `sync.owner`. |
+| `state-layout-unexpected` | `sync.owner` is `obsidian-git` but a marker exists. Preview and apply `setup --vault "$VAULT" --configure --sync-owner <owner the marker records>`; do not edit the config by hand or remove `sync.owner`. After an interrupted switch back to `obsidian-git`, rerun it with `--sync-owner obsidian-git` instead. |
 | `state-layout-mismatch` | The marker names another vault. It is never overwritten. |
 | `state-layout-unsafe` / `state-layout-invalid` | A symlinked or non-directory component in the state path, or an unreadable marker. Inspect the path; nothing is changed or deleted automatically. `external` and `none` refuse; `obsidian-git` does not use the state root and ignores an unsafe one (`doctor` advises `state-root-unsafe`), though a readable marker still gives `state-layout-unexpected`. |
 | `state-layout-unavailable` | The package's `state_layout.py` is not installed; an external owner is refused rather than guessed. |
@@ -140,10 +140,22 @@ the same JSON. Default `doctor`, Pi `wiki_doctor` and the MCP tool never run it.
   `filesystem-probe-failed`, lists the checks and writes nothing. The result is
   part of the apply output (`filesystemProbe`). Then the marker is created, then the
   config and scaffold, so no `.vault-meta` is created in the vault. If a later write
-  fails, setup removes the journal copy and the marker that this run created (or puts
-  back the previous marker's owner), then the vault's state folder only if it is empty.
-  It does not remove the parent folders `obsidian-second-brain/vaults` it may have
-  created, and the removal is best effort.
+  fails, setup removes the marker this run created (or puts back the previous one)
+  and the journal copy it published. Once the index sync step has run, it removes
+  the journal (copied or new) only if every entry is unchanged from that copy or
+  records an index this run created and the rollback removed, and the lock only if
+  this run created it; neither is removed while another process holds the lock. A
+  journal that was there before the run is never removed. It then removes the
+  vault's state folder if this run created it and it is empty, not the parent
+  folders `obsidian-second-brain/vaults` it may have created. A journal left after
+  a switch can make the next preview refuse with `ownership-journal-conflict`; see
+  [Resolve an ownership journal conflict](#resolve-an-ownership-journal-conflict).
+- When an apply fails, setup undoes what it wrote (for every `sync.owner`). A file
+  that was changed or replaced meanwhile is left as it is, the rest is still undone,
+  and the error keeps the original reason and names the paths that were left. The
+  rollback is best effort. A new file is written under a temporary name and linked
+  into place without replacing, so a write that fails part way leaves nothing. The
+  vault's filesystem must support hard links.
 - A repeated run after apply previews no changes.
 
 ### Switching an existing vault
@@ -160,8 +172,123 @@ the same JSON. Default `doctor`, Pi `wiki_doctor` and the MCP tool never run it.
   doctor reports them as `legacy-vault-meta-present` and the owner may delete them.
 - `external` and `none` can be switched in either direction; the marker's
   `syncOwner` is replaced atomically.
-- Switching back to `obsidian-git` is not supported; it is refused with
-  `sync-owner-downgrade-unsupported` and nothing is changed.
+- `external` or `none` back to `obsidian-git`: see
+  [Switching back to `obsidian-git`](#switching-back-to-obsidian-git).
+
+### Switching back to `obsidian-git`
+
+The vault must already be in a Git worktree that you created, outside a
+cloud-synced folder, with Obsidian Git installed and enabled. Then preview and
+apply by plan hash:
+
+```sh
+obsidian-second-brain setup --vault "$VAULT" --configure --sync-owner obsidian-git
+```
+
+Add `--profile <name>` to switch that profile's config. Only package state moves.
+Setup never runs `git init`, adds, commits or moves the vault; it only queries Git.
+
+The preview shows:
+
+- the `sync.owner` change in the config;
+- the generated-index ownership record to copy from the state folder back to where
+  `ownership.py` keeps it (`.git/okf-index-ownership.json` for a worktree root,
+  else `<vault>/.vault-meta/okf-index-ownership.json`), with the path, SHA-256 and
+  entries of both;
+- the `.gitignore` lines, and the Obsidian Git settings when it has none;
+- the files it renames aside in the state folder (the ownership record, then the
+  owner marker `vault.json`), and what stays there: batch history, checkpoints and
+  caches, which `obsidian-git` mode does not read. Nothing there is deleted;
+- the command that rebuilds the search index afterwards (`build`). Caches are not
+  copied;
+- warnings. One names the default config or another profile that also selects this
+  vault with `external` or `none`: change its `sync.owner` too, or its writes are
+  refused. Others are described below.
+
+If the vault already holds a different ownership record, usually the one left
+from before you switched away, the preview refuses with
+`ownership-journal-conflict` and shows both. Preview again with
+`--replace-ownership-record` to replace it with the state folder's record. The old
+one is backed up in the state folder
+(`okf-index-ownership.replaced-<hash>.json`), and the preview prints that path.
+
+If you moved or renamed the vault while it was `external` or `none`, its state
+folder is still keyed by the text of the old path. Setup takes the old path from
+the config's `vaultPath` when that path no longer exists, or from
+`--moved-from "$OLD_PATH"` (for example when you already updated the config). It
+never guesses from other state folders. The old record and marker are renamed aside
+in the old folder.
+
+- A missing `vaultPath` may only be an unmounted drive. Without `--moved-from`,
+  setup therefore takes over the old state only when at least one index that it
+  records is unchanged in this vault, and otherwise refuses with
+  `moved-from-unproven`. With `--moved-from` it continues and the preview warns if
+  no recorded index was found: check that this is really the same vault.
+- If the old path still leads to the vault (you left a symlink there, or only
+  changed the case of the name on a case-insensitive disk), give the old spelling
+  with `--moved-from`.
+- If the preview finds no ownership record although the wiki has index pages, it
+  warns. Applying it would leave those indexes unowned (see
+  [`index-adopt`](#recover-generated-index-ownership-on-a-second-device)); if the
+  vault was moved, preview again with `--moved-from`.
+
+The config is written first, so that it and the owner marker disagree and every
+writer refuses (`state-layout-unexpected`). The new config, record and backup are
+synced to disk before the old record is renamed aside, and the marker is renamed
+aside last. Retired files are named `*.retired-<hash>.json`; setup does not replace
+one that holds other content. A failed apply is undone. If the process is killed,
+run the same preview again (with the same flags) and apply its new plan hash.
+Doctor and the hook name that command.
+
+A write that was already waiting for a lock when the switch ran is refused once it
+gets the lock ("the vault's state layout or sync.owner changed while this command
+waited for its lock; nothing was written"). Run it again.
+
+Refusals, all before anything is written:
+
+| Code | Meaning |
+| --- | --- |
+| `sync-owner-switch-requires-configure` | The switch changes the config: add `--configure`. |
+| `git-worktree-required` | The vault is not in a Git worktree. Create the repository yourself. |
+| `vault-in-cloud-folder` | The vault or its Git directory is under `~/Library/CloudStorage` or `~/Library/Mobile Documents` (also through a symlink), or the vault has online-only files. |
+| `derived-state-tracked` | Git tracks files under `.vault-meta/retrieval`, `.vault-meta/lifecycle` or the ownership record. Untrack them yourself. |
+| `cache-exclusions-ineffective` | An ignore rule re-includes one of those files, or they are still visible after `.gitignore` is written (the apply is then undone). |
+| `unfinished-work` | A page batch or lifecycle update is unfinished or unreadable, or a search index retry is pending. The message says how to finish it. For work left at the old path of a moved vault: move the vault back, run the printed commands, move it here again and preview. |
+| `stale-vault-state` | Lifecycle state in `.vault-meta` was recorded for another vault path. Move `.vault-meta/lifecycle` aside. |
+| `ownership-journal-conflict` | The vault's record differs from the state folder's; see above. |
+| `ownership-replace-not-applicable` | `--replace-ownership-record` was given but there is nothing to replace. |
+| `ownership-record-invalid` | A record is not readable as an ownership journal. |
+| `ownership-record-interrupted` | A record is missing but its `.okf-index-ownership.json.*.old` backup exists: a save never finished. Run the printed `mv`, then preview again. |
+| `moved-from-still-exists` | The old path still holds a vault, so this is a copy, not a move. |
+| `moved-from-no-state` | Neither path has an owner marker. |
+| `moved-from-invalid` | `--moved-from` names the vault itself. |
+| `moved-from-unproven` | The configured path is gone and no recorded index was found unchanged here; see above. |
+| `moved-state-conflict` | The old and new path each have state and the two disagree. For two different records, the message prints the `mv` that sets the old path's record aside. |
+| `state-layout-mismatch` | A marker names another path. |
+| `stale-plan` | Something reviewed changed since the preview (`--apply` only). |
+
+Not every synced folder can be recognized. iCloud "Desktop & Documents", a Drive
+or Dropbox mirror folder, or another sync tool's folder looks like a local one, so
+check that yourself. A vault below the root of a repository can be switched as it
+can be set up, and the preview warns that doctor will report it as blocked with
+`vault-not-git-worktree`: doctor wants the repository at the vault root, although
+writes through the package keep working.
+
+### Resolve an ownership journal conflict
+
+`ownership-journal-conflict` names two journals that differ: the state folder's and
+the vault's own. When switching back to `obsidian-git`, use
+`--replace-ownership-record` (above). When switching to `external` or `none`, after
+a failed switch the state folder's journal is usually the
+vault's journal plus the indexes written since. Do not delete it: later syncs would
+refuse those indexes as unowned.
+
+1. Stop other agents that use this vault, and back up both files.
+2. Compare the `entries` of both. Continue only if every entry of the vault's own
+   journal is in the state folder's journal, unchanged. Otherwise the two histories
+   differ: keep both files and do not merge them by guessing.
+3. Copy the state folder's journal over the vault's own journal, then preview the
+   setup again.
 
 ### Moving or renaming the vault
 
@@ -180,7 +307,10 @@ gets a new, empty one. The old folder stays untouched and doctor reports it as
    command, otherwise sync refuses it as unowned. The old journal stays in the old
    state folder.
 
-Then the owner may delete the old state folder once its vault is gone.
+Then the owner may delete the old state folder once its vault is gone. To move the
+vault and return to `obsidian-git` in one step, see
+[Switching back to `obsidian-git`](#switching-back-to-obsidian-git) instead: it
+carries the ownership record over.
 
 ### Doctor in each mode
 
@@ -227,15 +357,125 @@ unchanged.
 - The package cannot tell that a folder is on a drive; choose the owner yourself.
 - `external` and `none` do not make concurrent writers safe. Use one writing
   machine, and one wiki writer session at a time as in every mode.
-- One vault is active per session; keep one config per vault and switch with
-  `OBSIDIAN_AGENT_CONFIG`.
-- Going back to `obsidian-git` is not supported.
+- One vault is active per session; keep one config per vault and switch with a
+  [profile](#named-vault-profiles) or `OBSIDIAN_AGENT_CONFIG`.
+- Going back to `obsidian-git` needs a Git worktree outside a cloud-synced
+  folder; see [Switching back](#switching-back-to-obsidian-git).
+
+## Named vault profiles
+
+A profile is a name for a config file. `~/.config/obsidian-second-brain/properties.json`
+stays the default; other profiles are files beside it, in the same format:
+`~/.config/obsidian-second-brain/profiles/<name>.json`. A name is 1 to 64
+characters of `a-z`, `0-9`, `_` and `-`, starting with a letter or digit.
+`default` is reserved and means `properties.json`, and `connect-manifest` is
+reserved for [connect's manifest](agents.md). A session still works with one
+active vault, and nothing switches the selection permanently.
+
+Create a profile with the usual reviewed setup:
+
+```bash
+obsidian-second-brain setup --profile work --vault /path/to/work --configure --sync-owner obsidian-git
+obsidian-second-brain setup --profile work --vault /path/to/work --configure --sync-owner obsidian-git \
+  --apply --confirm <planHash>
+```
+
+Select it with `--profile NAME` (CLI commands and `obsidian-second-brain mcp`) or
+with `OBSIDIAN_AGENT_PROFILE=NAME` (also the hooks, Pi and Pi Roam, which take no
+option). `connect --profile NAME` pins an agent's MCP entry to it. A blank
+variable counts as unset. With no profile selected, nothing changes.
+
+Selections that contradict each other are refused with `profile-conflict`:
+
+- `--profile` and `OBSIDIAN_AGENT_PROFILE` name different profiles;
+- a profile is selected and `OBSIDIAN_AGENT_CONFIG` or `--config` names a
+  different file;
+- a profile is selected and `OBSIDIAN_VAULT_PATH` names a vault other than the
+  profile's `vaultPath`.
+
+Selections that agree are accepted; paths are compared after resolving symlinks.
+An explicit `--vault` or `vault` tool input still names the vault for that one
+call, as it does without a profile.
+
+A selected profile that does not exist is `profile-missing`; one that cannot be
+read, is not valid, has no `vaultPath`, or has a name outside the rule is
+`profile-invalid`. No client falls back to the default config or to another
+profile: commands fail, and hooks, Pi and Pi Roam refuse wiki writes as they do
+for a broken config. Only `setup --configure` goes on with a missing profile, to
+create it. As with any broken config that names no vault, a hook cannot tell
+which vault was meant, so it refuses wiki pages in every folder that looks like a
+vault.
+
+A profile can also break after a session has written a page. While its file is
+invalid but still names its `vaultPath`, the hooks report and retain that vault's
+unfinished writes as they do for a broken default config. When no vault can be
+named (the profile is missing or contradicted, or its file has no readable
+`vaultPath`), post-write and finalization still report the error, but a `Stop`
+only warns: it cannot tell whether the session wrote to the wiki, so it does not
+block.
+
+`doctor` lists the profiles once one exists or is selected: name, config path,
+vault, and `valid` or the error code. It names the active one and what selected
+it (`--profile`, `OBSIDIAN_AGENT_PROFILE`, `--config`, `OBSIDIAN_AGENT_CONFIG` or
+the default). `doctor --json` adds this as `profiles`. It reads only each
+profile's config file and shows nothing of it but `vaultPath`.
+
+Commands that doctor, setup, connect and errors print start with
+`OBSIDIAN_AGENT_PROFILE=NAME` and `OBSIDIAN_AGENT_CONFIG=<file>` while a profile is
+selected, so they select the same file when pasted into a new shell.
+`okf-upgrade` commands name the file with `--config`.
 
 ## 1. Prepare tools and select paths
 
-Install Claude Code or Pi and Python 3.14 or newer. In `obsidian-git` mode also install Git and Obsidian; `external` and `none` need neither (Obsidian is optional, and Git is only used to install the package from source and by `source-history`). Install the package's Python dependencies (PyYAML and markdown-it-py) in the Python environment used by both clients; see the [README requirements](../README.md#requirements). Ensure `python3 --version` reports the supported version. If the
+Install Claude Code or Pi, Node.js 22.19 or newer and Python 3.12 or newer. In `obsidian-git` mode also install Git and Obsidian; `external` and `none` need neither (Obsidian is optional, and Git is only used to install the package from source and by `source-history`). Install the package's Python dependencies (PyYAML and markdown-it-py) in the Python environment used by both clients; see the [README requirements](../README.md#requirements). Ensure `python3 --version` reports the supported version. If the
 launcher cannot start that interpreter, activate the environment or set
-`PYTHON=/path/to/python3.14`.
+`PYTHON=/path/to/python3.12`.
+
+### Which Python runs
+
+The CLI, the MCP server, the Claude hook, Pi and Pi Roam choose the interpreter
+in this order:
+
+1. a non-blank `PYTHON` environment variable;
+2. the integration config's top-level `python`, an absolute path;
+3. `python3` from `PATH`.
+
+The order holds for `doctor` and `connect` too. A launcher or hook passes its
+choice on to child processes in `PYTHON` and names it in `OSB_CHOSEN_PYTHON`, so
+it is not mistaken for your own.
+
+Without a saved path, a project's virtual environment can put a `python3`
+without PyYAML first on `PATH`; page checks then report a Python environment
+problem. Save an interpreter to avoid that: `setup --configure`
+([below](#4-preview-the-configuration-profile)) writes `python` into the config.
+The default is the saved path, else the interpreter running setup; `--python
+PATH` chooses another. It must be Python 3.12 or newer and import `yaml`. The
+path is saved as given, with symlinks unresolved, so a virtual environment's
+`python` stays that environment. Scaffold-only setup never adds the key.
+
+A saved interpreter that is missing, cannot do the work or does not answer in a
+few seconds (the hook waits 3, Pi 5, the launcher 10) is never replaced silently.
+Page writes are refused with an error that names it and the repair command, and
+`doctor` reports `saved-python-unusable`. `doctor`, `setup` and `--help` then run
+on `PYTHON` or `python3`. While `PYTHON` names a working interpreter, `doctor`
+reports the broken saved path as a note only: your shell is not affected, but
+clients without `PYTHON` are still refused.
+
+A repair changes the config bytes, and an unfinished reviewed batch is bound to
+them, so recover it first. `doctor` run without `PYTHON` lists the command
+(`PYTHON=<good> ... batch-recover`) before the repair, and the setup preview
+warns about it. After the change, that batch no longer recovers until the old
+config bytes are restored.
+
+Then preview the repair:
+
+```sh
+obsidian-second-brain setup --vault "$VAULT" --configure --python "$(command -v python3)"
+```
+
+Ordinary code writes go on as long as `python3` from `PATH` (standard library
+only) can tell that the target is not a wiki page; if nothing can, the write is
+refused. An interpreter named by `PYTHON` is used as is.
 
 Setup runs through the package CLI's `setup` command. The examples use the
 `obsidian-second-brain` bin; plugin installation does not necessarily put it on
@@ -259,11 +499,12 @@ actions after the step (never executed). Failures report `stale-plan` or
 `OBSIDIAN_VAULT_PATH` selection. The lower-level
 `python3 "$PLUGIN_DIR/scripts/bootstrap-vault.py"` remains supported: with the
 same `--vault`, `--configure`, and `--apply --confirm` arguments (it has no
-`--json`) and the same `OBSIDIAN_AGENT_CONFIG`, it produces identical plans and
-hashes.
+`--json` or `--profile`) and the same `OBSIDIAN_AGENT_CONFIG` or
+`OBSIDIAN_AGENT_PROFILE`, it produces identical plans and hashes.
 
-Keep the variables in the same shell. Set `OBSIDIAN_AGENT_CONFIG` before preview
-if selecting a non-default integration config. Do not guess or retarget a
+Keep the variables in the same shell. To select a non-default integration config,
+set `OBSIDIAN_AGENT_CONFIG` before preview or use a
+[profile](#named-vault-profiles). Do not guess or retarget a
 config that points to a different vault.
 
 ## 2. Scaffold a new wiki
@@ -358,13 +599,21 @@ changes. An open Obsidian instance can rewrite settings; re-preview if inputs
 change. Setup does not implicitly pause/reload the app or run commit/pull/push.
 A repeated completed configuration preview should propose no changes.
 
+The preview also shows the interpreter it saves as `python`
+([which Python runs](#which-python-runs)); the plan hash covers it, and the
+printed apply command names it with `--python`. Adding or changing it changes the
+config bytes, so finish or recover any unfinished reviewed batch first; the
+preview warns when one is unfinished.
+
 ### Selected config and repair
 
 The default config is `~/.config/obsidian-second-brain/properties.json`.
-`OBSIDIAN_AGENT_CONFIG` selects another path; `OBSIDIAN_VAULT_PATH` is an
+`OBSIDIAN_AGENT_CONFIG` selects another path, and a
+[profile](#named-vault-profiles) selects one by name; `OBSIDIAN_VAULT_PATH` is an
 invocation override. Runtime paths may be absolute, and a leading `~` or `~/`
 in `vaultPath` or `OBSIDIAN_VAULT_PATH` expands to the home directory; internal
-authored links remain portable.
+authored links remain portable. `python` must be an absolute path or `null`
+(no `~`).
 
 Null/missing vault selection requires an explicit choice. A config targeting
 another vault is preserved, not silently retargeted. For malformed JSON or
@@ -382,10 +631,28 @@ Before upgrading from 3.x, finish or recover any pending lifecycle work and
 reviewed batches with that release. A batch's approval binds the exact config
 bytes, so changing the config can prevent recovery of an unfinished batch.
 Use doctor to confirm there are no unfinished or unreadable journals and no
-pending lifecycle work before editing the config. Then review and remove
-`features.autoCommit` and `features.toc` before installing the new package.
-These keys are rejected by name, even if set to `null`. Preserve all unrelated
-settings, including any active `pi` configuration.
+pending lifecycle work. Then install the new package.
+
+It rejects `features.autoCommit` and `features.toc` by name, even if set to
+`null`, and wiki writes are refused until they are gone. The error names the
+command that previews their removal, for the same vault and config:
+
+```bash
+OBSIDIAN_AGENT_CONFIG=<config> <python> <package>/scripts/obsidian-second-brain.py \
+  setup --vault <vault> --configure
+```
+
+Review the preview, then run the same command with `--apply --confirm
+<planHash>`. Setup removes only these two keys, besides any other change that
+`--configure` lists in the preview, and preserves all unrelated settings,
+including any active `pi` configuration. It refuses while a page batch or a
+lifecycle update is unfinished or a retrieval retry is pending, also in the
+`OBSIDIAN_VAULT_PATH` vault when that is set. For a retry alone it prints the
+`build` command that clears it. If this release started the unfinished work
+before the keys were added to the config, restoring the exact config it was
+started with lets it finish. Only this reviewed setup removes the keys: hooks,
+`doctor` and other commands never edit the config. For a symlinked config the
+command names the target file, because setup refuses a symlinked config path.
 
 ## 5. Use the wiki from the source workspace
 
@@ -469,7 +736,9 @@ or Pi's loaded skill path, without relying on caller cwd or guessing an npm cach
 The bin on `PATH` is a manual convenience and may be a different installed
 version than the loaded plugin or extension; agents always use the
 package-relative launcher.
-Both routes resolve the selected vault consistently with the integration.
+Both routes resolve the selected vault consistently with the integration. A
+command refuses an option it does not read, before it reads the config, vault or
+state.
 Search reports structured results, fallback, and freshness without rebuilding
 an index. Doctor reports
 configuration, dependency, vault, cache-exclusion, lifecycle, and retrieval
@@ -692,7 +961,7 @@ cache exclusions, lifecycle state, and retrieval details now live at
   config makes `reviewedWrites` and `sourceChecks` unavailable because the
   write commands and `source-check` refuse it (conservatively including
   `source-history`); reads and `evidence-report` do not consult it.
-- `readiness.stages` is ordered: `package` (Python, required PyYAML; optional `markdownItPy`/`git`; installed root and
+- `readiness.stages` is ordered: `package` (a usable saved `python`, Python, required PyYAML; optional `markdownItPy`/`git`; installed root and
   version), `vaultSelected` (with `source`: `config` or `override`),
   `scaffold` (`wiki/` and `wiki/index.md`), `workflow` (in setup order, for
   `obsidian-git`: Obsidian Git manifest/enabled list, which configuration apply
@@ -709,15 +978,20 @@ cache exclusions, lifecycle state, and retrieval details now live at
   open or syncing, and pending content or a stale cache is not a sync failure.
 - `readiness.nextActions` holds at most three suggestions with a fixed
   `code`, `summary`, `doc`, and `argv` (or `null` for manual steps), plus
-  `mutates`, `requiresReview`, `manual`, and an `env` binding the selected
-  `OBSIDIAN_AGENT_CONFIG` for setup previews. Commands use the running
+  `mutates`, `requiresReview`, `manual`, and an `env` that selects the same
+  config for a printed command (`OBSIDIAN_AGENT_CONFIG`, plus
+  `OBSIDIAN_AGENT_PROFILE` while a profile is selected; `build` carries them only
+  then). Commands use the running
   interpreter and this package's absolute root, never a bin on `PATH`.
   Suggestions are limited to scaffold/configuration previews (`setup` and
-  `setup --configure`; for a missing config the preview carries
+  `setup --configure`, including the [saved Python](#which-python-runs) repair
+  and an unfinished [switch back](#switching-back-to-obsidian-git); for a missing config the preview carries
   `--sync-owner obsidian-git` only when the vault is a Git worktree root with a ready
   Obsidian Git plugin, otherwise it is a `manual` action whose argv ends at
   `--sync-owner` with the options in `choices`), the explicit BM25
-  `build`, and a manual `requirements.txt` install. When the selected config
+  `build`, a manual `requirements.txt` install, and, before a saved Python
+  repair, `batch-recover` of an unfinished reviewed batch (its `env` also sets
+  `PYTHON`). An unusable selected profile gets a manual step. When the selected config
   is invalid or selects another vault, or the config path, `wiki`, or `.obsidian`
   is a symlink or not a directory, or Git is not installed, setup previews
   would be refused, so the matching review/repair
@@ -825,7 +1099,7 @@ than a new command.
 ```sh
 V=/absolute/path/to/vault
 obsidian-second-brain okf-upgrade --vault "$V" --to 0.3 [--json]            # read-only report
-obsidian-second-brain okf-upgrade --vault "$V" --to 0.3 --plan [--mapping m.json] [--steps status,sources,timestamps] [--assume-offset Z]
+obsidian-second-brain okf-upgrade --vault "$V" --to 0.3 --plan [--mapping m.json] [--steps status,sources,timestamps] [--assume-offset=Z]
 obsidian-second-brain okf-upgrade --vault "$V" --to 0.3 <same arguments> --apply --confirm <planHash>
 obsidian-second-brain okf-upgrade --vault "$V" --to 0.3 --recover --confirm <planHash>
 ```
@@ -863,6 +1137,13 @@ obsidian-second-brain okf-upgrade --vault "$V" --to 0.3 --recover --confirm <pla
 - **Recover** resumes an interrupted apply by the same `planHash` (the engine
   recovers by batch ID; the journal maps the hash to it). Doctor lists an
   unfinished batch as `cliOnly`.
+- **Printed commands**: the `Apply:` line of a plan and the `recover with:` hint
+  of an interrupted or unfinished apply are shell-quoted for a POSIX shell and
+  name the absolute `--vault` and `--config`, so another directory or
+  `OBSIDIAN_AGENT_CONFIG` selects the same files. A recover hint names the
+  config the batch was approved with. Repeating an interrupted apply prints it
+  too, even when the mapping file is gone. Once a rollback has started, the hint
+  names `batch-rollback` instead, because recovery is then refused.
 - **Re-plan** after a successful apply is empty: every step is idempotent.
 
 Steps (`--steps`, default `status,sources,timestamps`; `x-keys`, `legacy-updated` and `version` are
@@ -872,7 +1153,7 @@ always explicit). For the standalone reviewed correction workflow, see [frontmat
 |---|---|---|
 | `status` | `status` to one of `draft`, `stable`, `deprecated` from the mapping; the original value is kept under `keepOriginalAs` | values without a mapping (they stop the plan); `superseded` pages without a `supersededBy` entry |
 | `sources` | each legacy string or scalar entry becomes `{ resource, title }` | pages with an entry that is plain text, a dead link, or in a flow-style list (the whole page is skipped); mappings without `resource` (never synthesized) |
-| `timestamps` | appends `--assume-offset` (`Z` or `±hh:mm`) to date-times without an offset; date-only values stay | every naive value, while `--assume-offset` is absent |
+| `timestamps` | appends `--assume-offset=<offset>` (`Z` or `±hh:mm`; keep the `=`, which a negative offset needs) to date-times without an offset; date-only values stay | every naive value, while `--assume-offset` is absent |
 | `x-keys` | renames the top-level keys named in `renameKeys` to `x-osb-<name>` | keys already prefixed, OKF keys, nested keys |
 | `legacy-updated` | renames literal top-level `updated` to `last_updated`, preserving the value and surrounding text | pages with both keys, unsafe YAML or a nonliteral key; resolve by hand |
 | `version` | sets `okf_version: "0.3"` in the root `wiki/index.md`, the rest of its frontmatter byte for byte | refused until the bundle, as this plan would leave it, has no blocking count |
@@ -1336,6 +1617,12 @@ cleanly (log status `stopped`). A page being embedded is lost, but every page al
 published stays in `chunks.next.json` (or `chunks.json` for a first build), and a later
 run resumes from it.
 
+A manual build, the worker and the exclusion purge publish one at a time, under a lock on
+the retrieval directory (the one BM25 publication takes). Embedding runs outside it. A
+writer whose cache file was replaced since it read it is refused (`concurrent
+replacement`) instead of overwriting the newer one; rerun it. A writer waits at most 30 s
+for the lock, then fails; the lock of a process that died is released by the system.
+
 #### Model and profile migration
 
 When the configured model or profile differs from what `chunks.json` was built for,
@@ -1374,8 +1661,9 @@ The plugin also starts the read-only MCP server from its own install root
 so Claude lists `wiki_search`, `wiki_catalog`, `wiki_outline`, `wiki_read`, and `wiki_doctor`
 (as `mcp__plugin_obsidian-second-brain_obsidian-wiki__*`) without configuration,
 and the wiki skills and `wiki-vault` agent prefer them. It reads the same
-`OBSIDIAN_AGENT_CONFIG`/`OBSIDIAN_VAULT_PATH` selection and `PYTHON` (default
-`python3`) as the rest of the package, so no extra setting is needed. Toggle the
+config and vault [selection](#selected-config-and-repair) and
+[Python choice](#which-python-runs) as the rest of the package, so no extra
+setting is needed. Toggle the
 server off in `/mcp` if you do not want it; the skills then use the CLI procedure
 above. It adds no write tools: page changes still use Claude's file tools with
 the lifecycle hooks.
@@ -1410,7 +1698,8 @@ passes the resolved vault/config to the specialist, and explicitly requests
 the entry point then waits for its completion notification, and a write's
 finalization completes at the parent session's Stop.
 The specialist verifies the selection before reading or writing; config discovery
-must honor `OBSIDIAN_AGENT_CONFIG` rather than opening the default path by hand.
+must honor a selected profile or `OBSIDIAN_AGENT_CONFIG` rather than opening the
+default path by hand.
 Pending work still defers while background tasks or session crons run; the hooks
 do not infer abandonment or recover another writer. With no content or retrieval
 obligation, that background-task check is read-only and does not block Stop.
@@ -1548,11 +1837,13 @@ Keep one wiki writer; multiple read-only agents can consult the vault concurrent
 
 | Symptom | Check |
 | --- | --- |
+| `saved-python-unusable`, "Saved Python … wiki writes are refused" | The saved interpreter was removed or lost PyYAML; see [Which Python runs](#which-python-runs). |
+| "Python environment problem" | The interpreter that ran cannot import `yaml`; the page was not judged. Save one that can with `setup --configure`, or set `PYTHON`. |
 | Missing/ambiguous vault | Inspect the selected config and invocation override; do not create a wiki in caller cwd. |
 | Configuration apply refuses plugin readiness | `obsidian-git` mode: install/enable the supported Obsidian Git version, then preview again. Scaffold creation can precede this. |
 | `sync-owner-required`, `filesystem-probe-failed`, `state-layout-*` | `sync.owner` setup and agreement problems; see [Choosing a sync owner](#choosing-a-sync-owner). |
 | Existing index/log conflict | Preserve the reported file; review ownership/content before any migration. |
-| Invalid integration config | Use the exact, approved selected-config repair; unrelated repository work remains independent. |
+| Invalid integration config | Use the exact, approved selected-config repair (removed 3.x keys: only the reviewed setup the error names); unrelated repository work remains independent. |
 | Pending batch does not finalize | Repair/remove its invalid changed pages and retry; do not edit the log/index directly. |
 | Exclusion diagnostic | `obsidian-git` mode: check effective ignores and already-tracked state; review fixes before applying. |
 | Search misses a recent page | Ensure its batch finalized; explicitly rebuild if needed, or use generated navigation. |

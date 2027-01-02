@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -113,6 +114,14 @@ class ConflictCopyTests(Base):
         self.assertEqual(found["entries"], ["wiki/Upper (1).MD", "wiki/notes (1).md", "wiki/notes (12).md", "wiki/sub/deep (2).md"])
         self.assertEqual((found["count"], found["truncated"]), (4, False))
 
+    def test_base_and_copy_match_across_unicode_normalization_and_keep_their_spelling(self):
+        self.page("Cafe\u0301.md")  # NFD base, NFC copy
+        self.page("Caf\u00e9 (1).md")
+        self.page("R\u00e9sum\u00e9.md")  # NFC base, NFD copy
+        self.page("Re\u0301sume\u0301 (2).md")
+        self.assertEqual(DH.conflict_copies(self.vault)["entries"],
+                         ["wiki/Caf\u00e9 (1).md", "wiki/Re\u0301sume\u0301 (2).md"])
+
     def test_a_plain_page_name_and_an_empty_wiki_are_not_conflicts(self):
         self.assertEqual(DH.conflict_copies(self.vault)["entries"], [])
         self.page("page.md")
@@ -159,6 +168,31 @@ class ConflictCopyTests(Base):
                          ["wiki/sub/q (4).md", "wiki/x (1).md"])
         with mock.patch.object(DH.bm25_sources, "scan", side_effect=AssertionError("no directory walk")):
             self.assertEqual(DH.conflict_copy_pages(self.vault, ["wiki/x (1).md"]), ["wiki/x (1).md"])
+
+    def test_lifecycle_commands_run_without_the_middleware_folder(self):
+        package = self.root / "package"
+        shutil.copytree(Path(DH.__file__).parent, package / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        self.page("x.md")
+        result = subprocess.run([sys.executable, str(package / "scripts/wiki_lifecycle.py"), "pending", "--vault", str(self.vault)],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "clean"), result.stderr)
+
+    def test_conflict_copy_pages_match_like_the_full_scan_on_an_exact_spelling_filesystem(self):
+        self.page("Cafe\u0301.md")  # NFD base, NFC copy
+        self.page("Caf\u00e9 (1).md")
+        self.page("Upper.md")
+        self.page("upper (1).md")
+        real = os.lstat
+
+        def exact(path, *args, **kwargs):  # Linux resolves neither spelling to the other; macOS does
+            if Path(path).name not in os.listdir(Path(path).parent):
+                raise FileNotFoundError(path)
+            return real(path, *args, **kwargs)
+
+        copies = ["wiki/Caf\u00e9 (1).md", "wiki/upper (1).md"]
+        with mock.patch.object(DH.os, "lstat", exact):
+            self.assertEqual(DH.conflict_copy_pages(self.vault, copies), copies)
+        self.assertEqual(DH.conflict_copies(self.vault)["entries"], copies)
 
 
 class OnlineOnlyTests(Base):

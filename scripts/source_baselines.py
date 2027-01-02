@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import errno
 import hashlib
-import json
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -377,8 +376,7 @@ def _ledger_records(vault: Path) -> dict[str, tuple[dict[str, Any], bytes]]:
     records: dict[str, tuple[dict[str, Any], bytes]] = {}
     for name, raw in batch._ledger_files(vault).items():
         try:
-            value = json.loads(raw)
-            _LEDGER.validate_record(value, expected_id=name[:-5], check_source_identity=False)
+            value = _LEDGER.decode_record(raw, name[:-5], check_source_identity=False)
             if _LEDGER.record_path(value).rsplit("/", 1)[-1] != name:
                 raise ValueError("record path does not match canonical filename")
         except (ValueError, TypeError) as exc:

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Shared Claude/pi lifecycle for the configured Obsidian wiki vault.
 set -uo pipefail
-python=${PYTHON:-python3}
 # Claude events and the hook's Python subprocess protocols are UTF-8.
 export PYTHONIOENCODING=utf-8
 
@@ -21,6 +20,67 @@ snapshot_file() {
 script_root=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 properties=${OBSIDIAN_AGENT_CONFIG:-$HOME/.config/obsidian-second-brain/properties.json}
 explicit_override=${OBSIDIAN_VAULT_PATH:-}
+blank='^[[:space:]]*$'
+# A selected profile names its own file, which the saved Python is read from too; config_contract.py owns the rule
+# and refuses what disagrees with it. A value that is not a profile name names no file.
+selection_prefix= # names the profile in printed commands
+invalid_profile=
+select_profile() {
+  local LC_ALL=C name='^[a-z0-9][a-z0-9_-]{0,63}$'
+  if [[ ! $1 =~ $name ]]; then properties=/dev/null invalid_profile=1; return; fi
+  selection_prefix="OBSIDIAN_AGENT_PROFILE=$1 "
+  case $1 in
+  default) properties=$HOME/.config/obsidian-second-brain/properties.json ;;
+  *) properties=$HOME/.config/obsidian-second-brain/profiles/$1.json ;;
+  esac
+}
+[[ ${OBSIDIAN_AGENT_PROFILE:-} =~ $blank ]] || select_profile "$OBSIDIAN_AGENT_PROFILE"
+
+# The interpreter: an explicit PYTHON, then the config's saved `python`, then python3 from PATH. Bash cannot read
+# JSON, so the line setup writes is only where to start; the config step below takes the value Python parsed.
+python=python3
+saved_python=
+python_problem= # why page writes cannot go through the saved interpreter
+# Select the saved interpreter ($1, "" for none). One that cannot run leaves python3 from PATH, which is enough
+# to tell a wiki page from other files.
+use_saved_python() {
+  saved_python=$1 python=python3 python_problem=
+  [ -n "$1" ] || return 0
+  if [ -f "$1" ] && [ -x "$1" ]; then python=$1; else python_problem='is missing or is not executable'; fi
+}
+# A launcher or this hook hands its choice to children in PYTHON and names it in OSB_CHOSEN_PYTHON, so that only
+# another value counts as the user's own.
+explicit_python=0
+if [[ ! ${PYTHON:-} =~ $blank ]] && [ "$PYTHON" != "${OSB_CHOSEN_PYTHON:-}" ]; then
+  python=$PYTHON explicit_python=1
+else
+  candidate=
+  selected=$properties
+  case $selected in '~' | '~/'*) selected=$HOME${selected#'~'} ;; esac
+  pattern='^[[:space:]]*"python":[[:space:]]*"(/[^"\]*)",?[[:space:]]*$'
+  if [ -f "$selected" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      if [[ $line =~ $pattern ]]; then candidate=${BASH_REMATCH[1]}; fi
+    done <"$selected"
+  fi
+  use_saved_python "$candidate"
+fi
+hand_on_python() { # every child below is one of this package's Python programs
+  export PYTHON="$python"
+  if [ "$explicit_python" = 1 ]; then unset OSB_CHOSEN_PYTHON; else export OSB_CHOSEN_PYTHON="$python"; fi
+}
+hand_on_python
+# The saved interpreter failed: go on with python3 from PATH. Fails where the saved one was not in use.
+drop_saved_python() {
+  [ "$explicit_python" = 0 ] && [ "$python" != python3 ] || return 1
+  python=python3 python_problem='failed or did not answer'
+  hand_on_python
+}
+
+python_refusal() {
+  printf 'Saved Python %s %s; wiki writes are refused. If a reviewed batch is unfinished, recover it first (`doctor` lists the step). Preview the repair, then run the command it prints: %sOBSIDIAN_AGENT_CONFIG=%q node %q setup --vault %q --configure --python "$(command -v python3)"' \
+    "$saved_python" "$python_problem" "$selection_prefix" "$properties" "$script_root/scripts/obsidian-second-brain.mjs" "${vault:-<vault>}"
+}
 
 # Claude SubagentStart: give a specialist started with a wiki-save-handoff line the messages it names. Reads the
 # session transcript only, so it needs no vault or configuration.
@@ -28,8 +88,28 @@ if [ "$cmd" = save-handoff ]; then
   PYTHONDONTWRITEBYTECODE=1 exec "$python" "$script_root/scripts/save_handoff.py" claude
 fi
 
+# Run an interpreter that may never exit: after 3 s its whole process group is killed, well inside the smallest
+# hooks.json timeout. Job control gives each job a group of its own; the caller's stdin is kept.
+bounded() (
+  set -m
+  PYTHONDONTWRITEBYTECODE=1 "$@" <&3 3<&- &
+  job=$!
+  (sleep 3; kill -9 -- "-$job") </dev/null >/dev/null 2>&1 3<&- &
+  watchdog=$!
+  wait "$job" 2>/dev/null
+  status=$?
+  kill -9 -- "-$watchdog" 2>/dev/null
+  wait "$watchdog" 2>/dev/null
+  exit "$status"
+) 3<&0
+
+# Only the saved interpreter is bounded: it is the one a config can point at anything.
 hook_json() {
-  PYTHONDONTWRITEBYTECODE=1 "$python" "$script_root/scripts/hook_json.py" "$@"
+  if [ "$python" = "$saved_python" ]; then
+    bounded "$python" "$script_root/scripts/hook_json.py" "$@"
+  else
+    PYTHONDONTWRITEBYTECODE=1 "$python" "$script_root/scripts/hook_json.py" "$@"
+  fi
 }
 
 # A fixed number of NUL-delimited values preserves spaces, tabs and newlines
@@ -64,7 +144,8 @@ want_warning=0
 want_snapshot=0
 bash_snapshot_owner=
 if [ "$cmd" = bash-pre ]; then
-  read_hook_fields 5 < <(hook_json bash-pre "$properties" "$explicit_override" 2>/dev/null) || exit 0
+  read_bash_pre() { read_hook_fields 5 < <(hook_json bash-pre "$properties" "$explicit_override" 2>/dev/null); }
+  read_bash_pre || { drop_saved_python && read_bash_pre; } || exit 0
   bash_session=${fields[0]}
   guess=${fields[1]}
   bash_command=${fields[2]}
@@ -82,11 +163,37 @@ canonical_dir() {
   (cd -P -- "$1" 2>/dev/null && pwd -P)
 }
 
-read_hook_fields 12 < <(hook_json config "$properties") || exit 2
+# 12 fields, and 2 more when the config names an interpreter.
+# stdin belongs to the event, which the config step does not read.
+read_config() { read_hook_fields 14 < <(hook_json config "$properties" </dev/null) || [ "${#fields[@]}" -eq 12 ]; }
+# $python did not run: go on with python3 from PATH where it was the saved one, else refuse.
+read_config_without_saved_python() {
+  drop_saved_python || exit 2
+  read_config || { python_refusal >&2; exit 2; }
+}
+if ! read_config; then
+  [ -z "$python_problem" ] || python_refusal >&2
+  read_config_without_saved_python
+fi
+if [ "$explicit_python" = 0 ]; then
+  if [ "${fields[12]:-}" != "$saved_python" ]; then
+    use_saved_python "${fields[12]:-}"
+    hand_on_python
+    [ "$python" = python3 ] || read_config || read_config_without_saved_python
+  fi
+  if [ "$python" = "$saved_python" ] && [ -n "${fields[13]:-}" ]; then
+    python_problem=${fields[13]} python=python3
+    hand_on_python
+  fi
+fi
 properties=${fields[0]}
 # hook_json.py trims the override and treats a blank one as unset: bash whitespace depends on the caller's locale.
 OBSIDIAN_VAULT_PATH=${fields[1]}
 config_error=${fields[2]}
+# Python's blank is wider than bash's (a non-breaking space): a value this hook refused must still be reported.
+if [ -n "$invalid_profile" ] && [ "${config_error#profile-}" = "$config_error" ]; then
+  config_error='profile-invalid: OBSIDIAN_AGENT_PROFILE is not a profile name'
+fi
 guard_flag=${fields[3]}
 retrieval_refresh=${fields[4]}
 recall_enabled=${fields[5]}
@@ -102,6 +209,17 @@ sync_owner=${fields[10]}
 # The --sync-owner of the reviewed setup that clears a state-layout-missing/-unexpected disagreement (else empty).
 state_fix_owner=${fields[11]}
 [ -z "$config_error" ] || echo "wiki lifecycle: $config_error; retaining explicit vault boundary" >&2
+# Removed 3.x keys are deleted only by the reviewed setup the error names, which first checks for unfinished work;
+# every other invalid config is repaired by an approved edit of the selected file.
+config_remedy='only the selected config file may be repaired before wiki writes'
+removed_key_hint=
+case "$config_error" in
+*'preview its removal with:'*)
+  removed_key_hint="Do not edit $properties by hand. Run the preview command in the error, show the user its changes, and apply it with \`--apply --confirm <planHash>\` only after they approve."
+  config_remedy=$removed_key_hint
+  ;;
+profile-*) config_remedy='fix the profile selection or the selected profile file before wiki writes' ;;
+esac
 
 feature_enabled() {
   [ -z "$config_error" ] || return 1
@@ -121,10 +239,20 @@ if [ "$cmd" = prewrite ] && [ -n "$config_error" ] && [ "${config_error#state-la
   case ${fields[0]} in Edit | MultiEdit | NotebookEdit | Write) ;; '') exit 2 ;; *) exit 0 ;; esac
   [ -n "${fields[1]}" ] || exit 2
   hook_json unknown-vault-write "$properties" "${fields[1]}" "$(pwd -P)" \
-    || hook_json deny "Obsidian configuration is invalid ($config_error); only the selected config file may be repaired before wiki writes"
+    || hook_json deny "Obsidian configuration is invalid ($config_error); $config_remedy"
   exit 0
 fi
-vault=$(canonical_dir "${OBSIDIAN_VAULT_PATH:-}") || exit 0
+# A refused profile selection is said at session start, which then shows no vault.
+if [ "$cmd" = start ] && [ "${config_error#profile-}" != "$config_error" ]; then
+  printf 'Obsidian integration configuration needs repair: %s\n' "$config_error"
+  printf 'Stop wiki writes. %s; do not use another profile or config instead.\n' "${removed_key_hint:-Fix the profile selection or the selected profile file}"
+  exit 0
+fi
+vault=$(canonical_dir "${OBSIDIAN_VAULT_PATH:-}") || {
+  # A refused profile selection may name no vault. What ends or finalizes a write still reports it below.
+  [ "${config_error#profile-}" != "$config_error" ] || exit 0
+  case $cmd in postwrite | finalize | stop) vault= ;; *) exit 0 ;; esac
+}
 invocation_cwd=$(pwd -P)
 
 # A sync.owner that disagrees with the vault's state layout (state-layout-*) is not repaired by editing the
@@ -135,11 +263,14 @@ state_repair_hint=
 case "$config_error" in
 state-layout-*)
   state_layout_error=1
-  doctor_cmd=$(printf 'OBSIDIAN_AGENT_CONFIG=%q %q %q doctor --vault %q' "$properties" "$python" "$script_root/scripts/obsidian-second-brain.py" "$vault")
+  doctor_cmd=$(printf '%sOBSIDIAN_AGENT_CONFIG=%q %q %q doctor --vault %q' "$selection_prefix" "$properties" "$python" "$script_root/scripts/obsidian-second-brain.py" "$vault")
   state_repair_hint="do not edit the integration config or remove sync.owner to clear it; run \`$doctor_cmd\` and follow its reviewed next action"
   if [ -n "$state_fix_owner" ]; then
-    setup_cmd=$(printf 'OBSIDIAN_AGENT_CONFIG=%q %q %q setup --vault %q --configure --sync-owner %q' "$properties" "$python" "$script_root/scripts/obsidian-second-brain.py" "$vault" "$state_fix_owner")
+    setup_cmd=$(printf '%sOBSIDIAN_AGENT_CONFIG=%q %q %q setup --vault %q --configure --sync-owner %q' "$selection_prefix" "$properties" "$python" "$script_root/scripts/obsidian-second-brain.py" "$vault" "$state_fix_owner")
     state_repair_hint="$state_repair_hint (setup preview: \`$setup_cmd\`; apply only its reviewed plan hash)"
+    if [ "$state_fix_owner" = obsidian-git ]; then
+      state_repair_hint="$state_repair_hint. That preview completes the switch back to obsidian-git; to stay on the owner the marker records instead, preview with --sync-owner external or none"
+    fi
   else
     state_repair_hint="$state_repair_hint (inspect the state directory and marker the error names; nothing there is changed or deleted automatically)"
   fi
@@ -182,8 +313,16 @@ try:
     inside = os.path.commonpath([os.path.join(vault, "wiki"), target]) == os.path.join(vault, "wiki")
 except ValueError:
     inside = False
-raise SystemExit(0 if inside else 1)
+raise SystemExit(0 if inside else 3)
 PY
+}
+
+# Under a broken saved Python only: whether a write is certainly outside the selected wiki/. A python3 that cannot
+# tell, and a spelling the guard refuses (another case, a symlink), count as wiki writes.
+outside_wiki() {
+  local status=0
+  is_selected_wiki_target "$1" || status=$?
+  [ "$status" = 3 ] && guard_path "$1" >/dev/null 2>&1
 }
 
 # Refuse likely secrets in text an agent file tool adds under the selected wiki/.
@@ -206,7 +345,9 @@ deny_prewrite() {
 }
 
 postwrite_hook_failure() {
-  hook_json context PostToolUse "Obsidian wiki write was not finalized: $1. The change is retained for repair; repair the page and retry finalization."
+  local next='repair the page'
+  case "$1" in 'Saved Python '* | *'Python environment problem'*) next='repair the Python environment' ;; esac
+  hook_json context PostToolUse "Obsidian wiki write was not finalized: $1. The change is retained for repair; $next and retry finalization."
 }
 
 stop_hook_failure() {
@@ -224,7 +365,7 @@ stop_hook_response() {
 # Session-start self-heal of the derived BM25 cache (features.retrievalRefresh,
 # default on). Bounded, local, and silent: a failure only leaves the index stale.
 heal_retrieval() {
-  [ -z "$config_error" ] || return 0
+  [ -z "$config_error$python_problem" ] || return 0
   feature_enabled retrievalRefresh || return 0
   "$python" "$script_root/scripts/wiki_lifecycle.py" heal --vault "$vault" --config "$properties" \
     --retrieval-script "$script_root/scripts/bm25-index.py" --timeout 4 >/dev/null 2>&1 || true
@@ -235,7 +376,7 @@ heal_retrieval() {
 # (scripts/semantic_refresh.py start spawns a low-priority worker in its own session and returns), has no
 # stdio tied to the hook and is never waited for, so it cannot block the hook; a failure is silent.
 start_semantic_refresh() {
-  [ -z "$config_error" ] || return 0
+  [ -z "$config_error$python_problem" ] || return 0
   [ "$semantic_refresh" = true ] || return 0
   ("$python" "$script_root/scripts/semantic_refresh.py" start --vault "$vault" --config "$properties" </dev/null >/dev/null 2>&1 &) || true
 }
@@ -261,11 +402,19 @@ discard_stale_snapshot() {
   "$python" "$script_root/scripts/wiki_lifecycle.py" snapshot-discard --vault "$vault" --owner "$1" ${config_args[@]+"${config_args[@]}"} >/dev/null 2>&1 || true
 }
 
+# Read-only and stdlib-only, so python3 from PATH answers it when the saved Python cannot finalize.
+nothing_pending() { "$python" "$script_root/scripts/wiki_lifecycle.py" pending --vault "$vault" 2>/dev/null; }
+
 retrieval_pending_notice='Wiki content/navigation/log were published, but BM25 refresh is pending. A durable retrieval-only retry is retained; do not claim search freshness.'
 
 case "$cmd" in
 guard)
-  guard_path "${1:-}"
+  if [ -z "$python_problem" ]; then
+    guard_path "${1:-}"
+  elif ! outside_wiki "${1:-}"; then
+    python_refusal >&2
+    exit 1
+  fi
   ;;
 
 secret-check)
@@ -297,10 +446,19 @@ PY
       if [ "$state_layout_error" = 1 ]; then
         deny_prewrite "Obsidian state layout disagrees with sync.owner ($config_error); wiki writes are refused: $state_repair_hint"
       else
-        deny_prewrite "Obsidian configuration is invalid ($config_error); only the selected config file may be repaired before wiki writes"
+        deny_prewrite "Obsidian configuration is invalid ($config_error); $config_remedy"
       fi
       exit 0
     fi
+    # A refused profile also keeps refusing every other vault's wiki: the selection itself is in doubt.
+    if [ "${config_error#profile-}" != "$config_error" ] && ! hook_json unknown-vault-write "$properties" "$raw" "$invocation_cwd"; then
+      deny_prewrite "Obsidian configuration is invalid ($config_error); $config_remedy"
+      exit 0
+    fi
+  fi
+  if [ -n "$python_problem" ]; then
+    outside_wiki "$raw" || deny_prewrite "$(python_refusal)"
+    exit 0
   fi
   if [ "$guard_enabled" = 1 ] && ! reason=$(guard_path "$raw" 2>&1); then
     deny_prewrite "$reason"
@@ -336,6 +494,8 @@ start)
     printf 'Obsidian integration configuration needs repair: %s\n' "$config_error"
     if [ "$state_layout_error" = 1 ]; then
       printf 'Stop wiki writes. The vault state layout and sync.owner disagree: %s.\n' "$state_repair_hint"
+    elif [ -n "$removed_key_hint" ]; then
+      printf 'Stop wiki writes. %s\n' "$removed_key_hint"
     else
       printf 'Stop wiki writes. Propose the exact minimal change to the selected integration config, preserve unrelated fields, and obtain explicit approval for those changes. Edit only that config; revalidate it in this session before resuming. Do not reset settings.\n'
     fi
@@ -346,7 +506,15 @@ start)
   *) sync_tail='Obsidian Git-owned' ;;
   esac
   printf 'Configured Obsidian wiki: %s/wiki (OKF v0.3; writes are guarded and validated; sync is %s).\n' "$vault" "$sync_tail"
-  printf 'Selected Obsidian integration config: %s (OBSIDIAN_AGENT_CONFIG selects this file; OBSIDIAN_VAULT_PATH overrides vaultPath).\n' "$properties"
+  if [ -n "$selection_prefix" ]; then
+    printf 'Selected Obsidian integration config: %s (profile %s, selected by OBSIDIAN_AGENT_PROFILE).\n' "$properties" "$OBSIDIAN_AGENT_PROFILE"
+  else
+    printf 'Selected Obsidian integration config: %s (OBSIDIAN_AGENT_CONFIG selects this file; OBSIDIAN_VAULT_PATH overrides vaultPath).\n' "$properties"
+  fi
+  if [ -n "$python_problem" ]; then
+    printf 'Stop wiki writes. %s\n' "$(python_refusal)"
+    exit 0
+  fi
   "$python" "$script_root/scripts/wiki_lifecycle.py" diagnose --vault "$vault"
   heal_retrieval
   if [ "$no_recall_notice" = 0 ]; then recall_not_ready_notice; fi
@@ -354,15 +522,23 @@ start)
   ;;
 
 recall-notice)
+  if [ -n "$python_problem" ]; then
+    python_refusal
+    exit 0
+  fi
   heal_retrieval
   recall_not_ready_notice
   ;;
 
 bash-pre)
-  if [ "$want_snapshot" = 1 ] && [ -z "$config_error" ]; then
+  if [ "$want_snapshot" = 1 ] && [ -z "$config_error$python_problem" ]; then
     "$python" "$script_root/scripts/wiki_lifecycle.py" snapshot --vault "$vault" --config "$properties" --owner "$bash_snapshot_owner" >/dev/null 2>&1 || true
   fi
   [ "$want_warning" = 1 ] || exit 0
+  if [ -n "$python_problem" ]; then
+    hook_json context PreToolUse "$(python_refusal)"
+    exit 0
+  fi
   cwd=${bash_cwd:-$invocation_cwd}
   context=$(printf '%s' "$bash_command" | "$python" "$script_root/scripts/bash_wiki_warning.py" --vault "$vault" --cwd "$cwd") || exit 0
   [ -n "$context" ] || exit 0
@@ -378,9 +554,10 @@ snapshot | snapshot-discard | detect)
   [ -n "$owner" ] || { echo "usage: wiki-session.sh $cmd --owner OWNER" >&2; exit 2; }
   [ -z "$config_error" ] || exit 0
   case "$cmd" in
-  snapshot) "$python" "$script_root/scripts/wiki_lifecycle.py" snapshot --vault "$vault" --config "$properties" --owner "$owner" ;;
+  snapshot) [ -n "$python_problem" ] || "$python" "$script_root/scripts/wiki_lifecycle.py" snapshot --vault "$vault" --config "$properties" --owner "$owner" ;;
   snapshot-discard) discard_stale_snapshot "$owner" ;;
   detect)
+    [ -z "$python_problem" ] || { python_refusal >&2; exit 1; }
     mw=$(middleware_dir)
     detect_args=(detect --vault "$vault" --config "$properties" --middleware "$mw" --owner "$owner")
     feature_enabled retrievalRefresh && detect_args+=(--retrieval-script "$script_root/scripts/bm25-index.py")
@@ -392,7 +569,7 @@ snapshot | snapshot-discard | detect)
 recall)
   # Opt-in (features.autoRecall) read-only BM25 recall for Claude UserPromptSubmit
   # and Pi before_agent_start. Emits nothing unless enabled with fresh results.
-  [ -z "$config_error" ] || exit 0
+  [ -z "$config_error$python_problem" ] || exit 0
   # A new prompt starts a new run: an interrupted run (no Stop) left its snapshot, and the edits made
   # between runs must not be attributed to this one.
   [ -z "$recall_discard_owner" ] || discard_stale_snapshot "$recall_discard_owner"
@@ -410,6 +587,11 @@ prewrite-capture)
   [ -n "$raw" ] || exit 0
   shift
   if [ -n "$config_error" ]; then exit 0; fi
+  if [ -n "$python_problem" ]; then
+    outside_wiki "$raw" && exit 0
+    python_refusal >&2
+    exit 1
+  fi
   if ! guard_path "$raw" >/dev/null; then exit 0; fi
   "$python" "$script_root/scripts/wiki_lifecycle.py" capture --vault "$vault" --config "$properties" --cwd "$invocation_cwd" --path "$raw" "$@"
   ;;
@@ -458,6 +640,11 @@ postwrite)
     if is_selected_wiki_target "${requested[0]}"; then
       hook_failure "postwrite owner/tool identity unavailable; session stop must recover its own capture"
     fi
+    exit 0
+  fi
+  if [ -n "$python_problem" ]; then
+    for raw in "${requested[@]}"; do outside_wiki "$raw" || hook_failure "$(python_refusal)"; done
+    [ "$from_hook" = 1 ] || printf 'clean\n'
     exit 0
   fi
   mw=$(middleware_dir)
@@ -530,6 +717,18 @@ PY
     echo "wiki lifecycle: $config_error; pending wiki work is retained until config repair" >&2
     exit 1
   fi
+  if [ -n "$python_problem" ]; then
+    if [ "$(nothing_pending)" = clean ]; then
+      [ "$cmd" = finalize-read ] || printf 'clean\n'
+      exit 0
+    fi
+    if [ "$cmd" = finalize-read ]; then
+      deny_prewrite "$(python_refusal)"
+      exit 0
+    fi
+    python_refusal >&2
+    exit 1
+  fi
 
   mw=$(middleware_dir)
   retrieval=
@@ -571,6 +770,11 @@ stop)
   fi
   if [ -n "$config_error" ]; then
     if [ "$hook_invocation" = 1 ]; then
+      if [ -z "$vault" ]; then
+        # Without a vault nobody can tell whether this session wrote to the wiki: report, never block.
+        hook_json system "Obsidian wiki finalization is unavailable: $config_error. Any pending wiki changes are retained and were not finalized."
+        exit 0
+      fi
       stop_hook_response "$config_error"
       exit 0
     fi
@@ -585,6 +789,12 @@ stop)
       *) echo "wiki lifecycle: unknown stop argument: $1" >&2; exit 2 ;;
     esac
   done
+  if [ -n "$python_problem" ]; then
+    [ "$(nothing_pending)" != clean ] || exit 0
+    if [ "$hook_invocation" = 1 ]; then stop_hook_response "$(python_refusal)"; exit 0; fi
+    python_refusal >&2
+    exit 1
+  fi
   if [ -z "$owner" ]; then
     if [ "$background_active" = true ]; then
       # Observe only: do not recover a writer or retry retrieval while tasks run.

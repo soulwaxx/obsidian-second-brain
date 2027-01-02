@@ -1,0 +1,16 @@
+{
+  "comment": "The interpreter a config selects when PYTHON is unset, read alike by config_contract.py, the bash hook, the Node launcher and Pi. @SAVED@ and @OTHER@ are interpreters; @ESCAPED@ is @SAVED@ with a JSON escape in it. expected: saved, or path for python3 from PATH.",
+  "cases": [
+    { "name": "as setup writes it", "config": "{\n  \"vaultPath\": \"@VAULT@\",\n  \"python\": \"@SAVED@\"\n}\n", "expected": "saved" },
+    { "name": "one line", "config": "{\"vaultPath\":\"@VAULT@\",\"python\":\"@SAVED@\"}", "expected": "saved" },
+    { "name": "escaped characters", "config": "{\n  \"vaultPath\": \"@VAULT@\",\n  \"python\": \"@ESCAPED@\"\n}\n", "expected": "saved" },
+    { "name": "a nested key is not the saved one", "config": "{\n  \"vaultPath\": \"@VAULT@\",\n  \"notes\": {\n    \"python\": \"@OTHER@\"\n  }\n}\n", "expected": "path" },
+    { "name": "a nested key before the saved one", "config": "{\n  \"vaultPath\": \"@VAULT@\",\n  \"notes\": {\n    \"python\": \"@OTHER@\"\n  },\n  \"python\": \"@SAVED@\"\n}\n", "expected": "saved" },
+    { "name": "null", "config": "{\n  \"vaultPath\": \"@VAULT@\",\n  \"python\": null\n}\n", "expected": "path" },
+    { "name": "absent", "config": "{\n  \"vaultPath\": \"@VAULT@\"\n}\n", "expected": "path" },
+    { "name": "blank", "config": "{\n  \"vaultPath\": \"@VAULT@\",\n  \"python\": \"\"\n}\n", "expected": "path" },
+    { "name": "relative", "config": "{\n  \"vaultPath\": \"@VAULT@\",\n  \"python\": \"bin/python3\"\n}\n", "expected": "path" },
+    { "name": "not a string", "config": "{\n  \"vaultPath\": \"@VAULT@\",\n  \"python\": 3\n}\n", "expected": "path" },
+    { "name": "invalid JSON", "config": "{\n  \"python\": \"@SAVED@\",\n", "expected": "path" }
+  ]
+}

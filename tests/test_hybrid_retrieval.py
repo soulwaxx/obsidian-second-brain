@@ -426,28 +426,29 @@ class HybridRetrievalTests(unittest.TestCase):
     def test_localhost_resolution_consumes_the_connection_budget(self):
         endpoint = self.url.replace("127.0.0.1", "localhost")
         answers = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", self.server.server_port))]
-        finished = threading.Event()
+        release, finished = threading.Event(), threading.Event()
 
         def slow_resolve(*_args, **_kwargs):
             try:
-                time.sleep(0.12)
+                release.wait(10)
                 return answers
             finally:
                 finished.set()
 
         with patch("socket.getaddrinfo", side_effect=slow_resolve) as resolve, patch("socket.socket.connect") as connect:
             try:
-                started = time.monotonic()
                 why = {}
                 self.assertIsNone(CHUNKS.model_digest(endpoint, "fixture", timeout=0.01, why=why))
-                self.assertLess(time.monotonic() - started, 0.09)
+                # It gave up while the resolver was still blocked; a time limit would depend on the machine's load.
+                self.assertFalse(finished.is_set())
                 self.assertEqual(why["reason"], "timeout")
                 for _ in range(3):
                     self.assertIsNone(CHUNKS.model_digest(endpoint, "fixture", timeout=0.01))
                 resolve.assert_called_once()
                 connect.assert_not_called()
             finally:
-                self.assertTrue(finished.wait(1))
+                release.set()
+                self.assertTrue(finished.wait(10))
 
     @unittest.skipUnless(hasattr(signal, "setitimer"), "requires interval timers")
     def test_active_alarm_resolves_without_a_helper(self):
@@ -459,15 +460,20 @@ class HybridRetrievalTests(unittest.TestCase):
         def expire(_signum, _frame):
             raise AlarmExpired()
 
+        completed = []
+
+        def slow_resolve(*_args, **_kwargs):
+            time.sleep(10)
+            completed.append(True)
+
         previous = signal.signal(signal.SIGALRM, expire)
         try:
-            with patch("socket.getaddrinfo", side_effect=lambda *a, **kw: time.sleep(0.12)), \
+            with patch("socket.getaddrinfo", side_effect=slow_resolve), \
                     patch("threading.Thread.start", side_effect=AssertionError("helper started")):
                 signal.setitimer(signal.ITIMER_REAL, 0.01)
-                started = time.monotonic()
                 with self.assertRaises(AlarmExpired):
-                    loopback_url._resolve_localhost("localhost", 80, started + 1)
-                self.assertLess(time.monotonic() - started, 0.09)
+                    loopback_url._resolve_localhost("localhost", 80, time.monotonic() + 60)
+                self.assertEqual(completed, [])  # the alarm interrupted the lookup itself
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, previous)

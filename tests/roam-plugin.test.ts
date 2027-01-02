@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { after, afterEach, before, beforeEach, it } from "node:test";
+import { after, afterEach, before, beforeEach, it as test } from "node:test";
 import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/pi-roam/v1";
 import { stopConversation } from "@earendil-works/pi-roam/v1/worker/sessions";
 import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
@@ -27,6 +27,10 @@ const page = (name: string) => path.join(vault, "wiki", name);
 const select = (value: object | null) => (value ? fs.writeFileSync(config, JSON.stringify(value)) : fs.rmSync(config, { force: true }));
 const python = process.env.PYTHON || "python3";
 
+// The limit is per test and hook: Node 22 applies `--test-timeout` to the whole file, which takes minutes.
+const LIMIT = { timeout: 120_000 };
+const it = (name: string, run: () => unknown) => test(name, LIMIT, run as () => Promise<void>);
+
 let t: TestServer;
 let h: TestHarness;
 let location: { machine: never; folder: never };
@@ -37,8 +41,8 @@ before(async () => {
 	const one = await t.host.get(OneThing, { kind: ThisDevice.name }, context);
 	const machine = ids.thing(await until(one.thing, (id) => id !== "", context), ThisDevice);
 	location = { machine: machine as never, folder: ids.folder(project) as never };
-});
-after(() => t?.close(context));
+}, LIMIT);
+after(() => t?.close(context), LIMIT);
 beforeEach(async () => {
 	vault = path.join(WORK, `vault-${process.pid}-${vaults++}`);
 	fs.mkdirSync(path.join(vault, "wiki/topic"), { recursive: true });
@@ -49,8 +53,8 @@ beforeEach(async () => {
 	const built = spawnSync(python, [path.join(PLUGIN, "scripts/obsidian-second-brain.py"), "build", "--vault", vault], { encoding: "utf8" });
 	assert.equal(built.status, 0, built.stderr);
 	h = await testHarness(t, { plugins: [PLUGIN, builtInPlugin("tools"), builtInPlugin("environments"), builtInPlugin("subagents")], location, settings: "agent thing" }, context);
-});
-afterEach(() => h?.close(context));
+}, LIMIT);
+afterEach(() => h?.close(context), LIMIT);
 
 type Call = [string, Record<string, unknown>];
 /** One turn: the model makes `calls`, each in a step of its own, then answers. The results it received last. */
@@ -128,6 +132,36 @@ it("finalizes a page written with Roam's write and edit tools, directly and from
 	assert.match(log(), /nested\.md/);
 	assert.match(fs.readFileSync(page("index.md"), "utf8"), /new/i);
 	assert.match(fs.readFileSync(page("topic/index.md"), "utf8"), /nested/i);
+});
+
+it("writes pages with the saved Python, and refuses them by name when it is broken", async () => {
+	const before = { PATH: process.env.PATH, PYTHON: process.env.PYTHON };
+	const real = spawnSync(python, ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).stdout.trim();
+	const noyaml = path.join(WORK, `noyaml-${vaults}`);
+	assert.equal(spawnSync(real, ["-m", "venv", "--without-pip", noyaml]).status, 0);
+	const saved = path.join(noyaml, "saved-python");
+	const ran = path.join(noyaml, "saved-python.log");
+	fs.writeFileSync(saved, `#!/bin/sh\necho saved >> '${ran}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+	process.env.PATH = `${path.join(noyaml, "bin")}${path.delimiter}${before.PATH}`;
+	delete process.env.PYTHON;
+	try {
+		select({ vaultPath: vault, python: saved });
+		const written = (await turn("Save.", ["write", { path: page("kept.md"), content: note("Kept") }])).at(-1)!;
+		assert.equal(written.isError, false, written.text);
+		assert.match(log(), /kept\.md/);
+		assert.ok(fs.existsSync(ran), "the saved interpreter ran");
+
+		select({ vaultPath: vault, python: path.join(noyaml, "bin/python3") });
+		const refused = (await turn("Save.", ["write", { path: page("refused.md"), content: note("Refused") }])).at(-1)!;
+		assert.equal(refused.isError, true, refused.text);
+		assert.match(refused.text, /Saved Python .*noyaml.*cannot import yaml.*setup --vault/s);
+		assert.equal(fs.existsSync(page("refused.md")), false);
+		const code = (await turn("Save.", ["write", { path: path.join(project, "code.py"), content: "x = 1\n" }])).at(-1)!;
+		assert.equal(code.isError, false, code.text);
+	} finally {
+		process.env.PATH = before.PATH;
+		if (before.PYTHON !== undefined) process.env.PYTHON = before.PYTHON;
+	}
 });
 
 it("refuses protected pages, likely secrets and other spellings of them, and writes nothing", async () => {

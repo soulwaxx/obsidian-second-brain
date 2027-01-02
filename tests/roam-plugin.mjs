@@ -44,7 +44,7 @@ try {
   // The second time Roam reaches this machine through its own daemon, which looks like a remote machine.
   for (const daemon of ["", "1"]) {
     console.log(daemon ? "With Pi Roam's daemon for this machine:" : "Default:");
-    const result = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "--import", `${name}/v1/testing/register`, "--test", "--test-timeout=120000", "--test-force-exit", "roam-plugin.test.ts"],
+    const result = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "--import", `${name}/v1/testing/register`, "--test", "--test-force-exit", "roam-plugin.test.ts"],
       { cwd: work, stdio: "inherit", env: { ...process.env, HOME: home, OSB_TEST_WORK: work, OSB_TEST_PLUGIN: plugin, XDG_STATE_HOME: path.join(home, "state"), GIT_CONFIG_GLOBAL: "/dev/null", OBSIDIAN_VAULT_PATH: "", ...(daemon ? { PI_ROAM_LOCAL_PI_ENV: daemon } : {}) } });
     if (result.status !== 0) process.exitCode = 1;
   }

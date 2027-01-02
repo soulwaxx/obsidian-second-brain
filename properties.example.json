@@ -1,5 +1,6 @@
 {
   "vaultPath": null,
+  "python": null,
   "pi": { "toolExposure": "direct", "skillExposure": "all" },
   "features": {
     "guard": true,
