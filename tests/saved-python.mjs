@@ -1,11 +1,12 @@
 // The interpreter saved in the integration config (issue #162, BUG-01): PYTHON, then the config's `python`, then
 // python3 from PATH. Here python3 on PATH cannot import yaml, as inside a project's virtual environment.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, beforeEach, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { defaultLauncher as launcher, startMcp } from "./mcp-client.mjs";
 
@@ -386,6 +387,30 @@ test("the launcher gives up on a saved Python that ignores SIGTERM", () => {
   assert.equal(result.signal, null, "the launcher was still probing");
   assert.equal(result.status, 1);
   assert.ok(result.stderr.includes(hangs[2][1]), result.stderr);
+});
+
+for (const [label, python] of hangs) {
+  test(`${label}: the launcher leaves no process behind`, { timeout: 40_000 }, async () => {
+    writeConfig(python);
+    // Cancelled as the MCP server does it (this process only), then left to its own time limit.
+    for (const cancelled of [true, false]) {
+      const child = spawn(process.execPath, [launcher, "--mcp-tool-read", "search", "{}"], { cwd: work, stdio: "ignore" });
+      const closed = new Promise((resolve) => child.on("close", (code, signal) => resolve(signal)));
+      for (let i = 0; i < 100 && !napping().length; i++) await delay(50);
+      assert.equal(napping().length, 1, "the check is running");
+      if (cancelled) child.kill("SIGTERM");
+      assert.equal(await closed, cancelled ? "SIGTERM" : null);
+      for (let i = 0; i < 20 && napping().length; i++) await delay(50);
+      assert.deepEqual(napping(), [], `cancelled: ${cancelled}`);
+    }
+  });
+}
+
+test("the repair runs with its options before the command", () => {
+  writeConfig(missing);
+  const result = run(["--python", real, "--sync-owner", "obsidian-git", "--vault", vault, "--configure", "setup"]);
+  assert.doesNotMatch(result.stderr, /wiki work is refused/);
+  assert.match(result.stdout, /python/i);
 });
 
 /** A reviewed batch approved against the config as it is now, left unfinished. */

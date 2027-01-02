@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
@@ -23,7 +23,7 @@ const profileFile = (name) => (name === "default" ? selectedConfig("")
 const activeConfig = (given) => (selectedProfile() === undefined ? selectedConfig(given) : profileFile(selectedProfile()));
 if (mcp) selectProfileForServer();
 const explicit = explicitPython();
-const { python, refusal } = selectPython();
+const { python, refusal } = await selectPython();
 // Children get the choice in PYTHON; the marker keeps one that runs this launcher from reading it as the user's own.
 if (explicit) delete process.env.OSB_CHOSEN_PYTHON;
 else Object.assign(process.env, { PYTHON: python, OSB_CHOSEN_PYTHON: python });
@@ -77,10 +77,12 @@ function selectProfileForServer() {
 // An explicit PYTHON, then the integration config's `python` (read as config_contract.py's saved_python does), then
 // python3 from PATH. A saved interpreter that cannot do the work is never silently replaced: `refusal` names it, and
 // python3 from PATH runs only what reports or repairs it (doctor, setup, and the MCP server that offers doctor).
-function selectPython() {
+async function selectPython() {
   if (explicit) return { python: explicit };
   let command = 0;
-  while (!native && args[command]?.startsWith("--")) command += ["--config", "--vault", "--profile"].includes(args[command]) ? 2 : 1;
+  // The options of setup and doctor that take a value: only those commands run with a broken interpreter.
+  const valued = ["--config", "--vault", "--profile", "--python", "--sync-owner", "--confirm", "--moved-from", "--probe-filesystem"];
+  while (!native && args[command]?.startsWith("--")) command += valued.includes(args[command]) ? 2 : 1;
   const named = native ? -1 : args.findIndex((arg) => arg === "--config" || arg.startsWith("--config="));
   const file = activeConfig(named < 0 ? process.env.OBSIDIAN_AGENT_CONFIG : args[named].includes("=") ? args[named].slice(9) : args[named + 1]);
   let config;
@@ -89,17 +91,48 @@ function selectPython() {
   } catch { /* the Python side reports an unreadable or invalid config */ }
   const saved = config?.python;
   if (typeof saved !== "string" || !path.isAbsolute(saved) || /[\0\ud800-\udfff]/u.test(saved)) return { python: "python3" };
-  const probe = fileURLToPath(new URL("./python_probe.py", import.meta.url));
-  const result = spawnSync(saved, ["-B", probe], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000, killSignal: "SIGKILL" });
+  const result = await probePython(saved);
   if (result.status === 0) return { python: saved };
   const end = args.indexOf("--");
   const help = !native && args.slice(0, end < 0 ? args.length : end).some((arg) => arg === "--help" || arg === "-h");
   if (help || ["doctor", "setup", "mcp"].includes(args[native ? 1 : command])) return { python: "python3" };
-  const problem = ["ENOENT", "EACCES"].includes(result.error?.code) ? "is missing or is not executable" : result.stdout?.trim() || "could not be run";
+  const problem = ["ENOENT", "EACCES"].includes(result.error?.code) ? "is missing or is not executable" : result.stdout.trim() || "could not be run";
   const quote = (text) => `'${String(text).replaceAll("'", "'\\''")}'`;
   return { python: "python3", refusal: `Saved Python ${saved} ${problem}; wiki work is refused. Preview the repair, then run the command it prints: `
     + `${selectedProfile() === undefined ? "" : `OBSIDIAN_AGENT_PROFILE=${quote(selectedProfile())} `}OBSIDIAN_AGENT_CONFIG=${quote(file)} node ${quote(fileURLToPath(import.meta.url))} setup --vault ${quote(typeof config.vaultPath === "string" ? config.vaultPath : "<vault>")} `
     + '--configure --python "$(command -v python3)"' };
+}
+
+// Runs the check in its own process group, so that the time limit or a signal to this process also stops what a
+// wrapper script started.
+async function probePython(saved) {
+  const probe = fileURLToPath(new URL("./python_probe.py", import.meta.url));
+  let stdout = "";
+  let child;
+  const interrupted = (signal) => {
+    if (child) terminate(child);
+    process.removeListener("SIGINT", interrupted);
+    process.removeListener("SIGTERM", interrupted);
+    process.kill(process.pid, signal);
+  };
+  process.on("SIGINT", interrupted);
+  process.on("SIGTERM", interrupted);
+  let timer;
+  try {
+    return await new Promise((resolve, reject) => {
+      child = spawn(saved, ["-B", probe], { stdio: ["ignore", "pipe", "ignore"], detached: process.platform !== "win32" });
+      timer = setTimeout(() => terminate(child), 10_000);
+      child.stdout?.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+      child.on("error", reject);
+      child.on("close", (status) => resolve({ status, stdout }));
+    });
+  } catch (error) {
+    return { status: null, stdout, error };
+  } finally {
+    clearTimeout(timer);
+    process.removeListener("SIGINT", interrupted);
+    process.removeListener("SIGTERM", interrupted);
+  }
 }
 
 function terminate(child) {

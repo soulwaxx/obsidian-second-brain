@@ -61,6 +61,8 @@ def probe_flags(path: Path, timeout: int) -> tuple[bool, bool, bool]:
         except ImportError:
             has_yaml = False
         return sys.version_info >= MIN_PYTHON, has_yaml, importlib.util.find_spec("markdown_it") is not None
+    # Same process group on purpose: a cancelled doctor is killed by group. So on a timeout only ``path`` itself is
+    # killed; what a hanging wrapper script started stays until it ends.
     result = subprocess.run([str(path), "-B", "-c", PROBE_CODE], capture_output=True, text=True, timeout=timeout,
                             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     python_ok, yaml_ok, markdown_ok = (bool(int(value)) for value in result.stdout.split())
