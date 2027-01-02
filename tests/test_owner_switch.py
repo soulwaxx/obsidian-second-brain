@@ -4,6 +4,7 @@
 Everything runs under a temporary HOME, XDG_STATE_HOME and OBSIDIAN_AGENT_CONFIG. The tests create repositories
 and commit; the product must only query Git.
 """
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
 import json
@@ -1086,5 +1087,31 @@ class RefusalTests(Base):
         self.assertNotIn("switch", self.preview()["plan"])
 
 
+def run_in_parallel():
+    """Run each test in its own process, one per core: in one process this file needs over six minutes.
+
+    Every test has its own temporary folders; separate processes are needed because ``setUp`` patches ``os.environ``.
+    """
+    suites = unittest.defaultTestLoader.loadTestsFromModule(sys.modules["__main__"])
+    names = [test.id().removeprefix("__main__.") for suite in suites for test in suite]
+    # These start several waiting writers with deadlines, so they run alone.
+    alone = [name for name in names if name.startswith("ConcurrentWriteTests.")]
+
+    def run(name):
+        result = subprocess.run([sys.executable, __file__, name], stdin=subprocess.DEVNULL, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        passed = result.returncode == 0 and "Ran 1 test " in result.stdout
+        print(f"{'ok' if passed else 'FAILED'} {name}" + ("" if passed else f"\n{result.stdout}"), flush=True)
+        return passed
+
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        passed = list(pool.map(run, [name for name in names if name not in alone]))
+    passed += [run(name) for name in alone]
+    print(f"Ran {len(passed)} tests, {passed.count(False)} failed")
+    return 0 if passed and all(passed) else 1
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) > 1:
+        unittest.main()
+    sys.exit(run_in_parallel())
