@@ -35,6 +35,6 @@ jobs:
           # A dedicated token lets update PRs trigger CI without manual approval.
           token: ${{ secrets.RENOVATE_TOKEN }}
           # renovate: datasource=docker depName=ghcr.io/renovatebot/renovate
-          renovate-version: '45.54.4@sha256:c9d00aff77ff86fa1660b6b3eadee6e34615da03761286c9a70a9675bb680256'
+          renovate-version: '45.61.2@sha256:84115b8d7dd960d39105d958f1f765e0cd55fb9fd235a37f683e1021ea89075f'
         env:
           RENOVATE_REPOSITORIES: ${{ github.repository }}
