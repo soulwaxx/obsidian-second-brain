@@ -160,7 +160,9 @@ async function configHelper(...args: string[]): Promise<string> {
 	const { python, saved } = pythonInterpreter();
 	const run = async (executable: string, limit = {}) =>
 		(await execFileAsync(executable, [CONFIG_HELPER, configPath, ...args], { ...CONFIG_OUTPUT, ...limit })).stdout;
-	// The saved interpreter may never exit, and Pi waits for this call while it loads.
+	// The saved interpreter may never exit, and Pi waits for this call while it loads. The limit kills only the
+	// interpreter: what a hanging wrapper script started stays until it ends. In a process group of its own the
+	// check would instead outlive a Pi that is closed meanwhile.
 	return saved ? run(python, { timeout: 5_000, killSignal: "SIGKILL" }).catch(() => run("python3")) : run(python);
 }
 

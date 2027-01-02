@@ -344,7 +344,8 @@ const hangs = [["a wrapper around a hanging program", `sleep ${NAP}`], ["a hangi
   return [label, file];
 });
 const napping = () => execFileSync("ps", ["-axo", "command="], { encoding: "utf8" }).split("\n").filter((line) => line.trim() === `sleep ${NAP}`);
-after(() => spawnSync("pkill", ["-9", "-f", `^sleep ${NAP}$`]));
+const wake = () => spawnSync("pkill", ["-9", "-f", `^sleep ${NAP}$`]);
+after(wake);
 const smallestTimeout = 5000; // hooks.json: recall
 
 /** Runs a hook as Claude does, and fails when it takes as long as the smallest timeout in hooks.json. */
@@ -391,6 +392,8 @@ test("the launcher gives up on a saved Python that ignores SIGTERM", () => {
 
 for (const [label, python] of hangs) {
   test(`${label}: the launcher leaves no process behind`, { timeout: 40_000 }, async () => {
+    wake(); // the Pi test above leaves what a wrapper started (configHelper in extensions/wiki.ts)
+    for (let i = 0; i < 20 && napping().length; i++) await delay(50);
     writeConfig(python);
     // Cancelled as the MCP server does it (this process only), then left to its own time limit.
     for (const cancelled of [true, false]) {
