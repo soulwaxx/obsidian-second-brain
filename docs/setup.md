@@ -57,7 +57,7 @@ working. Doctor and the write commands name the refusal:
 | Code | Meaning |
 | --- | --- |
 | `state-layout-missing` | `sync.owner` is `external` or `none` but the vault has no marker. Preview and apply `setup --vault "$VAULT" --configure --sync-owner <owner>` to create it. |
-| `state-layout-unexpected` | `sync.owner` is `obsidian-git` but a marker exists. Preview and apply `setup --vault "$VAULT" --configure --sync-owner <owner the marker records>`; do not edit the config by hand or remove `sync.owner`. |
+| `state-layout-unexpected` | `sync.owner` is `obsidian-git` but a marker exists. Preview and apply `setup --vault "$VAULT" --configure --sync-owner <owner the marker records>`; do not edit the config by hand or remove `sync.owner`. After an interrupted switch back to `obsidian-git`, rerun it with `--sync-owner obsidian-git` instead. |
 | `state-layout-mismatch` | The marker names another vault. It is never overwritten. |
 | `state-layout-unsafe` / `state-layout-invalid` | A symlinked or non-directory component in the state path, or an unreadable marker. Inspect the path; nothing is changed or deleted automatically. `external` and `none` refuse; `obsidian-git` does not use the state root and ignores an unsafe one (`doctor` advises `state-root-unsafe`), though a readable marker still gives `state-layout-unexpected`. |
 | `state-layout-unavailable` | The package's `state_layout.py` is not installed; an external owner is refused rather than guessed. |

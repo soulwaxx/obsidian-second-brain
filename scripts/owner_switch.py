@@ -473,7 +473,8 @@ def switch_plan(vault: Path, config: Path, *, stored: str | None, old: str | Non
     # A rerun of an interrupted switch repeats its command, with the flag, after the record was already replaced.
     resumed = stored == "obsidian-git" and (new_marker or old_marker) is not None
     # After an interruption the state record is retired, not lost, once the vault has its own.
-    states = [] if resumed and existing is not None else [root, *([old_root] if old else [])]
+    states = [state for state in (root, *([old_root] if old else []))
+              if not (resumed and existing is not None and any(state.glob("okf-index-ownership.retired-*.json")))]
     for directory in [*states, destination.parent]:
         _refuse_half_saved(directory)
     if replace and action != "replace" and not resumed:

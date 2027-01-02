@@ -535,6 +535,30 @@ class RecordTests(Base):
         self.assertEqual(self.destination.read_bytes(), self.record)
         self.assert_switched("first")
 
+    def test_a_half_saved_record_is_found_when_the_config_already_means_obsidian_git(self):
+        self.destination.write_bytes(OTHER_RECORD)
+        saved = f".{JOURNAL}.0123.old"
+        (self.state() / JOURNAL).rename(self.state() / saved)
+        self.config.write_text(json.dumps({"vaultPath": str(self.vault)}))
+        error = self.refused("ownership-record-interrupted", *SWITCH)
+        self.assertIn(str(self.state() / saved), error)
+
+    def test_another_config_that_disagrees_does_not_block_the_one_named_by_config(self):
+        """The ownership lock sees only the default selection; a disagreement there is not a switch."""
+        work = self.root / "work.json"
+        self.config.rename(work)
+        for other in (json.dumps({"vaultPath": str(self.vault)}), "{bad"):
+            with self.subTest(other):
+                self.config.write_text(other)
+                (self.state() / JOURNAL).unlink(missing_ok=True)
+                command = [sys.executable, CLI, "index-adopt", "--config", work, "--json", "wiki/index.md"]
+                result = self.run_process(command)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                plan_hash = json.loads(result.stdout)["planHash"]
+                result = self.run_process([*command, "--apply", "--confirm", plan_hash])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("wiki/index.md", (self.state() / JOURNAL).read_text())
+
     def test_a_half_saved_record_at_the_old_path_of_a_moved_vault_refuses(self):
         old_state = self.state()
         self.vault = self.root / "moved"
