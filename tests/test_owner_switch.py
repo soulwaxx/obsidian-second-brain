@@ -258,7 +258,8 @@ class SwitchTests(Base):
         self.assertEqual(self.run_process(["git", "-C", self.vault, "rev-parse", "--verify", "-q", "HEAD"]).returncode, head)
         self.assertEqual(self.git("ls-files", "--stage"), index)
         after = sorted(path.name for path in (self.state() / "lifecycle").rglob("*") if path.is_file())
-        self.assertEqual(after, history, "nothing else in the state directory is deleted")
+        self.assertEqual(after, sorted([*history, "writer.lock"]),
+                         "nothing else in the state directory is deleted; only the switch's own batch lock is new")
         self.assert_switched("first")
         self.hook_write("second")
         self.assert_switched("first", "second")
